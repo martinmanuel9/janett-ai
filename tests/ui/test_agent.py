@@ -41,9 +41,9 @@ def test_status_line():
     steps = [model_step(1), model_step(2), {"step": 3, "kind": "tool", "content": {}}, model_step(4)]
     running = {"status": "running", "created": created, "steps": steps}
     assert agent.status_line(running, NOW) == "Running: step 3 of 15 · 37 s"
-    done = {"status": "done", "seconds": 82, "findings": [{}, {}]}
+    done = {"status": "done", "seconds": 82.4567, "findings": [{}, {}]}
     assert agent.status_line(done) == "Done in 82 s · 2 findings"
-    assert agent.status_line({"status": "done", "seconds": 5, "findings": [{}]}) == "Done in 5 s · 1 finding"
+    assert agent.status_line({"status": "done", "seconds": 5.0, "findings": [{}]}) == "Done in 5 s · 1 finding"
     assert agent.status_line({"status": "failed", "error": "Ollama is down"}) == "Failed: Ollama is down"
     assert agent.status_line({"status": "stopped", "error": "Stopped by the user."}) == "Stopped: Stopped by the user."
 

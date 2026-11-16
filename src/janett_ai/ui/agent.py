@@ -73,7 +73,7 @@ def status_line(run: dict, now: datetime | None = None) -> str:
         return f"Running: step {step} of {MAX_STEPS} · {elapsed} s"
     if status == "done":
         count = len(run.get("findings") or [])
-        return f"Done in {run.get('seconds')} s · {count} {'finding' if count == 1 else 'findings'}"
+        return f"Done in {round(run.get('seconds') or 0)} s · {count} {'finding' if count == 1 else 'findings'}"
     return f"{status.capitalize()}: {run.get('error') or 'no details'}"
 
 
@@ -106,7 +106,7 @@ def findings_view(run: dict) -> html.Div:
     if run.get("summary"):
         parts.append(html.P(run["summary"]))
     if status == "done":
-        parts.append(manual.score_table(run.get("score")))
+        parts.append(manual.score_table(run.get("score"), "agent-score-table"))
     return html.Div(parts)
 
 
@@ -200,9 +200,10 @@ def register(app, client: ApiClient) -> None:
         Output("agent-model", "value"),
         Output("alert", "children", allow_duplicate=True),
         Input("tabs", "value"),
+        State("agent-model", "value"),
         prevent_initial_call="initial_duplicate",
     )
-    def options(tab):
+    def options(tab, chosen):
         if tab != "ai":
             return (no_update,) * 5
         loaded = []
@@ -217,7 +218,7 @@ def register(app, client: ApiClient) -> None:
             [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures],
             [{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements if r["drafting"] == "now"],
             [{"label": m["label"], "value": m["id"]} for m in models],
-            default,
+            no_update if chosen else default,
             no_update,
         )
 
@@ -309,6 +310,6 @@ def register(app, client: ApiClient) -> None:
             return no_update, no_update, no_update, no_update, True, no_update
         rendered, alert = _render(lambda: render_run(client, run_id))
         if alert is not no_update:
-            return no_update, no_update, no_update, no_update, True, alert
+            return no_update, no_update, no_update, no_update, no_update, alert
         views, running = rendered
         return *views, not running, no_update

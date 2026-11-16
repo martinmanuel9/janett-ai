@@ -299,3 +299,29 @@ def test_layout_has_six_tabs():
     walk(tabs)
     assert found[:6] == ["captures", "manual", "ai", "compare", "skills", "rules"]
     assert found[6:] == ["results"]
+
+
+def _layout_ids(component, found: set) -> set:
+    ident = getattr(component, "id", None)
+    if isinstance(ident, str):
+        found.add(ident)
+    children = getattr(component, "children", None)
+    for child in children if isinstance(children, list | tuple) else [children]:
+        if hasattr(child, "to_plotly_json"):
+            _layout_ids(child, found)
+    return found
+
+
+# Components that callbacks render at run time, so they are not in the initial layout.
+_DYNAMIC_IDS = {"alert-dismiss", "explain-btn", "explain-panel", "results-table"}
+
+
+def test_every_callback_id_exists_in_the_layout():
+    app = ui.create_dash(FakeClient())
+    ids = _layout_ids(app.layout(), set(_DYNAMIC_IDS))
+    missing = set()
+    for key, spec in app.callback_map.items():
+        refs = [r.rsplit(".", 1)[0] for r in key.strip(".").split("...")]
+        refs += [i["id"] for i in [*spec["inputs"], *spec["state"]] if isinstance(i["id"], str)]
+        missing |= {r for r in refs if not r.startswith("{") and r not in ids}
+    assert not missing

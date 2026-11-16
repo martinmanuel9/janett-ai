@@ -54,7 +54,7 @@ def _percent(value: float | None) -> str:
     return "—" if value is None else f"{round(value * 100)} %"
 
 
-def score_table(score: list[dict] | None) -> html.Div:
+def score_table(score: list[dict] | None, table_id: str = "manual-score-table") -> html.Div:
     """Shows each requirement's planted, detected, and false-alarm counts, with precision and recall."""
     if score is None:
         return html.Div(html.P(NO_GROUND_TRUTH, style=_MUTED))
@@ -77,7 +77,7 @@ def score_table(score: list[dict] | None) -> html.Div:
         {"name": "Precision", "id": "precision"},
         {"name": "Recall", "id": "recall"},
     ]
-    return html.Div(dash_table.DataTable(id="manual-score-table", columns=columns, data=rows, style_cell=_CELL))
+    return html.Div(dash_table.DataTable(id=table_id, columns=columns, data=rows, style_cell=_CELL))
 
 
 def submit(
