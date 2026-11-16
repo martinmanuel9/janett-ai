@@ -30,7 +30,7 @@ rule_kinds: [uniqueness, field]
 ## Example field rule
 
 ```json
-{"id": "AI-UC2.2-site", "title": "Site number is not 0", "cites": ["UC2.2"], "applies_to": [1], "kind": "field", "params": {"field": "entity_site", "op": "ne", "value": 0}}
+{"id": "AI-UC2.1-site", "title": "Site number is not 0", "cites": ["UC2.1"], "applies_to": [1], "kind": "field", "params": {"field": "entity_site", "op": "ne", "value": 0}}
 ```
 
 ## Findings

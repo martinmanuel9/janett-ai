@@ -26,7 +26,7 @@ def test_builtin_skills_parse():
     skills = {s.name: s for s in load_builtin_skills()}
     assert list(skills) == ["header-identification", "unique-identification"]
     assert skills["header-identification"].covers == ["UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC1.5"]
-    assert skills["header-identification"].rule_kinds == ["field", "cross_field"]
+    assert skills["header-identification"].rule_kinds == ["field", "cross_field", "uniqueness"]
     assert skills["unique-identification"].covers == ["UC2.1", "UC2.2"]
     assert skills["unique-identification"].rule_kinds == ["uniqueness", "field"]
     assert all(s.tools == _ALL_TOOLS for s in skills.values())
