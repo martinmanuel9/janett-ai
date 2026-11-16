@@ -59,8 +59,18 @@ the workbench still works, and AI drafting cites only the requirement text.
 
 ## Demo
 
-1. Generate a capture with all faults and run it.
-2. Look at the score. Each planted fault shows as detected, except UC1.5,
-   which has no approved rule yet.
-3. Draft a rule for UC1.5 with AI, approve it, and run again.
-4. Explain a failure.
+1. On the **Captures** tab, select every fault, click **Generate capture**,
+   and then click **Run** on the new capture. The **Results** tab opens on
+   the new run.
+2. Look at the **Score against planted faults** table. Each planted fault
+   shows as detected, except UC1.5, which has no approved rule yet. UC2.1
+   shows false alarms by design: the `duplicate_entity` fault reuses a site
+   and application pair, so the UC2.1 rule flags it too.
+3. On the **Rules** tab, click **Draft with AI** for UC1.5. On the drafted
+   rule, click **Mark reviewed** and then **Approve**. Go back to the
+   **Captures** tab and click **Run** again.
+4. On the **Results** tab, select a failing row and click **Explain**.
+
+To stop an approved rule from running, click **Retire** on it in the
+**Rules** tab. Retiring is final. To bring the rule back, edit it and
+approve the new version. The API edits rules through `PUT /rules/{id}/{version}`.
