@@ -1,0 +1,338 @@
+"""Narration templates, canvas state, the why chain, and score explanations."""
+
+import itertools
+import json
+
+from janett_ai.core.provider import FakeChatProvider
+from janett_ai.ui import narrate
+from tests.agent_turns import happy_turns
+from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
+from tests.ui.test_janett_ui import ui  # noqa: F401
+
+
+def tool(step, name, arguments, result):
+    return {"step": step, "kind": "tool", "content": {"name": name, "arguments": arguments, "result": result}}
+
+
+def model(step, text="", thinking="", calls=()):
+    content = {"text": text, "thinking": thinking, "tool_calls": list(calls)}
+    return {"step": step, "kind": "model", "content": content}
+
+
+def call(name, arguments=None):
+    return {"id": "c1", "name": name, "arguments": arguments or {}}
+
+
+# Headline templates
+
+
+def test_model_with_tool_calls():
+    card = narrate.narrate_step(model(1, "Start here.", calls=[call("capture_summary"), call("query_packets")]))
+    assert card["key"] == "1" and card["kind"] == "model" and card["actor"] == "ai"
+    assert card["headline"] == "Decided to call capture_summary, query_packets"
+    assert card["reasoning"] == "Start here."
+    assert card["evidence"] == []
+
+
+def test_model_without_tool_calls():
+    card = narrate.narrate_step(model(2, "Nothing to add."))
+    assert card["headline"] == "Replied without calling a tool"
+    assert card["actor"] == "ai"
+
+
+def test_model_reasoning_includes_thinking():
+    card = narrate.narrate_step(model(1, "Answer.", thinking="Hmm.", calls=[call("finish")]))
+    assert "Hmm." in card["reasoning"] and "Answer." in card["reasoning"]
+    assert narrate.narrate_step(model(1, calls=[call("finish")]))["reasoning"] is None
+
+
+def test_list_requirements():
+    result = {"target": {"id": "UC1.4", "title": "Length", "text": "t"}, "context": [], "note": "n"}
+    card = narrate.narrate_step(tool(3, "list_requirements", {}, result))
+    assert card["headline"] == "Read the target requirement: UC1.4, Length"
+    assert card["actor"] == "code" and card["reasoning"] is None
+
+
+def test_capture_summary():
+    result = {
+        "dis_packets": 120,
+        "non_dis": 2,
+        "pdu_types": {"1": 120},
+        "senders": [{"src": "10.0.0.1", "packets": 100}, {"src": "10.0.0.2", "packets": 20}],
+        "exercise_ids": {"1": 120},
+        "protocol_versions": {"6": 120},
+        "first_ts_ns": 1,
+        "last_ts_ns": 2,
+    }
+    card = narrate.narrate_step(tool(4, "capture_summary", {}, result))
+    assert card["headline"] == "Looked at the capture: 120 DIS packets from 2 senders"
+    assert card["actor"] == "code"
+
+
+def test_query_packets_with_conditions():
+    args = {"where": [{"field": "pdu_type", "op": "==", "value": 1}, {"field": "length", "op": ">", "value": 5}]}
+    card = narrate.narrate_step(tool(5, "query_packets", args, {"matched": 7, "rows": [{"index": 3}, {"index": 9}]}))
+    assert card["headline"] == "Searched the packets: 7 match pdu_type == 1 and length > 5"
+    assert {"label": "Packet", "value": "3"} in card["evidence"]
+    assert {"label": "Field", "value": "pdu_type"} in card["evidence"]
+
+
+def test_query_packets_without_conditions():
+    card = narrate.narrate_step(tool(5, "query_packets", {"fields": ["length"]}, {"matched": 4, "rows": []}))
+    assert card["headline"] == "Searched the packets: 4 match all packets"
+    assert {"label": "Field", "value": "length"} in card["evidence"]
+
+
+def test_search_spec_found_and_not_mounted():
+    found = narrate.narrate_step(
+        tool(6, "search_spec", {"query": "pdu length"}, {"excerpts": [{"page": 1, "text": "x"}] * 3})
+    )
+    assert found["headline"] == "Searched the DIS standard for “pdu length”: 3 excerpts"
+    missing = narrate.narrate_step(tool(6, "search_spec", {"query": "q"}, {"excerpts": [], "note": "not mounted"}))
+    assert missing["headline"] == "Tried to search the DIS standard, but it isn't mounted"
+    assert missing["actor"] == "code"
+
+
+def test_propose_rule_saved():
+    args = {"rule": {"id": "uc14-len", "title": "Length matches"}}
+    card = narrate.narrate_step(tool(7, "propose_rule", args, {"rule_id": "AI-uc14-len", "version": 1}))
+    assert card["headline"] == "Proposed rule AI-uc14-len: Length matches"
+    assert card["actor"] == "ai"
+    assert {"label": "Rule", "value": "AI-uc14-len"} in card["evidence"]
+
+
+def test_trial_run_fail_and_pass():
+    fail = {"provisional": True, "outcome": "fail", "checked": 120, "failed": 3, "packets": [4, 8, 9], "detail": "d"}
+    card = narrate.narrate_step(tool(8, "trial_run", {"rule_id": "AI-x"}, fail))
+    assert card["headline"] == "Tested AI-x: it failed on 3 of 120 packets"
+    assert card["actor"] == "code"
+    assert [e["value"] for e in card["evidence"]] == ["4", "8", "9", "AI-x", "fail"]
+    ok = {**fail, "outcome": "pass", "failed": 0, "packets": []}
+    assert narrate.narrate_step(tool(8, "trial_run", {"rule_id": "AI-x"}, ok))["headline"] == (
+        "Tested AI-x: it passed on all 120 packets"
+    )
+
+
+def test_finish():
+    assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 2}))["headline"] == "Finished with 2 findings"
+    assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 1}))["headline"] == "Finished with 1 finding"
+    assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 0}))["headline"] == "Finished with no findings"
+
+
+def test_tool_error_uses_first_line():
+    card = narrate.narrate_step(tool(2, "trial_run", {"rule_id": "z"}, {"error": "rule 'z' wasn't proposed\nmore"}))
+    assert card["headline"] == "trial_run returned an error: rule 'z' wasn't proposed"
+    assert card["actor"] == "code" and card["evidence"] == []
+
+
+def test_error_step():
+    card = narrate.narrate_step({"step": 10, "kind": "error", "content": {"message": "the model timed out"}})
+    assert card["headline"] == "The run stopped: the model timed out"
+    assert card["kind"] == "error" and card["actor"] is None
+
+
+def test_unknown_tool_still_renders():
+    card = narrate.narrate_step(tool(2, "mystery", {}, {"x": 1}))
+    assert card["headline"] and card["actor"] == "code"
+
+
+def test_large_result_caps_evidence_and_raw():
+    rows = [{"index": i, "payload": "x" * 1000} for i in range(50)]
+    args = {"where": [{"field": "pdu_type", "op": "==", "value": 1}], "fields": ["length"]}
+    card = narrate.narrate_step(tool(5, "query_packets", args, {"matched": 50, "rows": rows}))
+    assert len(card["evidence"]) <= 10
+    assert any(e["value"].startswith("+") and "more" in e["value"] for e in card["evidence"])
+    assert 0 < len(card["raw"]) <= 20_000
+    assert json.loads(narrate.narrate_step(tool(5, "finish", {}, {"accepted": 0}))["raw"])["name"] == "finish"
+
+
+def test_narrate_run_orders_steps():
+    run = {"steps": [model(1, calls=[call("finish")]), tool(2, "finish", {}, {"accepted": 0})]}
+    assert [c["key"] for c in narrate.narrate_run(run)] == ["1", "2"]
+    assert narrate.narrate_run({"steps": []}) == []
+
+
+# Contract with the components and the API
+
+
+def _real_run(client):
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert run["status"] == "done", run
+    return run
+
+
+def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
+    run = _real_run(make(chat=FakeChatProvider(happy_turns())))
+    steps = narrate.narrate_run(run)
+    assert [s["key"] for s in steps] == [str(s["step"]) for s in run["steps"]]
+    headlines = [s["headline"] for s in steps]
+    assert "Proposed rule AI-uc14-len: Length matches" in headlines
+    assert any(h.startswith("Tested AI-uc14-len: it failed on") for h in headlines)
+    assert "Finished with 1 finding" in headlines
+    assert ui.StepTimeline(id="t", steps=steps).steps == steps
+
+
+def test_workflow_feeds_canvas(ui):  # noqa: F811
+    canvas = ui.WorkflowCanvas(
+        id="c", nodes=narrate.WORKFLOW_NODES, edges=narrate.WORKFLOW_EDGES, active="agent", done=["capture", "skill"]
+    )
+    assert len(canvas.nodes) == 7
+
+
+def test_workflow_nodes_and_stage_details():
+    assert [(n["id"], n["label"], n["actor"]) for n in narrate.WORKFLOW_NODES] == [
+        ("capture", "Capture", "data"),
+        ("skill", "Skill", "human"),
+        ("agent", "Agent", "ai"),
+        ("rules", "Proposed rules", "ai"),
+        ("approval", "Your approval", "human"),
+        ("verdicts", "Verdicts", "code"),
+        ("compare", "Compare", "data"),
+    ]
+    ids = [n["id"] for n in narrate.WORKFLOW_NODES]
+    assert narrate.WORKFLOW_EDGES == [[a, b] for a, b in itertools.pairwise(ids)]
+    assert set(narrate.STAGE_DETAILS) == set(ids)
+    for detail in narrate.STAGE_DETAILS.values():
+        assert set(detail) == {"title", "actor_label", "what", "inputs", "outputs"}
+    labels = {d["actor_label"] for d in narrate.STAGE_DETAILS.values()}
+    assert labels == {"AI proposes", "Code decides", "You approve", "Input"}
+
+
+# Canvas state
+
+
+def _run(status="done", status_of_rule=None, steps=()):
+    proposed = [] if status_of_rule is None else [{"id": "AI-x", "version": 1, "status": status_of_rule}]
+    return {"status": status, "proposed": proposed, "steps": list(steps)}
+
+
+def test_canvas_state_cases():
+    assert narrate.canvas_state(None) == ("capture", [])
+    assert narrate.canvas_state(_run("running")) == ("agent", ["capture", "skill"])
+    assert narrate.canvas_state(_run("done", "draft")) == ("approval", ["capture", "skill", "agent", "rules"])
+    assert narrate.canvas_state(_run("done", "reviewed"))[0] == "approval"
+    active, done = narrate.canvas_state(_run("done", "approved"))
+    assert active == "verdicts" and done == ["capture", "skill", "agent", "rules", "approval"]
+    assert narrate.canvas_state(_run("failed"))[0] == "agent"
+    assert narrate.canvas_state(_run("stopped"))[0] == "agent"
+    assert narrate.canvas_state(_run("done")) == (None, ["capture", "skill", "agent"])
+
+
+# Why chain
+
+RULE = {
+    "id": "AI-x",
+    "version": 1,
+    "status": "draft",
+    "kind": "field",
+    "title": "Length matches",
+    "cites": ["UC1.4"],
+    "params": {},
+}
+REQ = {"id": "UC1.4", "title": "Length", "text": "The PDU length field is correct."}
+FINDING = {"requirement": "UC1.4", "packets": [4, 8], "note": "bad length", "rule_id": "AI-x", "rule_version": 1}
+
+
+def _chain(rule=RULE, steps=()):
+    run = {"skill_name": "uc14", "skill_version": 2, "steps": list(steps)}
+    return narrate.why_chain(FINDING, run, REQ, [rule])
+
+
+def test_why_chain_six_links_in_order():
+    trial = tool(
+        3, "trial_run", {"rule_id": "AI-x"}, {"outcome": "fail", "checked": 120, "failed": 2, "packets": [4, 8]}
+    )
+    chain = _chain(steps=[trial])
+    assert [link["stage"] for link in chain] == ["requirement", "skill", "rule", "trial", "packets", "approval"]
+    assert all(set(link) == {"stage", "actor_label", "title", "detail"} for link in chain)
+    assert "Not approved yet" in chain[5]["detail"]
+    assert "UC1.4" in chain[0]["title"] and "length field" in chain[0]["detail"]
+    assert "uc14" in chain[1]["detail"]
+    assert "Length matches" in chain[2]["title"]
+    assert "2 of 120" in chain[3]["detail"]
+    assert "4" in chain[4]["detail"] and "8" in chain[4]["detail"]
+
+
+def test_why_chain_approved_and_missing_trial():
+    chain = _chain({**RULE, "status": "approved"})
+    assert "Not approved yet" not in chain[5]["detail"] and "approved" in chain[5]["detail"].lower()
+    assert len(chain) == 6 and chain[3]["detail"]
+
+
+# Score explanations
+
+ROW = {"requirement": "UC1.4", "planted": 2, "detected": 2, "false_alarms": 0, "precision": 1.0, "recall": 1.0}
+
+
+def test_explain_score_recall():
+    text = narrate.explain_score(ROW, "you")
+    assert set(text) == {"recall", "precision", "false_alarms"}
+    assert "found 2 of the 2 planted faults" in text["recall"]
+    assert text["recall"].startswith("You ")
+    assert narrate.explain_score(ROW, "the approved rules")["recall"].startswith("The approved rules ")
+
+
+def test_explain_score_with_false_alarms_and_misses():
+    row = {**ROW, "detected": 1, "false_alarms": 3, "precision": 0.25, "recall": 0.5}
+    text = narrate.explain_score(row, "the agent")
+    assert "1 of the 2" in text["recall"]
+    assert "3" in text["false_alarms"] and "1 of 4" in text["precision"]
+
+
+def test_explain_score_without_ground_truth():
+    expected = dict.fromkeys(("recall", "precision", "false_alarms"), "No planted faults to score against.")
+    assert narrate.explain_score(None, "you") == expected
+    assert narrate.explain_score(dict.fromkeys(ROW) | {"requirement": "UC1.4"}, "you") == expected
+
+
+def test_explain_score_nothing_flagged():
+    row = {**ROW, "detected": 0, "false_alarms": 0, "precision": None, "recall": 0.0}
+    text = narrate.explain_score(row, "you")
+    assert "found 0 of the 2" in text["recall"]
+    assert "no flags" in text["precision"].lower()
+
+
+# Compare summary
+
+
+def _side(recall, seconds, **over):
+    return {
+        "planted": 1,
+        "detected": int(recall),
+        "false_alarms": 0,
+        "precision": 1.0,
+        "recall": recall,
+        "seconds": seconds,
+        **over,
+    }
+
+
+def test_compare_summary():
+    row = {"requirement": "UC1.4", "title": "Length", "manual": _side(0.0, 11), "ai": _side(1.0, 21), "rules": None}
+    assert narrate.compare_summary(row) == (
+        "On UC1.4, the agent found the planted fault in 21 s; manual review missed it (11 s)."
+    )
+
+
+def test_compare_summary_not_run_variants():
+    base = {"requirement": "UC1.4", "title": "Length", "rules": None}
+    both = narrate.compare_summary({**base, "manual": None, "ai": None})
+    assert both == "On UC1.4, neither the agent nor manual review has run."
+    ai_only = narrate.compare_summary({**base, "manual": None, "ai": _side(1.0, 21)})
+    assert ai_only == "On UC1.4, the agent found the planted fault in 21 s; manual review hasn't run."
+    manual_only = narrate.compare_summary({**base, "manual": _side(1.0, 140), "ai": None})
+    assert manual_only == "On UC1.4, the agent hasn't run; manual review found the planted fault in 2 min 20 s."
+
+
+def test_compare_summary_without_ground_truth():
+    none = {"planted": None, "detected": None, "false_alarms": None, "precision": None, "recall": None}
+    row = {
+        "requirement": "UC1.4",
+        "title": "L",
+        "manual": {**none, "seconds": 11},
+        "ai": {**none, "seconds": 21},
+        "rules": None,
+    }
+    text = narrate.compare_summary(row)
+    assert "21 s" in text and "11 s" in text and "planted" in text

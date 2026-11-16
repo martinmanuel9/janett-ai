@@ -1,0 +1,372 @@
+"""Plain-language narration of agent runs, for the AI analysis screen.
+
+Every headline comes from a fixed template, never from an extra model call. Text that the model wrote appears only as the card's reasoning. This module returns plain dicts and strings, so it has no Dash dependency.
+"""
+
+import itertools
+import json
+
+MAX_EVIDENCE = 10
+MAX_RAW = 20_000
+NO_GROUND_TRUTH = "No planted faults to score against."
+
+ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You approve", "data": "Input"}
+
+# Workflow canvas
+
+WORKFLOW_NODES: list[dict] = [
+    {"id": "capture", "label": "Capture", "actor": "data"},
+    {"id": "skill", "label": "Skill", "actor": "human"},
+    {"id": "agent", "label": "Agent", "actor": "ai"},
+    {"id": "rules", "label": "Proposed rules", "actor": "ai"},
+    {"id": "approval", "label": "Your approval", "actor": "human"},
+    {"id": "verdicts", "label": "Verdicts", "actor": "code"},
+    {"id": "compare", "label": "Compare", "actor": "data"},
+]
+WORKFLOW_EDGES: list[list[str]] = [[a["id"], b["id"]] for a, b in itertools.pairwise(WORKFLOW_NODES)]
+
+
+def _stage(node_id: str, title: str, what: str, inputs: str, outputs: str) -> dict:
+    actor = next(n["actor"] for n in WORKFLOW_NODES if n["id"] == node_id)
+    return {"title": title, "actor_label": ACTOR_LABELS[actor], "what": what, "inputs": inputs, "outputs": outputs}
+
+
+STAGE_DETAILS: dict[str, dict] = {
+    "capture": _stage(
+        "capture",
+        "Capture",
+        "A recording of DIS network traffic. It is the evidence that every later stage checks.",
+        "A pcap file that you upload or generate.",
+        "A list of decoded DIS packets, and the planted faults when the capture has ground truth.",
+    ),
+    "skill": _stage(
+        "skill",
+        "Skill",
+        "A reviewed instruction sheet for one requirement. It limits which tools and rule kinds the agent may use.",
+        "The requirement text and the allowed tools.",
+        "The brief that the agent follows.",
+    ),
+    "agent": _stage(
+        "agent",
+        "Agent",
+        "The AI model reads the requirement, inspects the capture with read-only tools, and drafts rules.",
+        "The skill, the capture, and the DIS standard when it is mounted.",
+        "Draft rules and a short list of findings.",
+    ),
+    "rules": _stage(
+        "rules",
+        "Proposed rules",
+        "Draft rules that the agent wrote. A draft does nothing until you approve it.",
+        "The agent's rule proposals.",
+        "Rules waiting for your review.",
+    ),
+    "approval": _stage(
+        "approval",
+        "Your approval",
+        "You read each draft rule, review it, and approve it. Only approved rules produce verdicts.",
+        "A draft rule and the trial run that tested it.",
+        "An approved rule, or a rule you leave as a draft.",
+    ),
+    "verdicts": _stage(
+        "verdicts",
+        "Verdicts",
+        "Plain code, not the AI, runs each approved rule over the packets and decides pass or fail.",
+        "Approved rules and the capture.",
+        "A pass or fail verdict per rule, with the failing packets.",
+    ),
+    "compare": _stage(
+        "compare",
+        "Compare",
+        "Manual review, the AI agent, and the approved rules are scored against the planted faults.",
+        "Manual review flags, agent findings, and verdicts.",
+        "Recall, precision, and time for each approach.",
+    ),
+}
+
+
+def canvas_state(run: dict | None) -> tuple[str | None, list[str]]:
+    """Returns the active workflow node and the done nodes for `run`.
+
+    With no run, the capture is active. A running, failed, or stopped run keeps the agent active. A finished run
+    moves on to the approval, then to the verdicts once any proposed rule is approved. A finished run that proposed
+    nothing has no active node.
+    """
+    if run is None:
+        return "capture", []
+    proposed = run.get("proposed") or []
+    if run.get("status") != "done":
+        return "agent", ["capture", "skill", *(["rules"] if proposed else [])]
+    done = ["capture", "skill", "agent"]
+    if not proposed:
+        return None, done
+    done.append("rules")
+    if any(r.get("status") == "approved" for r in proposed):
+        return "verdicts", [*done, "approval"]
+    return "approval", done
+
+
+# Step narration
+
+
+def _first_line(text: object) -> str:
+    lines = str(text).strip().splitlines()
+    return lines[0] if lines else ""
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _conditions(arguments: dict) -> str:
+    where = arguments.get("where")
+    if not isinstance(where, list) or not where:
+        return "all packets"
+    return " and ".join(f"{c.get('field')} {c.get('op')} {c.get('value')}" for c in where if isinstance(c, dict))
+
+
+def _packets(result: dict) -> list:
+    if isinstance(result.get("packets"), list):
+        return result["packets"]
+    rows = result.get("rows")
+    return [r["index"] for r in rows if isinstance(r, dict) and "index" in r] if isinstance(rows, list) else []
+
+
+def _chips(packets: list, arguments: dict, result: dict) -> list[dict]:
+    """Builds the evidence chips. The packet chips take the room that the other chips leave, and then say how many more."""
+    named: list[str] = []
+    for condition in arguments.get("where") or []:
+        if isinstance(condition, dict) and condition.get("field") not in named:
+            named.append(condition.get("field"))
+    for field in arguments.get("fields") or []:
+        if field not in named:
+            named.append(field)
+    others = [{"label": "Field", "value": str(f)} for f in named]
+    if "rule_id" in result:
+        others.append({"label": "Rule", "value": str(result["rule_id"])})
+    elif isinstance(arguments.get("rule_id"), str) and "outcome" in result:
+        others.append({"label": "Rule", "value": arguments["rule_id"]})
+    if "outcome" in result:
+        others.append({"label": "Outcome", "value": str(result["outcome"])})
+    others = others[: MAX_EVIDENCE - 1] if packets else others[:MAX_EVIDENCE]
+    room = MAX_EVIDENCE - len(others)
+    shown = packets[: room - 1] if len(packets) > room else packets
+    chips = [{"label": "Packet", "value": str(p)} for p in shown]
+    if len(packets) > len(shown):
+        chips.append({"label": "Packets", "value": f"+{len(packets) - len(shown)} more"})
+    return [*chips, *others][:MAX_EVIDENCE]
+
+
+def _tool_headline(name: str, arguments: dict, result: dict) -> str:
+    if "error" in result:
+        return f"{name} returned an error: {_first_line(result['error'])}"
+    if name == "list_requirements":
+        target = result.get("target") or {}
+        return f"Read the target requirement: {target.get('id')}, {target.get('title')}"
+    if name == "capture_summary":
+        return (
+            f"Looked at the capture: {result.get('dis_packets')} DIS packets "
+            f"from {len(result.get('senders') or [])} senders"
+        )
+    if name == "query_packets":
+        return f"Searched the packets: {result.get('matched')} match {_conditions(arguments)}"
+    if name == "search_spec":
+        if result.get("note") and not result.get("excerpts"):
+            return "Tried to search the DIS standard, but it isn't mounted"
+        found = len(result.get("excerpts") or [])
+        return f"Searched the DIS standard for “{arguments.get('query', '')}”: {_plural(found, 'excerpt')}"
+    if name == "propose_rule":
+        title = (arguments.get("rule") or {}).get("title", "")
+        return f"Proposed rule {result.get('rule_id')}: {title}"
+    if name == "trial_run":
+        rule_id = arguments.get("rule_id")
+        checked, failed = result.get("checked"), result.get("failed")
+        if result.get("outcome") == "pass":
+            return f"Tested {rule_id}: it passed on all {checked} packets"
+        return f"Tested {rule_id}: it failed on {failed} of {checked} packets"
+    if name == "finish":
+        count = result.get("accepted") or 0
+        return f"Finished with {_plural(count, 'finding')}" if count else "Finished with no findings"
+    return f"Ran {name}"
+
+
+def _raw(content: object) -> str:
+    return json.dumps(content, indent=2, default=str)[:MAX_RAW]
+
+
+def narrate_step(step: dict) -> dict:
+    """Turns one API agent step into a `StepTimeline` item."""
+    content = step.get("content") or {}
+    card = {
+        "key": str(step["step"]),
+        "kind": step["kind"],
+        "headline": "",
+        "actor": None,
+        "reasoning": None,
+        "evidence": [],
+        "raw": _raw(content),
+    }
+    if step["kind"] == "model":
+        calls = content.get("tool_calls") or []
+        card["actor"] = "ai"
+        card["headline"] = (
+            f"Decided to call {', '.join(c['name'] for c in calls)}" if calls else "Replied without calling a tool"
+        )
+        thoughts = [t.strip() for t in (content.get("thinking"), content.get("text")) if t and t.strip()]
+        card["reasoning"] = "\n\n".join(thoughts) or None
+    elif step["kind"] == "tool":
+        name = content.get("name", "")
+        arguments = content.get("arguments") if isinstance(content.get("arguments"), dict) else {}
+        result = content.get("result") if isinstance(content.get("result"), dict) else {}
+        card["headline"] = _tool_headline(name, arguments, result)
+        card["actor"] = "ai" if name == "propose_rule" and "error" not in result else "code"
+        if "error" not in result:
+            card["evidence"] = _chips(_packets(result), arguments, result)
+    else:
+        card["headline"] = f"The run stopped: {content.get('message', '')}"
+    return card
+
+
+def narrate_run(run: dict) -> list[dict]:
+    """Narrates every step of an agent run, in order."""
+    return [narrate_step(s) for s in run.get("steps") or []]
+
+
+# Why chain
+
+
+def _trial_for(run: dict, rule_id: str | None) -> dict | None:
+    found = None
+    for step in run.get("steps") or []:
+        content = step.get("content") or {}
+        is_trial = step.get("kind") == "tool" and content.get("name") == "trial_run"
+        if is_trial and (content.get("arguments") or {}).get("rule_id") == rule_id:
+            found = content.get("result")
+    return found if isinstance(found, dict) and "error" not in found else None
+
+
+def _approval_detail(rule: dict | None) -> str:
+    status = (rule or {}).get("status")
+    if status == "approved":
+        return "You approved this rule, so it now decides verdicts."
+    if status == "reviewed":
+        return "Not approved yet. You reviewed this rule; approve it to count it in verdicts."
+    return "Not approved yet. A draft rule decides nothing until you review and approve it."
+
+
+def why_chain(finding: dict, run: dict, requirement: dict, proposed: list[dict]) -> list[dict]:
+    """Explains one finding as six links: requirement, skill, rule, trial, packets, and approval."""
+    rule_id, version = finding.get("rule_id"), finding.get("rule_version")
+    rule = next((r for r in proposed if r.get("id") == rule_id and r.get("version") == version), None)
+    rule = rule or next((r for r in proposed if r.get("id") == rule_id), None)
+    trial = _trial_for(run, rule_id)
+    packets = finding.get("packets") or []
+    label = f"{rule_id} v{version}" if rule_id else "the rule"
+    if trial:
+        trial_detail = f"Code ran {label} over the capture and it failed on {trial.get('failed')} of {trial.get('checked')} packets."
+    else:
+        trial_detail = f"Code ran {label} over the capture. The trial result isn't in this run's steps."
+    skill = f"{run.get('skill_name')} v{run.get('skill_version')}" if run.get("skill_name") else "the skill"
+    return [
+        {
+            "stage": "requirement",
+            "actor_label": ACTOR_LABELS["data"],
+            "title": f"Requirement {requirement.get('id')}: {requirement.get('title')}",
+            "detail": requirement.get("text") or "",
+        },
+        {
+            "stage": "skill",
+            "actor_label": ACTOR_LABELS["human"],
+            "title": "A skill you approved briefed the agent",
+            "detail": f"The agent worked from {skill}, which limits its tools and the rule kinds it may propose.",
+        },
+        {
+            "stage": "rule",
+            "actor_label": ACTOR_LABELS["ai"],
+            "title": f"The agent proposed {label}" + (f": {rule['title']}" if rule and rule.get("title") else ""),
+            "detail": finding.get("note") or "The agent gave no explanation.",
+        },
+        {
+            "stage": "trial",
+            "actor_label": ACTOR_LABELS["code"],
+            "title": "Code tested the rule",
+            "detail": trial_detail,
+        },
+        {
+            "stage": "packets",
+            "actor_label": ACTOR_LABELS["code"],
+            "title": "The failing packets",
+            "detail": "Packets: " + (", ".join(map(str, packets)) if packets else "none recorded") + ".",
+        },
+        {
+            "stage": "approval",
+            "actor_label": ACTOR_LABELS["human"],
+            "title": "Your approval",
+            "detail": _approval_detail(rule),
+        },
+    ]
+
+
+# Score and compare explanations
+
+
+def explain_score(row: dict | None, who: str) -> dict[str, str]:
+    """Explains a score row in one sentence each for recall, precision, and false alarms.
+
+    `who` is "you", "the agent", or "the approved rules". Without ground truth, every sentence says so.
+    """
+    if row is None or row.get("planted") is None:
+        return dict.fromkeys(("recall", "precision", "false_alarms"), NO_GROUND_TRUTH)
+    subject = who[:1].upper() + who[1:]
+    planted, detected, false_alarms = row["planted"], row["detected"], row["false_alarms"]
+    flagged = detected + false_alarms
+    recall = f"{subject} found {detected} of the {planted} planted {'fault' if planted == 1 else 'faults'}."
+    if flagged:
+        precision = f"{detected} of {_plural(flagged, 'flag')} {subject.lower()} raised pointed at a planted fault."
+    else:
+        precision = f"{subject} raised no flags, so precision isn't defined."
+    alarms = (
+        f"{subject} raised {_plural(false_alarms, 'false alarm')}, flags that match no planted fault."
+        if false_alarms
+        else f"{subject} raised no false alarms."
+    )
+    return {"recall": recall, "precision": precision, "false_alarms": alarms}
+
+
+def _seconds(seconds: float | None) -> str:
+    total = round(seconds or 0)
+    minutes, rest = divmod(total, 60)
+    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def _outcome(side: dict | None, name: str, first: bool) -> str:
+    """Describes one side. The first clause names the faults; the second refers back to them."""
+    if side is None:
+        return f"{name} hasn't run"
+    timed = side.get("seconds") is not None
+    planted, detected = side.get("planted"), side.get("detected")
+    if planted is None:
+        return f"{name} took {_seconds(side['seconds'])}" if timed else f"{name} ran"
+    many = planted != 1
+    faults = f"the {planted} planted faults" if many else "the planted fault"
+    refer = "them" if many else "it"
+    time = f" ({_seconds(side['seconds'])})" if timed else ""
+    if detected == planted and planted > 0:
+        if timed and first:
+            return f"{name} found {faults} in {_seconds(side['seconds'])}"
+        return f"{name} found {faults if first else refer}{time}"
+    if detected:
+        return f"{name} found {detected} of {faults}{time}"
+    return f"{name} missed {faults if first else refer}{time}"
+
+
+def compare_summary(row: dict) -> str:
+    """Compares manual review with the AI agent for one requirement, in one sentence."""
+    req = row["requirement"]
+    ai, manual = row.get("ai"), row.get("manual")
+    if ai is None and manual is None:
+        return f"On {req}, neither the agent nor manual review has run."
+    sentence = f"On {req}, {_outcome(ai, 'the agent', True)}; {_outcome(manual, 'manual review', ai is None)}."
+    graded = [s for s in (ai, manual) if s is not None]
+    if all(s.get("planted") is None for s in graded):
+        sentence += " This capture has no planted faults to score against."
+    return sentence
