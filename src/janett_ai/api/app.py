@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
@@ -22,7 +22,7 @@ from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
-from janett_ai.core.score import score
+from janett_ai.core.score import Finding, score, score_findings
 from janett_ai.core.spec import index_pdf, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
 
@@ -31,6 +31,7 @@ _log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _EXCERPTS = 5
 _EXPLAIN_RECORDS = 5
+MAX_PACKET_ROWS = 5000
 _EXPORT_COLUMNS = [
     "rule_id",
     "version",
@@ -46,6 +47,11 @@ _EXPORT_COLUMNS = [
 
 class RunRequest(BaseModel):
     capture_id: int
+
+
+class ManualReviewRequest(BaseModel):
+    seconds: int = Field(ge=0)
+    flags: list[Finding]
 
 
 def create_app(
@@ -215,6 +221,54 @@ def create_app(
             media_type="application/vnd.tcpdump.pcap",
             headers={"Content-Disposition": f'attachment; filename="{safe}"'},
         )
+
+    @app.get("/captures/{capture_id}/packets")
+    def list_packets(capture_id: int) -> dict:
+        """Lists the capture's DIS records in order, capped at 5000, with `non_dis` and `truncated`."""
+        _, pcap, _ = get_capture(capture_id)
+        records, non_dis = records_of(pcap)
+        return {"rows": records[:MAX_PACKET_ROWS], "non_dis": non_dis, "truncated": len(records) > MAX_PACKET_ROWS}
+
+    def review_view(review: dict) -> dict:
+        _, _, planted = get_capture(review["capture_id"])
+        scored = score_findings(review["flags"], planted)
+        return {
+            **review,
+            "flags": [f.model_dump() for f in review["flags"]],
+            "score": None if scored is None else [s.model_dump() for s in scored],
+        }
+
+    @app.post("/captures/{capture_id}/manual-reviews")
+    def create_manual_review(capture_id: int, body: ManualReviewRequest) -> dict:
+        """Stores a manual review; returns it with a `score`, or null without planted faults.
+
+        Returns 422 for a flag that names an unknown requirement or a packet index
+        that isn't a DIS record of the capture.
+        """
+        _, pcap, _ = get_capture(capture_id)
+        indexes = {r["index"] for r in records_of(pcap)[0]}
+        for flag in body.flags:
+            if flag.requirement not in requirements:
+                raise HTTPException(422, f"no requirement {flag.requirement}")
+            unknown = [p for p in flag.packets if p not in indexes]
+            if unknown:
+                raise HTTPException(422, f"no DIS packet with index {unknown[0]} in capture {capture_id}")
+        return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, body.flags)))
+
+    @app.get("/captures/{capture_id}/manual-reviews")
+    def list_manual_reviews(capture_id: int) -> list[dict]:
+        """Lists the capture's manual reviews, newest first."""
+        get_capture(capture_id)
+        return store.manual_reviews(capture_id)
+
+    @app.get("/manual-reviews/{review_id}")
+    def read_manual_review(review_id: int) -> dict:
+        """Returns a manual review with its flags and a `score`, or null without planted faults."""
+        try:
+            review = store.manual_review(review_id)
+        except KeyError:
+            raise HTTPException(404, f"no manual review {review_id}") from None
+        return review_view(review)
 
     @app.post("/runs")
     def create_run(body: RunRequest) -> dict:

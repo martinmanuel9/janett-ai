@@ -12,6 +12,7 @@ from pathlib import Path
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
+from janett_ai.core.score import Finding
 
 _RULES_TABLE = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -72,6 +73,19 @@ CREATE TABLE IF NOT EXISTS explanations (
     rule_id TEXT NOT NULL,
     text TEXT NOT NULL,
     PRIMARY KEY (run_id, rule_id)
+);
+CREATE TABLE IF NOT EXISTS manual_reviews (
+    id INTEGER PRIMARY KEY,
+    capture_id INTEGER NOT NULL REFERENCES captures (id),
+    seconds INTEGER NOT NULL,
+    submitted TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS manual_flags (
+    id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL REFERENCES manual_reviews (id),
+    requirement TEXT NOT NULL,
+    packets TEXT NOT NULL,
+    note TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
@@ -220,6 +234,49 @@ class Store:
                 "FROM captures ORDER BY id"
             ).fetchall()
         return [{**dict(r), "has_planted": bool(r["has_planted"])} for r in rows]
+
+    # Manual reviews
+
+    def add_manual_review(self, capture_id: int, seconds: int, flags: list[Finding]) -> int:
+        """Stores a manual review of a capture with its flags and returns its ID."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO manual_reviews (capture_id, seconds) VALUES (?, ?)", (capture_id, seconds)
+            )
+            review_id = int(cur.lastrowid)  # type: ignore[arg-type]
+            self._conn.executemany(
+                "INSERT INTO manual_flags (review_id, requirement, packets, note) VALUES (?, ?, ?, ?)",
+                [(review_id, f.requirement, json.dumps(f.packets), f.note) for f in flags],
+            )
+        return review_id
+
+    def manual_review(self, review_id: int) -> dict:
+        """Returns a manual review as `{id, capture_id, seconds, submitted, flags}`."""
+        with self._lock:
+            head = self._conn.execute(
+                "SELECT id, capture_id, seconds, submitted FROM manual_reviews WHERE id = ?", (review_id,)
+            ).fetchone()
+            if head is None:
+                raise KeyError(f"no manual review {review_id}")
+            rows = self._conn.execute(
+                "SELECT requirement, packets, note FROM manual_flags WHERE review_id = ? ORDER BY id", (review_id,)
+            ).fetchall()
+        flags = [Finding(requirement=r["requirement"], packets=json.loads(r["packets"]), note=r["note"]) for r in rows]
+        return {**dict(head), "flags": flags}
+
+    def manual_reviews(self, capture_id: int | None = None) -> list[dict]:
+        """Lists manual reviews with `flag_count` and no flags, newest first, optionally for one capture."""
+        sql = (
+            "SELECT m.id, m.capture_id, m.seconds, m.submitted, "
+            "(SELECT count(*) FROM manual_flags f WHERE f.review_id = m.id) AS flag_count FROM manual_reviews m"
+        )
+        args: tuple = ()
+        if capture_id is not None:
+            sql += " WHERE m.capture_id = ?"
+            args = (capture_id,)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY m.id DESC", args).fetchall()
+        return [dict(r) for r in rows]
 
     # Rules
 

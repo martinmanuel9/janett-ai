@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from janett_ai.api.app import create_app
 from janett_ai.core.generate import FAULTS
 from janett_ai.core.provider import FakeProvider
+from janett_ai.core.records import FIELDS
 from janett_ai.core.store import Store
 
 KEY = {"X-API-Key": "secret"}
@@ -532,3 +533,67 @@ def test_provider_error_message_reaches_502s(tmp_path):
         assert r.json()["detail"] == "OverloadedError: overloaded"
     finally:
         store.close()
+
+
+def test_packets_lists_dis_records(make):
+    client = make()
+    r = client.get(f"/captures/{_generate(client)['id']}/packets")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rows"][0]["index"] == 0
+    assert all(set(row) == set(FIELDS) for row in body["rows"])
+    assert body["truncated"] is False
+
+
+def _planted_flag(client):
+    cap = _generate(client, faults=["bad_length"])
+    packets = client.store.capture(cap["id"])[2][0].packets
+    return cap["id"], packets
+
+
+def test_manual_review_is_scored(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]})
+    assert r.status_code == 200, r.text
+    row = next(s for s in r.json()["score"] if s["requirement"] == "UC1.4")
+    assert row["recall"] == 1.0
+    assert row["precision"] == 1.0
+    review_id = r.json()["id"]
+    assert client.get(f"/manual-reviews/{review_id}").json()["score"] == r.json()["score"]
+    assert [x["id"] for x in client.get(f"/captures/{capture_id}/manual-reviews").json()] == [review_id]
+
+
+def test_manual_review_rejects_unknown_packet(make):
+    client = make()
+    capture_id, _ = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": [10**6]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 422
+    assert str(10**6) in r.text
+
+
+def test_manual_review_rejects_unknown_requirement(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC9.9", "packets": packets}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 422
+    assert "UC9.9" in r.text
+
+
+def test_manual_review_without_ground_truth(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
+    uploaded = client.post("/captures", files={"file": ("a.pcap", pcap)}).json()
+    flag = {"requirement": "UC1.4", "packets": [0]}
+    r = client.post(f"/captures/{uploaded['id']}/manual-reviews", json={"seconds": 5, "flags": [flag]})
+    assert r.status_code == 200
+    assert r.json()["score"] is None
+
+
+def test_manual_review_missing_capture(make):
+    flag = {"requirement": "UC1.4", "packets": [0]}
+    r = make().post("/captures/999/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 404

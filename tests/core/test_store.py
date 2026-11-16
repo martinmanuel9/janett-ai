@@ -4,6 +4,7 @@ import pytest
 
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
+from janett_ai.core.score import Finding
 from janett_ai.core.store import Conflict, Store
 
 
@@ -190,3 +191,22 @@ def test_old_database_gains_retired_status(tmp_path):
     store.set_status("SEED-LENGTH", 1, "retired")
     assert len(store.approved_rules()) == 6
     assert store.critiques("SEED-LENGTH", 1) == [{"verdict": "accept", "remarks": []}]
+
+
+def test_manual_review_round_trip(store):
+    capture_id = store.add_capture("a", b"x", None)
+    flags = [
+        Finding(requirement="UC1.4", packets=[0, 2], note="bad length"),
+        Finding(requirement="UC1.5", packets=[1]),
+    ]
+    review_id = store.add_manual_review(capture_id, 90, flags)
+    review = store.manual_review(review_id)
+    assert review["flags"] == flags
+    assert (review["capture_id"], review["seconds"]) == (capture_id, 90)
+    assert review["submitted"]
+    listed = store.manual_reviews(capture_id)
+    assert [r["flag_count"] for r in listed] == [2]
+    assert "flags" not in listed[0]
+    assert store.manual_reviews(capture_id + 1) == []
+    with pytest.raises(KeyError):
+        store.manual_review(review_id + 1)
