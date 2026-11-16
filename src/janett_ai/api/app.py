@@ -2,7 +2,12 @@
 
 import csv
 import io
+import logging
 import secrets
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
@@ -18,8 +23,10 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
 from janett_ai.core.score import score
-from janett_ai.core.spec import search, spec_indexed
+from janett_ai.core.spec import index_pdf, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
+
+_log = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _EXCERPTS = 5
@@ -47,12 +54,32 @@ def create_app(
     api_key: str,
     manifest: set[str],
     dis_ports: frozenset[int] = DEFAULT_DIS_PORTS,
+    spec_pdf: Path | None = None,
 ) -> FastAPI:
     """Builds the API over `store` and `provider`.
 
     `manifest` holds the requirement IDs that JANETT already covers. `dis_ports`
     holds the UDP ports that carry DIS; other datagrams are left out of runs.
+    When `spec_pdf` is set, the app indexes it in a background thread at
+    startup and serves requests at once; `/health` reports `spec_indexed:
+    false` until indexing finishes.
     """
+    indexing = threading.Event()  # set while the background index runs
+
+    def index_spec(path: Path) -> None:
+        try:
+            index_pdf(store, path)
+        except Exception:  # noqa: BLE001 - a bad PDF must not stop the app
+            _log.exception("could not index %s; running without the spec", path)
+        finally:
+            indexing.clear()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if spec_pdf is not None:
+            indexing.set()
+            threading.Thread(target=index_spec, args=(spec_pdf,), name="spec-index", daemon=True).start()
+        yield
 
     def require_key(x_api_key: str | None = Header(default=None)) -> None:
         if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
@@ -64,6 +91,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     requirements = {r.id: r for r in load_requirements()}
 
@@ -135,7 +163,8 @@ def create_app(
     @app.get("/health")
     def health() -> dict:
         """Reports liveness, whether the spec PDF is indexed, and the LLM in use."""
-        return {"ok": True, "spec_indexed": spec_indexed(store), "llm": provider.name}
+        indexed = not indexing.is_set() and spec_indexed(store)
+        return {"ok": True, "spec_indexed": indexed, "llm": provider.name}
 
     @app.get("/requirements")
     def list_requirements() -> list[dict]:

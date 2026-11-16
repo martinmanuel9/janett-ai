@@ -1,5 +1,6 @@
 import importlib
 import sys
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -284,7 +285,12 @@ def test_main_survives_unreadable_spec(monkeypatch, tmp_path):
     monkeypatch.setenv("JANETT_SPEC_PDF", str(bad))
     sys.modules.pop("janett_ai.api.main", None)
     main = importlib.import_module("janett_ai.api.main")
-    assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
+    with TestClient(main.app, headers={"X-API-Key": "k"}) as client:
+        assert client.get("/health").json()["spec_indexed"] is False
+        threads = [t for t in threading.enumerate() if t.name == "spec-index"]
+        for t in threads:
+            t.join(5)
+        assert client.get("/health").json()["spec_indexed"] is False
     sys.modules.pop("janett_ai.api.main", None)
 
 
@@ -447,3 +453,56 @@ def test_drafted_rule_cites_only_its_requirement(make):
     (item,) = client.post("/requirements/UC1.5/draft").json()
     assert item["rule"]["cites"] == ["UC1.5"]
     assert item["rule"]["id"] == "AI-UC1.5-tei"
+
+
+def _wait_for(predicate, seconds=5.0):
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_spec_indexes_in_background(tmp_path, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_index(store, path):
+        started.set()
+        assert release.wait(5)
+        store.replace_spec_pages([(1, "entity state")])
+        return 1
+
+    monkeypatch.setattr("janett_ai.api.app.index_pdf", slow_index)
+    store = Store(tmp_path / "db")
+    store.replace_spec_pages([(1, "stale page from an earlier start")])
+    app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
+    try:
+        with TestClient(app, headers=KEY) as client:
+            assert started.wait(5)
+            r = client.get("/health")
+            assert r.status_code == 200
+            assert r.json()["spec_indexed"] is False  # still indexing
+            release.set()
+            assert _wait_for(lambda: client.get("/health").json()["spec_indexed"] is True)
+    finally:
+        release.set()
+        store.close()
+
+
+def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, caplog):
+    def broken_index(store, path):
+        raise ValueError("not a pdf")
+
+    monkeypatch.setattr("janett_ai.api.app.index_pdf", broken_index)
+    store = Store(tmp_path / "db")
+    app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
+    try:
+        with TestClient(app, headers=KEY) as client:
+            assert _wait_for(lambda: "could not index" in caplog.text)
+            assert client.get("/health").json()["spec_indexed"] is False
+    finally:
+        store.close()
