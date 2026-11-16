@@ -125,3 +125,16 @@ class ApiClient:
 
     def stop_agent(self, run_id: int) -> dict:
         return self._request("POST", f"/agent-runs/{run_id}/stop").json()
+
+    def skills(self) -> list[dict]:
+        return self._request("GET", "/skills").json()
+
+    def skill(self, name: str, version: int) -> dict:
+        return self._request("GET", f"/skills/{name}/{version}").json()
+
+    def save_skill(self, name: str, text: str) -> dict:
+        return self._request("POST", f"/skills/{name}", json={"text": text}).json()
+
+    def skill_action(self, action: str, name: str, version: int) -> dict:
+        """Moves a skill version along its lifecycle. `action` is `review`, `approve`, or `retire`."""
+        return self._request("POST", f"/skills/{name}/{version}/{action}").json()

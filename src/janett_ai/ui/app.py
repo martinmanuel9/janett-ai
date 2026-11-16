@@ -9,7 +9,7 @@ import json
 
 from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from janett_ai.ui import agent, manual
+from janett_ai.ui import agent, manual, skills
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     _CELL,
@@ -348,10 +348,11 @@ def layout() -> html.Div:
             ),
             html.Div(manual.layout(), id="panel-manual", style={**_TAB_STYLE, "display": "none"}),
             html.Div(agent.layout(), id="panel-ai", style={**_TAB_STYLE, "display": "none"}),
+            html.Div(skills.layout(), id="panel-skills", style={**_TAB_STYLE, "display": "none"}),
             *(
                 html.Div(_placeholder(label), id=f"panel-{value}", style={**_TAB_STYLE, "display": "none"})
                 for value, label in TABS
-                if value in ("compare", "skills")
+                if value == "compare"
             ),
             html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
             html.Div(
@@ -388,6 +389,7 @@ def create_dash(client: ApiClient) -> Dash:
 
     manual.register(app, client)
     agent.register(app, client)
+    skills.register(app, client)
 
     @app.callback(
         Output("refresh", "data"),

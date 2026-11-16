@@ -116,3 +116,24 @@ def test_agent_client_paths():
         ("POST", "/agent-runs/5/stop"),
     ]
     assert json.loads(seen[1][2]) == {"capture_id": 3, "requirement_id": "UC1.1", "model": "m", "think": True}
+
+
+def test_skill_paths():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json={})
+
+    client = make_client(handler)
+    client.skills()
+    client.skill("s", 2)
+    client.save_skill("s", "text")
+    client.skill_action("approve", "s", 2)
+    assert [(m, p) for m, p, _ in seen] == [
+        ("GET", "/skills"),
+        ("GET", "/skills/s/2"),
+        ("POST", "/skills/s"),
+        ("POST", "/skills/s/2/approve"),
+    ]
+    assert json.loads(seen[2][2]) == {"text": "text"}
