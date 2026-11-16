@@ -1,0 +1,38 @@
+[project]
+name = "janett-ai"
+version = "0.1.0"
+description = "DIS network-capture conformance workbench"
+requires-python = ">=3.12"
+dependencies = [
+    "opendis @ git+https://github.com/open-dis/open-dis-python.git@4f9f854",
+    "pydantic>=2",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "dash",
+    "gunicorn",
+    "pypdf",
+    "anthropic",
+    "openai",
+    "python-multipart",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/janett_ai"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["requirements", "docs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

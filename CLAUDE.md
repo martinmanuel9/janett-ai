@@ -23,3 +23,12 @@ node ~/repos/agentic-os/tools/diagram/diagram.mjs render docs/architecture
 Never edit the `.excalidraw` or `.png` files by hand. When a change alters
 the system's shape (a new service, store, or outside dependency), update
 the diagrams in the same commit.
+
+## Commands
+
+```bash
+uv sync              # Install dependencies into .venv
+uv run pytest        # Run the tests
+uv run ruff check    # Lint
+uv run ruff format   # Format
+```
