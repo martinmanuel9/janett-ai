@@ -89,7 +89,7 @@ def test_anthropic_request_shape():
     assert _anthropic(client).complete_json("sys", "usr", STRICT_SCHEMA) == {"x": 1}
     kw = client.messages.create.call_args.kwargs
     assert kw["model"] == "claude-sonnet-5-5"
-    assert kw["max_tokens"] == 4096
+    assert kw["max_tokens"] == 16000
     assert kw["system"] == "sys"
     assert kw["messages"] == [{"role": "user", "content": "usr"}]
     assert kw["output_config"] == {"format": {"type": "json_schema", "schema": STRICT_SCHEMA}}
@@ -147,6 +147,7 @@ def test_anthropic_sdk_error():
     with pytest.raises(ProviderError) as exc:
         _anthropic(client).complete_json("s", "u", SCHEMA)
     assert exc.value.raw == "boom"
+    assert str(exc.value) == "RuntimeError: boom"
 
 
 def test_anthropic_missing_key_is_lazy(monkeypatch):
@@ -197,3 +198,4 @@ def test_openai_sdk_error():
     with pytest.raises(ProviderError) as exc:
         p.complete_json("s", "u", SCHEMA)
     assert exc.value.raw == "down"
+    assert str(exc.value) == "RuntimeError: down"

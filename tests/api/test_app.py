@@ -506,3 +506,29 @@ def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, capl
             assert client.get("/health").json()["spec_indexed"] is False
     finally:
         store.close()
+
+
+class _SdkFailure:
+    """A provider whose every call fails the way an LLM adapter reports an SDK exception."""
+
+    name = "fake:sdk-failure"
+
+    def complete_json(self, system, user, schema):
+        from janett_ai.core.provider import ProviderError
+
+        raise ProviderError(raw="overloaded", message="OverloadedError: overloaded")
+
+
+def test_provider_error_message_reaches_502s(tmp_path):
+    store = Store(tmp_path / "db")
+    try:
+        client = TestClient(create_app(store, _SdkFailure(), "secret", set()), headers=KEY)
+        r = client.post("/requirements/UC1.5/draft")
+        assert r.status_code == 502
+        assert "OverloadedError: overloaded" in r.json()["errors"][0]
+        run = _run(client, _generate(client, faults=["bad_length"])["id"])
+        r = client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain")
+        assert r.status_code == 502
+        assert r.json()["detail"] == "OverloadedError: overloaded"
+    finally:
+        store.close()

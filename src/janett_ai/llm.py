@@ -25,6 +25,14 @@ _UNSUPPORTED_KEYS = {
 }
 
 
+MAX_TOKENS = 16000
+
+
+def _sdk_error(exc: Exception) -> ProviderError:
+    """Wraps an SDK exception in a ProviderError whose message names the exception type."""
+    return ProviderError(raw=str(exc), message=f"{type(exc).__name__}: {exc}")
+
+
 def _for_structured_outputs(node):
     """Copy a JSON schema, forcing additionalProperties:false on objects and dropping unsupported constraints."""
     if isinstance(node, list):
@@ -54,7 +62,7 @@ class AnthropicProvider:
         try:
             response = self._get_client().messages.create(
                 model=self.model,
-                max_tokens=4096,
+                max_tokens=MAX_TOKENS,
                 system=system,
                 messages=[{"role": "user", "content": user}],
                 output_config={"format": {"type": "json_schema", "schema": _for_structured_outputs(schema)}},
@@ -62,7 +70,7 @@ class AnthropicProvider:
         except ProviderError:
             raise
         except Exception as exc:
-            raise ProviderError(raw=str(exc)) from exc
+            raise _sdk_error(exc) from exc
         text = next((b.text for b in response.content if b.type == "text"), "")
         if response.stop_reason not in ("end_turn", "stop_sequence"):
             raise ProviderError(raw=f"stop_reason={response.stop_reason}: {text}")
@@ -94,7 +102,7 @@ class OpenAICompatProvider:
             )
             content = response.choices[0].message.content or ""
         except Exception as exc:
-            raise ProviderError(raw=str(exc)) from exc
+            raise _sdk_error(exc) from exc
         try:
             parsed = json.loads(content)
         except json.JSONDecodeError as exc:
