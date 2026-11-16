@@ -703,6 +703,15 @@ def test_agent_run_done_and_scored(make):
     assert [x["id"] for x in client.get(f"/captures/{capture_id}/agent-runs").json()] == [run["id"]]
 
 
+def test_agent_run_scores_only_its_requirement(make):
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id = _generate(client, faults=["bad_length", "exercise_zero"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert run["status"] == "done", run
+    assert [s["requirement"] for s in run["score"]] == ["UC1.4"]
+    assert run["score"][0]["recall"] == 1.0
+
+
 def test_agent_run_provider_failure(make):
     client = make(chat=FakeChatProvider([ProviderError(message="connection refused")]))
     capture_id = _generate(client, faults=["bad_length"])["id"]

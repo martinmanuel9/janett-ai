@@ -426,13 +426,15 @@ def create_app(
     def read_agent_run(run_id: int) -> dict:
         """Returns an agent run with its steps, a `score` (null while running or without planted faults), and `proposed`.
 
-        `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
+        `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
         """
         run = get_agent_run(run_id)
         _, _, planted = get_capture(run["capture_id"])
         scored = None
         if run["status"] != "running" and run["findings"] is not None:
-            scored = score_findings([Finding.model_validate(f) for f in run["findings"]], planted)
+            # A run checks one requirement, so other requirements' planted faults aren't its misses.
+            found = score_findings([Finding.model_validate(f) for f in run["findings"]], planted)
+            scored = None if found is None else [s for s in found if s.requirement == run["requirement_id"]]
         named = {
             (step["content"]["result"]["rule_id"], step["content"]["result"]["version"])
             for step in run["steps"]
