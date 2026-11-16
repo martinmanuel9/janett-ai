@@ -6,11 +6,22 @@ Each callback body is a plain module function that takes an `ApiClient`, so test
 
 import base64
 import json
-from collections.abc import Callable
 
 from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from janett_ai.ui.client import ApiClient, ApiError
+from janett_ai.ui import manual
+from janett_ai.ui.client import ApiClient
+from janett_ai.ui.common import (
+    _CELL,
+    _ERROR_ROW,
+    _FAIL_ROW,
+    _MUTED,
+    _TAB_STYLE,
+    _clicked,
+    _field,
+    _guarded,
+    _render,
+)
 
 FAULTS = [
     "wrong_version",
@@ -22,32 +33,6 @@ FAULTS = [
     "duplicate_site_app",
     "duplicate_entity",
 ]
-
-_TAB_STYLE = {"padding": "16px 0"}
-_MUTED = {"color": "#555", "margin": "4px 0"}
-_CELL = {"textAlign": "left", "padding": "6px 10px", "fontFamily": "sans-serif", "whiteSpace": "normal"}
-_FAIL_ROW = {"if": {"filter_query": "{outcome} = fail"}, "backgroundColor": "#fde8e8", "color": "#8a1c1c"}
-_ERROR_ROW = {"if": {"filter_query": "{outcome} = error"}, "backgroundColor": "#fff4d6", "color": "#6b4a00"}
-
-
-def error_alert(message: str) -> html.Div:
-    """Builds a dismissible alert that shows an API error."""
-    return html.Div(
-        [
-            html.Span(message),
-            html.Button("Dismiss", id="alert-dismiss", n_clicks=0, style={"marginLeft": "16px"}),
-        ],
-        role="alert",
-        style={"background": "#fde8e8", "border": "1px solid #e0a0a0", "padding": "10px 14px", "margin": "12px 0"},
-    )
-
-
-def _guarded(fn: Callable[[], object]) -> tuple[object, html.Div | None]:
-    """Runs `fn`; returns `(result, None)`, or `(None, alert)` when the API raises."""
-    try:
-        return fn(), None
-    except ApiError as exc:
-        return None, error_alert(exc.message)
 
 
 # Callback bodies
@@ -98,12 +83,6 @@ def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> h
     call = {"review": client.review, "approve": client.approve, "retire": client.retire}[action]
     _, alert = _guarded(lambda: call(rule_id, version))
     return alert
-
-
-def _render(view: Callable[[], object]) -> tuple[object, html.Div | None]:
-    """Renders a view into `(body, alert)`: on an API error the body is left alone and the alert is set."""
-    body, alert = _guarded(view)
-    return (body, no_update) if alert is None else (no_update, alert)
 
 
 def render_captures(client: ApiClient):
@@ -321,8 +300,20 @@ def explain_selected(
 # Wiring
 
 
-def _field(label: str, control) -> html.Div:
-    return html.Div([html.Label(label), control], style={"margin": "8px 0"})
+# The Results tab stays last until a later task moves it.
+TABS = [
+    ("captures", "Captures"),
+    ("manual", "Manual review"),
+    ("ai", "AI analysis"),
+    ("compare", "Compare"),
+    ("skills", "Skills"),
+    ("rules", "Rules"),
+    ("results", "Results"),
+]
+
+
+def _placeholder(label: str) -> html.P:
+    return html.P(f"{label}: coming in this slice.", style=_MUTED)
 
 
 def layout() -> html.Div:
@@ -335,7 +326,7 @@ def layout() -> html.Div:
             dcc.Tabs(
                 id="tabs",
                 value="captures",
-                children=[dcc.Tab(label=n.capitalize(), value=n) for n in ("captures", "rules", "results")],
+                children=[dcc.Tab(label=label, value=value) for value, label in TABS],
             ),
             html.Div(
                 [
@@ -354,6 +345,12 @@ def layout() -> html.Div:
                 ],
                 id="panel-captures",
                 style=_TAB_STYLE,
+            ),
+            html.Div(manual.layout(), id="panel-manual", style={**_TAB_STYLE, "display": "none"}),
+            *(
+                html.Div(_placeholder(label), id=f"panel-{value}", style={**_TAB_STYLE, "display": "none"})
+                for value, label in TABS
+                if value in ("ai", "compare", "skills")
             ),
             html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
             html.Div(
@@ -377,25 +374,18 @@ def layout() -> html.Div:
     )
 
 
-def _clicked() -> bool:
-    """True when the triggering button was really clicked, not just created."""
-    return bool(ctx.triggered and ctx.triggered[0]["value"])
-
-
 def create_dash(client: ApiClient) -> Dash:
     app = Dash(__name__, suppress_callback_exceptions=True, title="Janett AI")
     app.layout = layout
 
     @app.callback(
-        Output("panel-captures", "style"),
-        Output("panel-rules", "style"),
-        Output("panel-results", "style"),
+        *(Output(f"panel-{value}", "style") for value, _ in TABS),
         Input("tabs", "value"),
     )
     def show_tab(tab):
-        return tuple(
-            {**_TAB_STYLE, "display": "block" if tab == n else "none"} for n in ("captures", "rules", "results")
-        )
+        return tuple({**_TAB_STYLE, "display": "block" if tab == value else "none"} for value, _ in TABS)
+
+    manual.register(app, client)
 
     @app.callback(
         Output("refresh", "data"),

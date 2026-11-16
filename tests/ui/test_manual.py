@@ -1,0 +1,63 @@
+import json
+
+from test_callbacks import FakeClient, text_of
+
+from janett_ai.ui import manual
+from janett_ai.ui.client import ApiError
+
+
+def test_add_flag_needs_selection():
+    flags, message = manual.add_flag([], "UC1.1", [], "")
+    assert flags == []
+    assert message == "Select one or more packets first."
+    assert manual.add_flag([], "UC1.1", None, "")[1] == "Select one or more packets first."
+
+
+def test_add_flag_needs_requirement():
+    flags, message = manual.add_flag([], None, [1], "")
+    assert flags == []
+    assert message == "Choose a requirement first."
+
+
+def test_add_flag_appends():
+    old = [{"requirement": "UC1.2", "packets": [9], "note": ""}]
+    flags, message = manual.add_flag(old, "UC1.1", [1, 2], "odd")
+    assert message is None
+    assert flags == [*old, {"requirement": "UC1.1", "packets": [1, 2], "note": "odd"}]
+    assert len(old) == 1
+
+
+def test_remove_flag():
+    flags = [{"requirement": "a"}, {"requirement": "b"}]
+    assert manual.remove_flag(flags, 0) == [{"requirement": "b"}]
+
+
+def test_score_table_percentages():
+    score = [{"requirement": "UC1.1", "planted": 2, "detected": 1, "false_alarms": 1, "precision": 0.5, "recall": 0.5}]
+    text = text_of(manual.score_table(score))
+    assert "50 %" in text and "UC1.1" in text
+
+
+def test_score_table_none_percentage():
+    score = [{"requirement": "UC1.1", "planted": 0, "detected": 0, "false_alarms": 1, "precision": 0.0, "recall": None}]
+    assert "\\u2014" in text_of(manual.score_table(score))
+
+
+def test_score_table_without_ground_truth():
+    text = text_of(manual.score_table(None))
+    assert "This capture has no planted faults, so there's nothing to score against." in text
+
+
+def test_submit_rounds_seconds():
+    client = FakeClient(submit_review={"id": 1, "score": None})
+    flags = [{"requirement": "UC1.1", "packets": [1], "note": ""}]
+    body, alert = manual.submit(client, 3, 100.0, flags, 142.2)
+    assert alert is None
+    assert client.calls == [("submit_review", (3, 42, flags))]
+    assert "no planted faults" in text_of(body)
+
+
+def test_submit_error_becomes_alert():
+    client = FakeClient(submit_review=ApiError(404, "capture not found"))
+    _, alert = manual.submit(client, 3, 0.0, [], 1.0)
+    assert "capture not found" in json.dumps(alert.to_plotly_json(), default=lambda o: o.to_plotly_json())

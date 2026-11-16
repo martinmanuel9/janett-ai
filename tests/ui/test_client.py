@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -69,3 +71,26 @@ def test_compose_gives_gunicorn_room_for_llm_calls():
     command = json.loads(line)
     assert command[command.index("--timeout") + 1] == "300"
     assert command[command.index("--threads") + 1] == "4"
+
+
+def test_manual_review_client_paths():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        return httpx.Response(
+            200, json=[] if request.url.path.endswith("manual-reviews") and request.method == "GET" else {}
+        )
+
+    client = make_client(handler)
+    client.packets(3)
+    client.submit_review(3, 42, [{"requirement": "UC1.1", "packets": [1], "note": ""}])
+    client.manual_review(9)
+    client.manual_reviews(3)
+    assert [(m, p) for m, p, _ in seen] == [
+        ("GET", "/captures/3/packets"),
+        ("POST", "/captures/3/manual-reviews"),
+        ("GET", "/manual-reviews/9"),
+        ("GET", "/captures/3/manual-reviews"),
+    ]
+    assert json.loads(seen[1][2]) == {"seconds": 42, "flags": [{"requirement": "UC1.1", "packets": [1], "note": ""}]}

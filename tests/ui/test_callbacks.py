@@ -280,3 +280,22 @@ def test_callback_that_sets_run_select_value_also_sets_its_options():
     assert setters
     for key in setters:
         assert "run-select.options" in key, key
+
+
+def test_layout_has_six_tabs():
+    tabs = ui.layout().to_plotly_json()
+    found = []
+
+    def walk(node):
+        node = node.to_plotly_json() if hasattr(node, "to_plotly_json") else node
+        if isinstance(node, dict):
+            if node.get("type") == "Tab":
+                found.append(node["props"]["value"])
+            walk(node.get("props", {}).get("children"))
+        elif isinstance(node, list):
+            for n in node:
+                walk(n)
+
+    walk(tabs)
+    assert found[:6] == ["captures", "manual", "ai", "compare", "skills", "rules"]
+    assert found[6:] == ["results"]

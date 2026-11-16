@@ -1,0 +1,238 @@
+"""The Manual review screen: flag packets by requirement, then score the flags against planted faults."""
+
+import time
+
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
+
+from janett_ai.ui.client import ApiClient
+from janett_ai.ui.common import _CELL, _MUTED, _clicked, _field, _guarded, error_alert
+
+COLUMNS = [
+    "index",
+    "src",
+    "pdu_type",
+    "protocol_version",
+    "exercise_id",
+    "protocol_family",
+    "expected_family",
+    "length",
+    "datagram_length",
+    "status_tei",
+    "status_lvc",
+    "status_cei",
+    "entity_site",
+    "entity_app",
+    "entity_number",
+]
+NO_SELECTION = "Select one or more packets first."
+NO_REQUIREMENT = "Choose a requirement first."
+NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
+START_FIRST = "Choose a capture and start the review first."
+TRUNCATED = "Showing the first 5000 packets"
+
+
+# Pure helpers
+
+
+def add_flag(
+    flags: list[dict], requirement: str | None, selected: list[int] | None, note: str
+) -> tuple[list[dict], str | None]:
+    """Returns the flags with the selected packets added, and a message when nothing was added."""
+    if not selected:
+        return flags, NO_SELECTION
+    if not requirement:
+        return flags, NO_REQUIREMENT
+    return [*flags, {"requirement": requirement, "packets": list(selected), "note": note or ""}], None
+
+
+def remove_flag(flags: list[dict], position: int) -> list[dict]:
+    """Returns the flags without the one at `position`."""
+    return [f for i, f in enumerate(flags) if i != position]
+
+
+def _percent(value: float | None) -> str:
+    return "—" if value is None else f"{round(value * 100)} %"
+
+
+def score_table(score: list[dict] | None) -> html.Div:
+    """Shows each requirement's planted, detected, and false-alarm counts, with precision and recall."""
+    if score is None:
+        return html.Div(html.P(NO_GROUND_TRUTH, style=_MUTED))
+    rows = [
+        {
+            "requirement": s["requirement"],
+            "planted": s["planted"],
+            "detected": s["detected"],
+            "false_alarms": s["false_alarms"],
+            "precision": _percent(s.get("precision")),
+            "recall": _percent(s.get("recall")),
+        }
+        for s in score
+    ]
+    columns = [
+        {"name": "Requirement", "id": "requirement"},
+        {"name": "Planted", "id": "planted"},
+        {"name": "Detected", "id": "detected"},
+        {"name": "False alarms", "id": "false_alarms"},
+        {"name": "Precision", "id": "precision"},
+        {"name": "Recall", "id": "recall"},
+    ]
+    return html.Div(dash_table.DataTable(id="manual-score-table", columns=columns, data=rows, style_cell=_CELL))
+
+
+def submit(
+    client: ApiClient, capture_id: int, start: float, flags: list[dict], now: float
+) -> tuple[html.Div, html.Div | None]:
+    """Posts the flags with the elapsed seconds; returns the score view, or an empty view and an alert."""
+    review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
+    if alert:
+        return html.Div(), alert
+    return score_table(review.get("score")), None
+
+
+def flags_view(flags: list[dict]) -> html.Div:
+    if not flags:
+        return html.P("No flags yet.", style=_MUTED)
+    items = [
+        html.Li(
+            [
+                html.Span(f"{f['requirement']}: packets {', '.join(map(str, f['packets']))}"),
+                html.Span(f" ({f['note']})" if f["note"] else "", style=_MUTED),
+                html.Button(
+                    "Remove", id={"type": "manual-remove", "index": i}, n_clicks=0, style={"marginLeft": "12px"}
+                ),
+            ]
+        )
+        for i, f in enumerate(flags)
+    ]
+    return html.Ul(items)
+
+
+def start_review(client: ApiClient, capture_id: int | None, now: float):
+    """Loads the packets; returns `(start, rows, truncated_text, alert)`."""
+    if not capture_id:
+        return no_update, no_update, no_update, error_alert("Choose a capture first.")
+    data, alert = _guarded(lambda: client.packets(capture_id))
+    if alert:
+        return no_update, no_update, no_update, alert
+    return now, data["rows"], TRUNCATED if data["truncated"] else "", None
+
+
+# Wiring
+
+
+def layout() -> html.Div:
+    return html.Div(
+        [
+            _field("Capture", dcc.Dropdown(id="manual-capture", options=[], placeholder="Select a capture")),
+            html.Button("Start review", id="manual-start", n_clicks=0),
+            dcc.Store(id="manual-start-time"),
+            dcc.Store(id="manual-flags", data=[]),
+            html.P(id="manual-truncated", style=_MUTED),
+            dash_table.DataTable(
+                id="manual-table",
+                columns=[{"name": c, "id": c} for c in COLUMNS],
+                data=[],
+                filter_action="native",
+                sort_action="native",
+                row_selectable="multi",
+                selected_rows=[],
+                page_size=25,
+                style_cell=_CELL,
+            ),
+            _field(
+                "Requirement", dcc.Dropdown(id="manual-requirement", options=[], placeholder="Select a requirement")
+            ),
+            _field("Note", dcc.Input(id="manual-note", type="text", value="", style={"width": "100%"})),
+            html.Button("Flag selected", id="manual-flag", n_clicks=0),
+            html.P(id="manual-message", style=_MUTED),
+            html.H4("Flags"),
+            html.Div(id="manual-flags-list"),
+            html.Button("Submit review", id="manual-submit", n_clicks=0),
+            html.Div(id="manual-score"),
+        ]
+    )
+
+
+def register(app, client: ApiClient) -> None:
+    @app.callback(
+        Output("manual-capture", "options"),
+        Output("manual-requirement", "options"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("tabs", "value"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def options(tab):
+        if tab != "manual":
+            return no_update, no_update, no_update
+        captures, alert = _guarded(client.captures)
+        if alert:
+            return no_update, no_update, alert
+        requirements, alert = _guarded(client.requirements)
+        if alert:
+            return no_update, no_update, alert
+        return (
+            [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures],
+            [{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements if r["drafting"] == "now"],
+            no_update,
+        )
+
+    @app.callback(
+        Output("manual-start-time", "data"),
+        Output("manual-table", "data"),
+        Output("manual-table", "selected_rows"),
+        Output("manual-truncated", "children"),
+        Output("manual-flags", "data", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        Input("manual-start", "n_clicks"),
+        State("manual-capture", "value"),
+        prevent_initial_call=True,
+    )
+    def start(_clicks, capture_id):
+        if not _clicked():
+            return (no_update,) * 6
+        start_time, rows, text, alert = start_review(client, capture_id, time.time())
+        if alert:
+            return (no_update,) * 5 + (alert,)
+        return start_time, rows, [], text, [], None
+
+    @app.callback(
+        Output("manual-flags", "data"),
+        Output("manual-message", "children"),
+        Input("manual-flag", "n_clicks"),
+        Input({"type": "manual-remove", "index": ALL}, "n_clicks"),
+        State("manual-flags", "data"),
+        State("manual-requirement", "value"),
+        State("manual-note", "value"),
+        State("manual-table", "selected_row_ids"),
+        prevent_initial_call=True,
+    )
+    def change_flags(_flag, _removes, flags, requirement, note, selected):
+        if not _clicked():
+            return no_update, no_update
+        flags = flags or []
+        if ctx.triggered_id == "manual-flag":
+            new, message = add_flag(flags, requirement, selected, note or "")
+            return new, message or ""
+        return remove_flag(flags, ctx.triggered_id["index"]), ""
+
+    @app.callback(Output("manual-flags-list", "children"), Input("manual-flags", "data"))
+    def show_flags(flags):
+        return flags_view(flags or [])
+
+    @app.callback(
+        Output("manual-score", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("manual-submit", "n_clicks"),
+        State("manual-capture", "value"),
+        State("manual-start-time", "data"),
+        State("manual-flags", "data"),
+        prevent_initial_call=True,
+    )
+    def submit_review(_clicks, capture_id, start_time, flags):
+        if not _clicked():
+            return no_update, no_update
+        if not capture_id or start_time is None:
+            return no_update, error_alert(START_FIRST)
+        body, alert = submit(client, capture_id, start_time, flags or [], time.time())
+        return (no_update, alert) if alert else (body, None)

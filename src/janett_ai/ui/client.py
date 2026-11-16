@@ -96,3 +96,16 @@ class ApiClient:
 
     def retire(self, rule_id: str, version: int) -> dict:
         return self._request("POST", f"/rules/{rule_id}/{version}/retire").json()
+
+    def packets(self, capture_id: int) -> dict:
+        return self._request("GET", f"/captures/{capture_id}/packets").json()
+
+    def submit_review(self, capture_id: int, seconds: int, flags: list[dict]) -> dict:
+        body = {"seconds": seconds, "flags": flags}
+        return self._request("POST", f"/captures/{capture_id}/manual-reviews", json=body).json()
+
+    def manual_review(self, review_id: int) -> dict:
+        return self._request("GET", f"/manual-reviews/{review_id}").json()
+
+    def manual_reviews(self, capture_id: int) -> list[dict]:
+        return self._request("GET", f"/captures/{capture_id}/manual-reviews").json()
