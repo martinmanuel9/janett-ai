@@ -2,14 +2,18 @@
 
 import json
 import os
+from collections.abc import Mapping
 
 import anthropic
+import httpx
 import openai
 
-from janett_ai.core.provider import Provider, ProviderError
+from janett_ai.core.provider import ChatProvider, ChatTurn, Provider, ProviderError, ToolCall, ToolSpec
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
+DEFAULT_OLLAMA_HOST = "http://host.docker.internal:11434"
+DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b"
 # Constraints that Anthropic structured outputs reject.
 _UNSUPPORTED_KEYS = {
     "minimum",
@@ -112,9 +116,160 @@ class OpenAICompatProvider:
         return parsed
 
 
+class OllamaChat:
+    """Chat with tools through Ollama's native /api/chat endpoint."""
+
+    def __init__(self, model: str, host: str, timeout: float = 180, transport: httpx.BaseTransport | None = None):
+        self.model = model
+        self.host = host.rstrip("/")
+        self.name = f"ollama:{model}"
+        self.timeout = timeout
+        self._transport = transport  # tests only
+
+    @staticmethod
+    def _wire_message(message: dict) -> dict:
+        role = message["role"]
+        if role == "tool":
+            return {"role": "tool", "content": message["content"], "tool_name": message["name"]}
+        if role == "assistant" and message.get("tool_calls"):
+            calls = [{"function": {"name": c["name"], "arguments": c["arguments"]}} for c in message["tool_calls"]]
+            return {"role": "assistant", "content": message.get("content", ""), "tool_calls": calls}
+        return {"role": role, "content": message["content"]}
+
+    def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        body = {
+            "model": self.model,
+            "stream": False,
+            "think": think,
+            "messages": [{"role": "system", "content": system}, *map(self._wire_message, messages)],
+        }
+        if tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {"name": t.name, "description": t.description, "parameters": t.parameters},
+                }
+                for t in tools
+            ]
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
+                response = client.post(f"{self.host}/api/chat", json=body)
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                raw=str(exc), message=f"Ollama at {self.host} timed out after {self.timeout:g}s"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(raw=str(exc), message=f"Can't reach Ollama at {self.host}: {exc}") from exc
+        if response.status_code == 404 and "model" in response.text:
+            raise ProviderError(
+                raw=response.text,
+                message=f"model {self.model} isn't available in Ollama; run: ollama pull {self.model}",
+            )
+        if response.status_code != 200:
+            raise ProviderError(
+                raw=response.text, message=f"Ollama returned HTTP {response.status_code}: {response.text[:200]}"
+            )
+        try:
+            message = response.json()["message"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProviderError(raw=response.text) from exc
+        calls = [
+            ToolCall(c.get("id") or f"call_{i}", c["function"]["name"], c["function"].get("arguments") or {})
+            for i, c in enumerate(message.get("tool_calls") or [])
+        ]
+        return ChatTurn(text=message.get("content") or "", thinking=message.get("thinking") or "", tool_calls=calls)
+
+
+class AnthropicChat:
+    """Chat with tools through the Anthropic Messages API. Extended thinking is off in this slice."""
+
+    def __init__(self, model: str):
+        self.model = model
+        self.name = f"anthropic:{model}"
+        self.client = None  # built on the first call so the app starts without a key
+
+    def _get_client(self):
+        if self.client is None:
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                raise ProviderError(raw="ANTHROPIC_API_KEY is not set", message="ANTHROPIC_API_KEY is not set")
+            self.client = anthropic.Anthropic()
+        return self.client
+
+    @staticmethod
+    def _wire_messages(messages: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        for m in messages:
+            if m["role"] == "tool":
+                block = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+                if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                    out[-1]["content"].append(block)
+                else:
+                    out.append({"role": "user", "content": [block]})
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                blocks = [{"type": "text", "text": m["content"]}] if m.get("content") else []
+                blocks += [
+                    {"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["arguments"]}
+                    for c in m["tool_calls"]
+                ]
+                out.append({"role": "assistant", "content": blocks})
+            else:
+                out.append({"role": m["role"], "content": m["content"]})
+        return out
+
+    def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        kwargs = {}
+        if tools:
+            kwargs["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools
+            ]
+        try:
+            response = self._get_client().messages.create(
+                model=self.model,
+                max_tokens=MAX_TOKENS,
+                system=system,
+                messages=self._wire_messages(messages),
+                **kwargs,
+            )
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise _sdk_error(exc) from exc
+        text = "".join(b.text for b in response.content if b.type == "text")
+        calls = [ToolCall(b.id, b.name, b.input) for b in response.content if b.type == "tool_use"]
+        return ChatTurn(text=text, thinking="", tool_calls=calls)
+
+
+_OLLAMA_MODELS = [
+    ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
+    ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
+]
+_CLAUDE_MODEL = ("claude-sonnet-5-5", "Claude Sonnet 5.5 (cloud)")
+
+
+def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
+    """Models the chat UI can offer. Claude appears only when an API key is set."""
+    models = [
+        {"id": f"ollama:{model}", "label": label, "default": i == 0} for i, (model, label) in enumerate(_OLLAMA_MODELS)
+    ]
+    if env.get("ANTHROPIC_API_KEY"):
+        models.append({"id": f"anthropic:{_CLAUDE_MODEL[0]}", "label": _CLAUDE_MODEL[1], "default": False})
+    return models
+
+
+def chat_provider(model_id: str, env: Mapping[str, str] = os.environ) -> ChatProvider:
+    if model_id not in {m["id"] for m in available_models(env)}:
+        raise ValueError(f"unknown model {model_id!r}")
+    kind, model = model_id.split(":", 1)
+    if kind == "anthropic":
+        return AnthropicChat(model)
+    return OllamaChat(model, env.get("JANETT_OLLAMA_HOST") or DEFAULT_OLLAMA_HOST)
+
+
 def provider_from_env() -> Provider:
-    kind = os.environ.get("JANETT_LLM", "anthropic")
+    kind = os.environ.get("JANETT_LLM", "ollama")
     model = os.environ.get("JANETT_LLM_MODEL")
+    if kind == "ollama":
+        model = model or DEFAULT_OLLAMA_MODEL
     if kind == "anthropic":
         return AnthropicProvider(model or DEFAULT_ANTHROPIC_MODEL)
     if kind in ("openai", "ollama"):

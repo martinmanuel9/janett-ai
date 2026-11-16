@@ -1,5 +1,6 @@
 """Provider interface for LLM calls. SDK-free: adapters live in janett_ai.llm."""
 
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 
@@ -35,3 +36,54 @@ class FakeProvider:
         if isinstance(response, str):
             raise ProviderError(raw=response)
         return response
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict | str
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    text: str = ""
+    thinking: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+
+
+class ChatProvider(Protocol):
+    """Multi-turn chat with tools. Messages are neutral dicts with role user, assistant, or tool.
+
+    Raises ProviderError on any transport or model failure.
+    """
+
+    name: str
+
+    def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn: ...
+
+
+class FakeChatProvider:
+    """Returns or raises canned turns in order and records each call."""
+
+    name = "fake:fake"
+
+    def __init__(self, turns: list[ChatTurn | Exception]):
+        self._turns = list(turns)
+        self.calls: list[tuple[str, list[dict], list[str], bool]] = []
+
+    def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        self.calls.append((system, [dict(m) for m in messages], [t.name for t in tools], think))
+        if not self._turns:
+            raise ProviderError(raw="", message="FakeChatProvider has no turns left")
+        turn = self._turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
