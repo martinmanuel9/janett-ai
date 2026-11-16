@@ -2,7 +2,8 @@
 
 Status: accepted, 2026-11-16. Decisions D1–D18 come from a four-round design
 review with Marty. D19–D24 and the amendments to D7 and D11 come from the
-slice 2 review on the same day.
+slice 2 review on the same day. D25–D31 come from the slice 3 review on the
+same day.
 
 ## Goal
 
@@ -188,6 +189,46 @@ person working by hand with the agent.
   `propose_rule` writes to the database, and it writes drafts. Each run's full
   trace is stored for replay. Ornith's thinking mode is off by default, with a
   toggle. In the default setup, no data leaves the host.
+
+### Slice 3: a modern, explainable front end
+
+The UI stays Python Dash. It takes its look and motion from Magic UI, to give
+the feel of a low-code product and to make every step of the method visible.
+
+- **D25. Magic UI inside Dash.** A small component package, `janett_ui`, wraps
+  Magic UI components as Dash components. Its React, TypeScript, and Tailwind
+  v4 source lives in `frontend/`. A Node stage in the Docker build compiles it,
+  so screens and callbacks stay in Python. The package holds:
+  `WorkflowCanvas` (animated beam), `StepTimeline` (animated list, keyed by
+  step so polling only appends), `NumberTicker`, `BorderBeam`,
+  `ShimmerButton`, `BentoGrid`, and our own `Stepper`. Animations respect
+  `prefers-reduced-motion`. Magic UI's MIT notice ships with the package.
+- **D26. App shell and navigation.** A sidebar replaces the tabs. Each screen
+  has a URL through Dash Pages; `/runs/<id>` opens a stored agent run. A
+  **Home** screen is a bento dashboard of recent captures, the latest runs and
+  their scores, and the skills, with a **New check** button. The look is dark
+  first with a light toggle: a neutral palette, one accent color, Inter for
+  text, and a monospace font for packet data.
+- **D27. Guided wizard and workflow canvas.** **New check** opens a wizard:
+  capture, use case, mode (manual, AI, or both), run, review, and compare. The
+  workflow canvas shows the process as nodes (Capture, Skill, Agent, Proposed
+  rules, Your approval, Verdicts, Compare) and highlights where a check is. It
+  is read-only. The sidebar still opens every screen directly.
+- **D28. Narrated agent steps.** The **AI analysis** trace becomes a timeline
+  of cards. Each card has a plain-language headline built from a fixed
+  template for its tool call, the model's own text labeled as its reasoning,
+  evidence chips for packets, fields, and values, and a **Show raw** expander.
+  Templates write the headlines, so they can't invent anything.
+- **D29. Why this finding.** Beside the timeline, a panel shows the chain
+  behind each finding: requirement text, skill, rule, trial run, failing
+  packets, and approval (D8).
+- **D30. Who does what.** Each canvas node explains its stage and labels the
+  actor: **AI proposes**, **code decides**, or **you approve**. Scores carry
+  plain-language explanations, and **Compare** opens with a one-sentence
+  summary of manual against AI.
+- **D31. Browser tests.** A Playwright suite in `tests/e2e`, marked `e2e` and
+  left out of the default run, starts the API and UI with a scripted model and
+  clicks through the wizard and every screen. It fails on any callback error.
 
 ## Out of scope for v1
 
