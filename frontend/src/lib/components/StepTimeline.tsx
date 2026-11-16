@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
 
 import { AnimatedListItem } from "@/magicui/animated-list";
@@ -54,6 +54,11 @@ type Props = {
 const StepTimeline = ({ id, className, steps = [], open_keys = [], setProps }: Props) => {
   const reduce = useReducedMotion();
   const [open, setOpen] = useState<Set<string>>(() => new Set(open_keys));
+  // Mirrors of the latest open set and steps, so two clicks before a
+  // re-render both count and the written-back keys are never stale.
+  const openRef = useRef(open);
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
 
   // Keys present at mount render statically. A key first seen later animates
   // in, and keeps the same wrapper afterward so it never remounts.
@@ -70,12 +75,15 @@ const StepTimeline = ({ id, className, steps = [], open_keys = [], setProps }: P
   }
 
   const toggle = (key: string) => {
-    const next = new Set(open);
-    if (next.has(key)) {
+    // Keep only keys whose steps are still in the timeline.
+    const present = new Set(stepsRef.current.map((step) => step.key));
+    const next = new Set(Array.from(openRef.current).filter((k) => present.has(k)));
+    if (openRef.current.has(key)) {
       next.delete(key);
     } else {
       next.add(key);
     }
+    openRef.current = next;
     setOpen(next);
     if (setProps) {
       setProps({ open_keys: Array.from(next) });
@@ -104,7 +112,7 @@ type CardProps = { step: Step; open: boolean; onToggle: () => void };
 const StepCard = ({ step, open, onToggle }: CardProps) => {
   const error = step.kind === "error";
   const evidence = step.evidence ?? [];
-  const rawId = `raw-${step.key}`;
+  const rawId = useId();
   return (
     <article
       className={cn(

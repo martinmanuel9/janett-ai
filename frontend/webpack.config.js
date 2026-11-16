@@ -1,7 +1,7 @@
 // Bundles src/lib/index.ts for Dash, following Plotly's
 // dash-component-boilerplate. Dash serves React and ReactDOM itself, so they
-// stay external. The bundle goes to the staging package directory; see
-// scripts/build-py.mjs.
+// stay external, and JSX goes through a shim over them. The bundle goes to
+// the staging package directory; see scripts/build-py.mjs.
 const path = require("path");
 
 module.exports = (env, argv) => ({
@@ -19,7 +19,11 @@ module.exports = (env, argv) => ({
   },
   resolve: {
     extensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
-    alias: { "@": path.resolve(__dirname, "src") },
+    alias: {
+      "@": path.resolve(__dirname, "src"),
+      // Use Dash's React for JSX too; see src/lib/jsx-runtime.ts.
+      "react/jsx-runtime$": path.resolve(__dirname, "src/lib/jsx-runtime.ts"),
+    },
   },
   module: {
     rules: [

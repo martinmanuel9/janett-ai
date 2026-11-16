@@ -5,9 +5,21 @@ from pathlib import Path
 
 import pytest
 
-import janett_ui
+try:
+    import janett_ui
+except ModuleNotFoundError:
+    janett_ui = None
 
 ROOT = Path(__file__).resolve().parents[2]
+BUILD_HINT = "Run `npm --prefix frontend run build` first."
+
+
+@pytest.fixture
+def ui():
+    if janett_ui is None:
+        pytest.fail(f"The janett_ui package isn't built. {BUILD_HINT}")
+    return janett_ui
+
 
 STEPS = [
     {
@@ -46,10 +58,10 @@ NODES = [
 ]
 
 
-def test_components_import():
+def test_components_import(ui):
     built = [
-        janett_ui.StepTimeline(id="t", className="mt-2", steps=STEPS, open_keys=["s2"]),
-        janett_ui.WorkflowCanvas(
+        ui.StepTimeline(id="t", className="mt-2", steps=STEPS, open_keys=["s2"]),
+        ui.WorkflowCanvas(
             id="c",
             className="mt-2",
             nodes=NODES,
@@ -58,10 +70,10 @@ def test_components_import():
             done=["capture", "agent"],
             selected=None,
         ),
-        janett_ui.NumberTicker(id="n", className="text-2xl", value=0.75, suffix=" %", decimals=1),
-        janett_ui.NumberTicker(id="n2", value=None),
-        janett_ui.BorderBeam(id="b", className="p-4", children="Controls", active=True),
-        janett_ui.ShimmerButton(id="s", className="w-40", children="Run agent", n_clicks=0, disabled=False),
+        ui.NumberTicker(id="n", className="text-2xl", value=0.75, suffix=" %", decimals=1),
+        ui.NumberTicker(id="n2", value=None),
+        ui.BorderBeam(id="b", className="p-4", children="Controls", active=True),
+        ui.ShimmerButton(id="s", className="w-40", children="Run agent", n_clicks=0, disabled=False),
     ]
     assert [type(c).__name__ for c in built] == [
         "StepTimeline",
@@ -74,14 +86,14 @@ def test_components_import():
     assert all(c._namespace == "janett_ui" for c in built)
 
 
-def test_unknown_prop_fails_validation():
+def test_unknown_prop_fails_validation(ui):
     with pytest.raises(TypeError):
-        janett_ui.StepTimeline(id="t", steps=[], not_a_prop=1)
+        ui.StepTimeline(id="t", steps=[], not_a_prop=1)
 
 
-def test_bundle_served():
-    base = Path(janett_ui.__file__).parent
-    served = [d for d in janett_ui._js_dist if not d.get("dynamic")]
+def test_bundle_served(ui):
+    base = Path(ui.__file__).parent
+    served = [d for d in ui._js_dist if not d.get("dynamic")]
     assert served
     for dist in served:
         assert dist["namespace"] == "janett_ui"
@@ -90,7 +102,7 @@ def test_bundle_served():
 
 def test_css_built():
     css = ROOT / "src/janett_ai/ui/assets/janett.css"
-    assert css.is_file()
+    assert css.is_file(), f"{css} is missing. {BUILD_HINT}"
     text = css.read_text(encoding="utf-8")
     assert "prefers-reduced-motion" in text
     # The fonts are bundled next to the CSS, never fetched from a CDN.
