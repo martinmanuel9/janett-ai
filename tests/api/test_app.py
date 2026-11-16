@@ -776,6 +776,47 @@ def test_stop_agent_run(make):
     assert (run["status"], run["error"]) == ("stopped", "stopped by the user")
 
 
+def test_finish_failure_still_ends_the_run(make, monkeypatch):
+    client = make(chat=FakeChatProvider([finish(), finish()]))
+    capture_id = _generate(client)["id"]
+    real = client.store.finish_agent_run
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(client.store, "finish_agent_run", flaky)
+    first = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert first["status"] == "failed"
+    assert "database is locked" in first["error"]
+    second = _start_agent(client, capture_id)
+    assert second.status_code == 202, second.text
+    assert _wait_agent(client, second.json()["id"])["status"] == "done"
+
+
+def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
+    client = make(chat=FakeChatProvider([finish()]))
+    capture_id = _generate(client)["id"]
+    real_start = threading.Thread.start
+
+    def start(self):
+        if self.name.startswith("agent-run-"):
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    r = _start_agent(client, capture_id)
+    assert r.status_code == 500
+    assert "can't start new thread" in r.json()["detail"]
+    assert client.store.running_agent_run() is None
+    (run,) = client.get(f"/captures/{capture_id}/agent-runs").json()
+    assert run["status"] == "failed"
+    assert client.post(f"/agent-runs/{run['id']}/stop").status_code == 409
+
+
 def test_compare_three_sides(make):
     client = make(chat=FakeChatProvider(happy_turns()))
     capture_id, packets = _planted_flag(client)

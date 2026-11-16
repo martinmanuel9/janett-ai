@@ -375,19 +375,25 @@ def create_app(
             _log.exception("agent run %s crashed", run_id)
             result = AgentResult(status="failed", error=str(exc) or type(exc).__name__)
         finally:
-            store.finish_agent_run(
-                run_id, result.status, result.findings, result.summary, result.error, time.monotonic() - start
-            )
-            with agent_lock:
-                stop_events.pop(run_id, None)
+            try:
+                try:
+                    store.finish_agent_run(
+                        run_id, result.status, result.findings, result.summary, result.error, time.monotonic() - start
+                    )
+                except Exception as exc:  # noqa: BLE001 - a run left running would block every later run
+                    _log.exception("could not record how agent run %s ended", run_id)
+                    store.fail_running_agent_runs(f"couldn't record the run's result: {exc}")
+            finally:
+                with agent_lock:
+                    stop_events.pop(run_id, None)
 
     @app.post("/agent-runs", status_code=202)
     def create_agent_run(body: AgentRunRequest) -> dict:
         """Starts an agent run in the background and returns `{id}`.
 
         Returns 404 for an unknown capture or requirement, 422 when no approved
-        skill covers the requirement or the model is unknown, and 409 while
-        another agent run is running.
+        skill covers the requirement or the model is unknown, 409 while
+        another agent run is running, and 500 when the run's thread can't start.
         """
         _, pcap, _ = get_capture(body.capture_id)
         req = requirement(body.requirement_id)
@@ -411,9 +417,17 @@ def create_app(
                 raise HTTPException(409, f"Agent run {running} is still running.")
             run_id = store.add_agent_run(body.capture_id, req.id, skill.name, skill_version, body.model, body.think)
             stop_events[run_id] = threading.Event()
-        threading.Thread(
-            target=finish_agent, args=(run_id, provider, ctx, body.think), name=f"agent-run-{run_id}", daemon=True
-        ).start()
+        try:
+            threading.Thread(
+                target=finish_agent, args=(run_id, provider, ctx, body.think), name=f"agent-run-{run_id}", daemon=True
+            ).start()
+        except Exception as exc:
+            _log.exception("could not start agent run %s", run_id)
+            error = f"Couldn't start the agent run: {exc}"
+            store.finish_agent_run(run_id, "failed", [], "", error, 0)
+            with agent_lock:
+                stop_events.pop(run_id, None)
+            raise HTTPException(500, error) from exc
         return {"id": run_id}
 
     def get_agent_run(run_id: int) -> dict:
