@@ -1,0 +1,56 @@
+name: janett-ai
+
+x-image: &image
+  build: .
+  image: janett-ai:latest
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *image
+    command: ["uvicorn", "janett_ai.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      JANETT_API_KEY: ${JANETT_API_KEY:?Set JANETT_API_KEY in .env}
+      JANETT_DB: /data/janett.db
+      JANETT_SPEC_PDF: ${JANETT_SPEC_PDF:-}
+      JANETT_MANIFEST: ${JANETT_MANIFEST:-}
+      JANETT_LLM: ${JANETT_LLM:-anthropic}
+      JANETT_LLM_MODEL: ${JANETT_LLM_MODEL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      JANETT_OLLAMA_URL: ${JANETT_OLLAMA_URL:-http://host.docker.internal:11434/v1}
+    volumes:
+      - janett-data:/data
+      - ${JANETT_STANDARDS_DIR:-./standards}:/standards:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request as u; u.urlopen(u.Request('http://localhost:8000/health', headers={'X-API-Key': os.environ['JANETT_API_KEY']}), timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  ui:
+    <<: *image
+    command: ["gunicorn", "janett_ai.ui.wsgi:server", "-b", "0.0.0.0:8050"]
+    environment:
+      JANETT_API_URL: http://api:8000
+      JANETT_API_KEY: ${JANETT_API_KEY:?Set JANETT_API_KEY in .env}
+    ports:
+      - "${JANETT_UI_PORT:-8050}:8050"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8050/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  janett-data:

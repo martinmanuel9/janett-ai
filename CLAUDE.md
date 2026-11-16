@@ -32,3 +32,16 @@ uv run pytest        # Run the tests
 uv run ruff check    # Lint
 uv run ruff format   # Format
 ```
+
+## Docker
+
+```bash
+cp .env.example .env                 # Then set JANETT_API_KEY
+docker compose up -d --build --wait  # Build and start api and ui
+docker compose logs -f api           # Follow the API log
+docker compose exec api python -c "..."  # Call the API (port 8000 isn't published)
+docker compose down -v               # Stop and delete the data volume
+```
+
+Never put the licensed standards in the repo or the image. `standards/` stays
+in `.gitignore` and `.dockerignore`.
