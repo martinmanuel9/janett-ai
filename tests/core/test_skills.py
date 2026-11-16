@@ -42,6 +42,13 @@ def test_builtin_examples_are_valid_rules():
         assert len(skill.body.splitlines()) < 60
 
 
+def test_builtin_methods_stay_on_the_target():
+    for skill in load_builtin_skills():
+        assert "Refine until the target requirement is checked, then call `finish`." in skill.body
+        assert "Cite the target requirement." in skill.body
+        assert "Repeat for each requirement" not in skill.body
+
+
 def test_round_trip():
     for skill in load_builtin_skills():
         assert parse_skill(render_skill(skill)) == skill

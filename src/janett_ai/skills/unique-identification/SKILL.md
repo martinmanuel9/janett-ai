@@ -10,11 +10,13 @@ rule_kinds: [uniqueness, field]
 ## Method
 
 1. Call `capture_summary` and `query_packets` to see which sources send which IDs.
-2. Propose one narrow rule with `propose_rule`. Cite one requirement.
+2. Propose one narrow rule with `propose_rule`. Cite the target requirement.
 3. Call `trial_run` on the rule. If it fails on packets that look correct, refine the rule and trial-run it again.
-4. Repeat for each requirement you suspect. Then call `finish`.
+4. Refine until the target requirement is checked, then call `finish`.
 
 ## Hints
+
+Use the hint for the target requirement.
 
 - A `uniqueness` rule groups records by `key` and counts the distinct `distinct` values in each group. `distinct` takes one field. A group fails when it holds more than `max_distinct` values (default 1).
 - UC2.1: `key` is `entity_site` and `entity_app`, with `distinct` `src`. Two sources that share a site and application pair fail.

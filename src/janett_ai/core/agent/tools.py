@@ -59,7 +59,10 @@ def _spec(name: str, description: str, properties: dict, required: list[str]) ->
 
 TOOL_SPECS: dict[str, ToolSpec] = {
     "list_requirements": _spec(
-        "list_requirements", "List the requirements you are asked to check, with their IDs and text.", {}, []
+        "list_requirements",
+        "List the target requirement you check, and the skill's other requirements for context.",
+        {},
+        [],
     ),
     "capture_summary": _spec(
         "capture_summary",
@@ -148,10 +151,12 @@ def call_tool(ctx: AgentContext, name: str, arguments: dict) -> dict:
 
 
 def _list_requirements(ctx: AgentContext, _args: dict) -> dict:
-    wanted = set(ctx.skill.covers)
+    target = ctx.requirement
+    others = set(ctx.skill.covers) - {target.id}
     return {
-        "target": ctx.requirement.id,
-        "requirements": [{"id": r.id, "title": r.title, "text": r.text} for r in load_requirements() if r.id in wanted],
+        "target": {"id": target.id, "title": target.title, "text": target.text},
+        "context": [{"id": r.id, "title": r.title, "text": r.text} for r in load_requirements() if r.id in others],
+        "note": f"Check {target.id} only. The context requirements are for reference.",
     }
 
 
@@ -247,6 +252,9 @@ def _propose_rule(ctx: AgentContext, args: dict) -> dict:
         raise ToolError(f"invalid rule: {exc}") from exc
     if draft.kind not in ctx.skill.rule_kinds:
         raise ToolError(f"rule kind {draft.kind} isn't allowed by skill {ctx.skill.name}; use {ctx.skill.rule_kinds}")
+    target = ctx.requirement.id
+    if draft.cites and target not in draft.cites:
+        raise ToolError(f"This run checks {target}. Propose rules for {target} only.")
     (rule,) = finalize_drafts([draft], ctx.requirement)
     saved = ctx.store.add_rule(rule)
     ctx.proposed[saved.id] = saved

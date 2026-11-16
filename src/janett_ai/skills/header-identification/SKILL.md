@@ -10,11 +10,13 @@ rule_kinds: [field, cross_field, uniqueness]
 ## Method
 
 1. Call `capture_summary` and `query_packets` to see the header values in the capture.
-2. Propose one narrow rule with `propose_rule`. Cite one requirement.
+2. Propose one narrow rule with `propose_rule`. Cite the target requirement.
 3. Call `trial_run` on the rule. If it fails on packets that look correct, refine the rule and trial-run it again.
-4. Repeat for each requirement you suspect. Then call `finish`.
+4. Refine until the target requirement is checked, then call `finish`.
 
 ## Hints
+
+Use the hint for the target requirement.
 
 - UC1.1: a `field` rule with `protocol_version` `eq` 7 catches a wrong version. To check that one entity keeps one version, use a `uniqueness` rule with `key` `entity_site`, `entity_app`, `entity_number`, `distinct` `protocol_version`, and `applies_to` `[1]`.
 - UC1.2: `field` rule with `exercise_id` `ne` 0.

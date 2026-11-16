@@ -34,10 +34,11 @@ def test_capture_summary_counts(ctx):
     assert sum(out["pdu_types"].values()) == len(ctx.records)
 
 
-def test_list_requirements(ctx):
+def test_list_requirements_labels_the_target(ctx):
     out = call_tool(ctx, "list_requirements", {})
-    assert out["target"] == "UC1.4"
-    assert [r["id"] for r in out["requirements"]] == SKILL.covers
+    assert out["target"]["id"] == "UC1.4" and out["target"]["text"] == REQ.text
+    assert [r["id"] for r in out["context"]] == [c for c in SKILL.covers if c != "UC1.4"]
+    assert "UC1.4" in out["note"]
 
 
 def test_query_packets_filters_and_limits(ctx):
@@ -58,11 +59,19 @@ def test_search_spec_without_spec(ctx):
     assert "isn't mounted" in out["note"]
 
 
-def test_propose_rule_saves_draft(ctx):
-    out = call_tool(ctx, "propose_rule", {"rule": _draft(id="test-length", cites=["UC9.9"])})
+@pytest.mark.parametrize("cites", [[], ["UC1.4"], ["UC1.4", "UC1.2"]])
+def test_propose_rule_saves_draft_citing_the_target(ctx, cites):
+    out = call_tool(ctx, "propose_rule", {"rule": _draft(id="test-length", cites=cites)})
     assert out["rule_id"].startswith("AI-")
     saved = [r for r in ctx.store.rules("draft") if r.id == out["rule_id"]]
     assert saved[0].cites == ["UC1.4"]
+
+
+@pytest.mark.parametrize("cites", [["UC1.2"], ["UC9.9"]])
+def test_propose_rule_off_target_is_error(ctx, cites):
+    out = call_tool(ctx, "propose_rule", {"rule": _draft(cites=cites)})
+    assert out == {"error": "This run checks UC1.4. Propose rules for UC1.4 only."}
+    assert ctx.store.rules("draft") == [] and ctx.proposed == {}
 
 
 def test_propose_same_id_twice_gives_next_version(ctx):

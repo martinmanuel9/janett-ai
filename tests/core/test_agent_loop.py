@@ -117,3 +117,19 @@ def test_system_prompt_contains_skill_and_requirement(ctx):
     assert ctx.skill.body in prompt
     assert ctx.requirement.id in prompt and ctx.requirement.title in prompt and ctx.requirement.text in prompt
     assert all(name in prompt and info.description in prompt for name, info in FIELDS.items())
+
+
+def test_off_target_rule_goes_back_to_model(ctx):
+    exercise = {
+        "id": "uc12-exercise",
+        "title": "Exercise ID is not 0",
+        "cites": ["UC1.2"],
+        "applies_to": None,
+        "kind": "field",
+        "params": {"field": "exercise_id", "op": "ne", "value": 0},
+    }
+    _, steps, result = run(ctx, [call("propose_rule", {"rule": exercise}), *happy_turns()])
+    assert "UC1.4 only" in steps[1][1]["result"]["error"]
+    assert result.status == "done"
+    assert [f.rule_id for f in result.findings] == ["AI-uc14-len"]
+    assert [r.id for r in ctx.store.rules("draft")] == ["AI-uc14-len"]
