@@ -34,6 +34,16 @@ The API doesn't publish a port. The UI reaches it at `http://api:8000` on the
 Compose network. The `janett-data` volume holds the SQLite database. Stop the
 services with `docker compose down`. Add `-v` to delete the data.
 
+## Choose the DIS ports
+
+The workbench treats a UDP datagram as DIS when its source port or destination
+port is in `JANETT_DIS_PORTS`, a comma-separated list that defaults to `3000`.
+It counts other datagrams, such as mDNS or NTP, as `non_dis` and leaves them
+out of runs. The capture upload response reports `non_dis` beside
+`skipped_frames`. If your exercise uses other ports, set the variable in
+`.env`, for example `JANETT_DIS_PORTS=3000,3001`. Otherwise, a run checks no
+records.
+
 ## Mount the licensed standard
 
 The standard is licensed, so the repository and the image never contain it.

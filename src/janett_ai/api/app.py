@@ -9,11 +9,11 @@ from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from janett_ai.core.capture import PcapError, read_pcap
+from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.generate import Scenario, generate
 from janett_ai.core.provider import Provider, ProviderError
-from janett_ai.core.records import to_record
+from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
@@ -41,8 +41,18 @@ class RunRequest(BaseModel):
     capture_id: int
 
 
-def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str]) -> FastAPI:
-    """Builds the API over `store` and `provider`. `manifest` holds the requirement IDs that JANETT already covers."""
+def create_app(
+    store: Store,
+    provider: Provider,
+    api_key: str,
+    manifest: set[str],
+    dis_ports: frozenset[int] = DEFAULT_DIS_PORTS,
+) -> FastAPI:
+    """Builds the API over `store` and `provider`.
+
+    `manifest` holds the requirement IDs that JANETT already covers. `dis_ports`
+    holds the UDP ports that carry DIS; other datagrams are left out of runs.
+    """
 
     def require_key(x_api_key: str | None = Header(default=None)) -> None:
         if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
@@ -108,10 +118,19 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
             for v in run["verdicts"]
         ]
 
+    def records_of(pcap: bytes) -> tuple[list[dict], int]:
+        return capture_records(read_pcap(pcap), dis_ports)
+
     def stored_capture(name: str, pcap: bytes, planted) -> dict:
         capture = read_pcap(pcap)
+        records, non_dis = capture_records(capture, dis_ports)
         capture_id = store.add_capture(name, pcap, planted)
-        return {"id": capture_id, "datagrams": len(capture.datagrams), "skipped_frames": capture.skipped_frames}
+        return {
+            "id": capture_id,
+            "datagrams": len(records),
+            "skipped_frames": capture.skipped_frames,
+            "non_dis": non_dis,
+        }
 
     @app.get("/health")
     def health() -> dict:
@@ -133,7 +152,10 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
 
     @app.post("/captures")
     def upload_capture(file: UploadFile) -> dict:
-        """Stores an uploaded classic pcap and returns `{id, datagrams, skipped_frames}`."""
+        """Stores an uploaded classic pcap and returns `{id, datagrams, skipped_frames, non_dis}`.
+
+        `datagrams` counts DIS datagrams. `non_dis` counts UDP datagrams on other ports.
+        """
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
@@ -169,7 +191,7 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
     def create_run(body: RunRequest) -> dict:
         """Evaluates the approved rules over a capture; returns the run, plus `score` when faults were planted."""
         _, pcap, _ = get_capture(body.capture_id)
-        records = [to_record(d) for d in read_pcap(pcap).datagrams]
+        records, _ = records_of(pcap)
         rules = store.approved_rules()
         verdicts = evaluate(rules, records)
         return run_view(store.run(store.add_run(body.capture_id, verdicts)))
@@ -221,7 +243,7 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
         rule = next(r for r in store.rules() if r.id == rule_id and r.version == verdict.rule_version)
         _, pcap, _ = get_capture(run["capture_id"])
         wanted = set(verdict.packets[:_EXPLAIN_RECORDS])
-        records = [to_record(d) for d in read_pcap(pcap).datagrams if d.index in wanted]
+        records = [r for r in records_of(pcap)[0] if r["index"] in wanted]
         try:
             text = explain(provider, verdict, rule, requirement(rule.cites[0]), records)
         except ProviderError as exc:

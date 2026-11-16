@@ -70,3 +70,28 @@ def test_unknown_fault():
 def test_fault_needs_enough_entities():
     with pytest.raises(ValidationError):
         Scenario(entities=2, faults=["wrong_version"])
+
+
+def _mixed_capture() -> bytes:
+    """A clean generated capture with mDNS and NTP datagrams mixed in."""
+    from janett_ai.core.capture import Datagram, write_pcap
+
+    data, _ = generate(Scenario())
+    dis = read_pcap(data).datagrams
+    noise = [
+        Datagram(0, dis[0].ts_ns, "10.0.0.50:5353", "224.0.0.251:5353", b"\x00\x00\x84\x00" + b"\x01" * 60),
+        Datagram(0, dis[1].ts_ns, "10.0.0.51:123", "10.0.0.52:123", b"\x23" + b"\x02" * 47),
+        Datagram(0, dis[2].ts_ns, "10.0.0.51:40000", "10.0.0.52:123", b"\x1b" + b"\x00" * 47),
+    ]
+    merged = [*dis[:5], *noise, *dis[5:]]
+    return write_pcap([Datagram(i, d.ts_ns, d.src, d.dst, d.payload) for i, d in enumerate(merged)])
+
+
+def test_mixed_capture_has_no_false_failures():
+    from janett_ai.core.records import capture_records
+
+    records, non_dis = capture_records(read_pcap(_mixed_capture()))
+    assert non_dis == 3
+    assert len(records) == 4 * 10
+    verdicts = evaluate(load_seed_rules(), records)
+    assert [v.rule_id for v in verdicts if v.outcome != "pass"] == []

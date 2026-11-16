@@ -57,3 +57,19 @@ def test_unregistered_type_has_no_family() -> None:
 def test_fields_documented() -> None:
     assert set(FIELDS) == set(to_record(_entity_state_datagram()))
     assert set(FIELDS) == set(to_record(Datagram(0, 0, "a", "b", b"")))
+
+
+def test_capture_records_exclude_non_dis() -> None:
+    from janett_ai.core.capture import Capture
+    from janett_ai.core.records import capture_records
+
+    dis = _entity_state_datagram()
+    mdns = Datagram(1, 2, "10.0.0.5:5353", "224.0.0.251:5353", b"\x00" * 40)
+    ntp = Datagram(2, 3, "10.0.0.6:123", "10.0.0.7:123", b"\x23" + b"\x00" * 47)
+    capture = Capture([dis, mdns, ntp], 0)
+    records, non_dis = capture_records(capture)
+    assert [r["index"] for r in records] == [0]
+    assert non_dis == 2
+    records, non_dis = capture_records(capture, frozenset({123}))
+    assert [r["index"] for r in records] == [2]
+    assert non_dis == 2

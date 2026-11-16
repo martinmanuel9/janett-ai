@@ -319,3 +319,50 @@ def test_list_runs_newest_first(make):
     assert [r["id"] for r in rows] == [second, first]
     assert set(rows[0]) == {"id", "capture_id", "created"}
     assert rows[0]["capture_id"] == cap
+
+
+def _mixed_pcap(client) -> bytes:
+    """A clean generated capture with mDNS and NTP datagrams appended."""
+    from janett_ai.core.capture import Datagram, read_pcap, write_pcap
+
+    dis = read_pcap(client.get(f"/captures/{_generate(client)['id']}/pcap").content).datagrams
+    noise = [
+        Datagram(0, dis[-1].ts_ns + 1, "10.0.0.50:5353", "224.0.0.251:5353", b"\x00\x00\x84\x00" + b"\x01" * 60),
+        Datagram(0, dis[-1].ts_ns + 2, "10.0.0.51:123", "10.0.0.52:123", b"\x23" + b"\x02" * 47),
+    ]
+    merged = [*noise[:1], *dis, *noise[1:]]
+    return write_pcap([Datagram(i, d.ts_ns, d.src, d.dst, d.payload) for i, d in enumerate(merged)])
+
+
+def test_upload_mixed_capture_reports_non_dis_and_passes(make):
+    client = make()
+    r = client.post("/captures", files={"file": ("mixed.pcap", _mixed_pcap(client))})
+    assert r.status_code == 200, r.text
+    assert r.json()["non_dis"] == 2
+    assert r.json()["datagrams"] == 40
+    assert r.json()["skipped_frames"] == 0
+    run = _run(client, r.json()["id"])
+    assert [v["rule_id"] for v in run["verdicts"] if v["outcome"] != "pass"] == []
+
+
+def test_dis_ports_are_configurable(tmp_path):
+    store = Store(tmp_path / "db")
+    try:
+        client = TestClient(
+            create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000})), headers=KEY
+        )
+        pcap = _mixed_pcap(client)
+        body = client.post("/captures", files={"file": ("mixed.pcap", pcap)}).json()
+        assert (body["datagrams"], body["non_dis"]) == (0, 42)
+    finally:
+        store.close()
+
+
+def test_main_reads_dis_ports(monkeypatch, tmp_path):
+    monkeypatch.setenv("JANETT_API_KEY", "k")
+    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_DIS_PORTS", "nope")
+    sys.modules.pop("janett_ai.api.main", None)
+    with pytest.raises(ValueError, match="JANETT_DIS_PORTS"):
+        importlib.import_module("janett_ai.api.main")
+    sys.modules.pop("janett_ai.api.main", None)

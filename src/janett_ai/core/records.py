@@ -2,7 +2,7 @@
 
 import struct
 
-from janett_ai.core.capture import Datagram
+from janett_ai.core.capture import DEFAULT_DIS_PORTS, Capture, Datagram, is_dis
 from janett_ai.core.dis.codec import HEADER_LEN, parse_header
 from janett_ai.core.dis.pdu_types import pdu_type
 
@@ -71,3 +71,15 @@ def to_record(d: Datagram) -> dict[str, int | str | None]:
         site, app, number = struct.unpack(">HHH", d.payload[HEADER_LEN:_ENTITY_ID_END])
         record.update(entity_site=site, entity_app=app, entity_number=number)
     return record
+
+
+def capture_records(
+    capture: Capture, dis_ports: frozenset[int] = DEFAULT_DIS_PORTS
+) -> tuple[list[dict[str, int | str | None]], int]:
+    """Returns the records of the DIS datagrams in `capture` and the count of other datagrams.
+
+    A datagram is DIS when its source port or destination port is in `dis_ports`.
+    Each record keeps the datagram's index in the capture.
+    """
+    records = [to_record(d) for d in capture.datagrams if is_dis(d, dis_ports)]
+    return records, len(capture.datagrams) - len(records)

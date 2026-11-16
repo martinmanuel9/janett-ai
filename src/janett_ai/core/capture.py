@@ -22,6 +22,9 @@ _MAGICS = {
     b"\xa1\xb2\x3c\x4d": (">", True),
 }
 
+# UDP port that DIS traffic uses unless the deployment configures others.
+DEFAULT_DIS_PORTS: frozenset[int] = frozenset({3000})
+
 # Placeholder MAC addresses written into every frame.
 _DST_MAC = b"\x02\x00\x00\x00\x00\x02"
 _SRC_MAC = b"\x02\x00\x00\x00\x00\x01"
@@ -48,6 +51,37 @@ class Capture:
 
     datagrams: list[Datagram]
     skipped_frames: int
+
+
+def parse_dis_ports(text: str) -> frozenset[int]:
+    """Parses a comma-separated list of UDP ports, such as `"3000,3001"`.
+
+    Raises `ValueError` when the list is empty or holds anything but ports 1-65535.
+    """
+    ports = set()
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit() or not 1 <= int(part) <= 65535:
+            raise ValueError(f"not a UDP port: {part!r}")
+        ports.add(int(part))
+    if not ports:
+        raise ValueError("the DIS port list is empty")
+    return frozenset(ports)
+
+
+def is_dis(datagram: Datagram, ports: frozenset[int] = DEFAULT_DIS_PORTS) -> bool:
+    """Returns True when the source port or the destination port of `datagram` is in `ports`.
+
+    The check is by port only, never by header sanity, so a malformed DIS
+    datagram still reaches the rules that flag it.
+    """
+    return _port(datagram.src) in ports or _port(datagram.dst) in ports
+
+
+def _port(endpoint: str) -> int:
+    return int(endpoint.rpartition(":")[2])
 
 
 def read_pcap(data: bytes) -> Capture:

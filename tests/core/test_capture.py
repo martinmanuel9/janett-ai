@@ -83,3 +83,24 @@ def test_written_ipv4_checksum_is_valid() -> None:
     while total >> 16:
         total = (total & 0xFFFF) + (total >> 16)
     assert total == 0xFFFF
+
+
+def test_parse_dis_ports() -> None:
+    from janett_ai.core.capture import DEFAULT_DIS_PORTS, parse_dis_ports
+
+    assert DEFAULT_DIS_PORTS == frozenset({3000})
+    assert parse_dis_ports("3000") == frozenset({3000})
+    assert parse_dis_ports(" 3000, 3001 ,") == frozenset({3000, 3001})
+    for bad in ("", "abc", "0", "70000"):
+        with pytest.raises(ValueError):
+            parse_dis_ports(bad)
+
+
+def test_is_dis_matches_either_port() -> None:
+    from janett_ai.core.capture import is_dis
+
+    assert is_dis(Datagram(0, 0, "10.0.0.1:3000", "239.1.2.3:3000", b""))
+    assert is_dis(Datagram(0, 0, "10.0.0.1:50000", "10.0.0.2:3000", b""))
+    assert is_dis(Datagram(0, 0, "10.0.0.1:3000", "10.0.0.2:50000", b""))
+    assert not is_dis(Datagram(0, 0, "10.0.0.1:5353", "224.0.0.251:5353", b""))
+    assert is_dis(Datagram(0, 0, "10.0.0.1:4000", "10.0.0.2:4000", b""), frozenset({4000}))
