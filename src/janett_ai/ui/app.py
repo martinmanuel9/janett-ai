@@ -72,6 +72,22 @@ def run_capture(client: ApiClient, capture_id: int) -> tuple[int | None, html.Di
     return (result["id"] if result else None), alert
 
 
+def run_and_select(client: ApiClient, capture_id: int):
+    """Runs a capture and returns `(options, value, alert)` for the Results picker.
+
+    Dash 4.5's Dropdown clears a value that isn't in its options, so the
+    options that hold the new run come back with it, in one response.
+    On an API error, the picker is left alone.
+    """
+    run_id, alert = run_capture(client, capture_id)
+    if run_id is None:
+        return no_update, no_update, alert
+    options, options_alert = run_options(client)
+    if options_alert is not no_update:
+        return no_update, no_update, options_alert
+    return options, run_id, None
+
+
 def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
     _, alert = _guarded(lambda: client.draft(requirement_id))
     return alert
@@ -384,6 +400,7 @@ def create_dash(client: ApiClient) -> Dash:
     @app.callback(
         Output("refresh", "data"),
         Output("alert", "children"),
+        Output("run-select", "options", allow_duplicate=True),
         Output("run-select", "value"),
         Output("tabs", "value"),
         Input("upload", "contents"),
@@ -401,12 +418,12 @@ def create_dash(client: ApiClient) -> Dash:
         elif trigger == "generate" and _clicked():
             _, alert = generate_capture(client, faults or [])
         elif isinstance(trigger, dict) and _clicked():
-            run_id, alert = run_capture(client, trigger["capture"])
-            if run_id is not None:
-                return refresh + 1, None, run_id, "results"
+            options, run_id, alert = run_and_select(client, trigger["capture"])
+            if alert is None:
+                return refresh + 1, None, options, run_id, "results"
         else:
-            return (no_update,) * 4
-        return refresh + 1, alert, no_update, no_update
+            return (no_update,) * 5
+        return refresh + 1, alert, no_update, no_update, no_update
 
     @app.callback(
         Output("captures-table", "children"),

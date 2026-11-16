@@ -251,3 +251,32 @@ def test_client_retire_posts():
 
     ApiClient("http://api", "k", transport=httpx.MockTransport(handler)).retire("AI-x", 2)
     assert seen == [("POST", "/rules/AI-x/2/retire")]
+
+
+def test_run_and_select_returns_options_holding_the_value():
+    """Dash 4.5's Dropdown clears a value that isn't in its options, so both come back together."""
+    client = FakeClient(
+        run={"id": 7, "capture_id": 3, "verdicts": []},
+        runs=[{"id": 7, "capture_id": 3, "created": "t"}, {"id": 6, "capture_id": 3, "created": "t"}],
+    )
+    options, value, alert = ui.run_and_select(client, 3)
+    assert value == 7
+    assert value in [o["value"] for o in options]
+    assert alert is None
+
+
+def test_run_and_select_error_leaves_picker_alone():
+    client = FakeClient(run=ApiError(500, "boom"))
+    options, value, alert = ui.run_and_select(client, 3)
+    assert options is ui.no_update and value is ui.no_update
+    assert "boom" in text_of(alert)
+
+
+def test_callback_that_sets_run_select_value_also_sets_its_options():
+    app = ui.create_dash(
+        ApiClient("http://api", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
+    )
+    setters = [key for key in app.callback_map if "run-select.value" in key]
+    assert setters
+    for key in setters:
+        assert "run-select.options" in key, key
