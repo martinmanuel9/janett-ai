@@ -81,9 +81,16 @@ def score_table(score: list[dict] | None, table_id: str = "manual-score-table") 
 
 
 def submit(
-    client: ApiClient, capture_id: int, start: float, flags: list[dict], now: float
+    client: ApiClient, session: dict | None, flags: list[dict], now: float
 ) -> tuple[html.Div, html.Div | None]:
-    """Posts the flags with the elapsed seconds; returns the score view, or an empty view and an alert."""
+    """Posts the flags to the session's capture with the elapsed seconds.
+
+    `session` is `{capture_id, start}` from **Start review**. Returns the score
+    view, or an empty view and an alert.
+    """
+    if not session:
+        return html.Div(), error_alert(START_FIRST)
+    capture_id, start = session["capture_id"], session["start"]
     review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
     if alert:
         return html.Div(), alert
@@ -109,14 +116,17 @@ def flags_view(flags: list[dict]) -> html.Div:
 
 
 def start_review(client: ApiClient, capture_id: int | None, now: float):
-    """Loads the packets; returns `(start, rows, truncated_text, alert)`."""
+    """Loads the packets; returns `(session, rows, truncated_text, alert)`.
+
+    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture.
+    """
     if not capture_id:
         return no_update, no_update, no_update, error_alert("Choose a capture first.")
     data, alert = _guarded(lambda: client.packets(capture_id))
     if alert:
         return no_update, no_update, no_update, alert
     rows = [{**r, "id": r["index"]} for r in data["rows"]]
-    return now, rows, TRUNCATED if data["truncated"] else "", None
+    return {"capture_id": capture_id, "start": now}, rows, TRUNCATED if data["truncated"] else "", None
 
 
 # Wiring
@@ -127,7 +137,7 @@ def layout() -> html.Div:
         [
             _field("Capture", dcc.Dropdown(id="manual-capture", options=[], placeholder="Select a capture")),
             html.Button("Start review", id="manual-start", n_clicks=0),
-            dcc.Store(id="manual-start-time"),
+            dcc.Store(id="manual-start-time"),  # {capture_id, start} of the loaded review
             dcc.Store(id="manual-flags", data=[]),
             html.P(id="manual-truncated", style=_MUTED),
             dash_table.DataTable(
@@ -193,10 +203,10 @@ def register(app, client: ApiClient) -> None:
     def start(_clicks, capture_id):
         if not _clicked():
             return (no_update,) * 7
-        start_time, rows, text, alert = start_review(client, capture_id, time.time())
+        session, rows, text, alert = start_review(client, capture_id, time.time())
         if alert:
             return (no_update,) * 6 + (alert,)
-        return start_time, rows, [], text, [], "", None
+        return session, rows, [], text, [], "", None
 
     @app.callback(
         Output("manual-flags", "data"),
@@ -226,15 +236,12 @@ def register(app, client: ApiClient) -> None:
         Output("manual-score", "children"),
         Output("alert", "children", allow_duplicate=True),
         Input("manual-submit", "n_clicks"),
-        State("manual-capture", "value"),
         State("manual-start-time", "data"),
         State("manual-flags", "data"),
         prevent_initial_call=True,
     )
-    def submit_review(_clicks, capture_id, start_time, flags):
+    def submit_review(_clicks, session, flags):
         if not _clicked():
             return no_update, no_update
-        if not capture_id or start_time is None:
-            return no_update, error_alert(START_FIRST)
-        body, alert = submit(client, capture_id, start_time, flags or [], time.time())
+        body, alert = submit(client, session, flags or [], time.time())
         return (no_update, alert) if alert else (body, None)

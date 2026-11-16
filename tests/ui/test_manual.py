@@ -50,7 +50,7 @@ def test_score_table_without_ground_truth():
 def test_submit_rounds_seconds():
     client = FakeClient(submit_review={"id": 1, "score": None})
     flags = [{"requirement": "UC1.1", "packets": [1], "note": ""}]
-    body, alert = manual.submit(client, 3, 100.0, flags, 142.2)
+    body, alert = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
     assert alert is None
     assert client.calls == [("submit_review", (3, 42, flags))]
     assert "no planted faults" in text_of(body)
@@ -58,14 +58,28 @@ def test_submit_rounds_seconds():
 
 def test_submit_error_becomes_alert():
     client = FakeClient(submit_review=ApiError(404, "capture not found"))
-    _, alert = manual.submit(client, 3, 0.0, [], 1.0)
+    _, alert = manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
     assert "capture not found" in json.dumps(alert.to_plotly_json(), default=lambda o: o.to_plotly_json())
 
 
 def test_start_review_rows_carry_ids():
     rows = [{"index": 4, "src": "a"}, {"index": 7, "src": "b"}]
     client = FakeClient(packets={"rows": rows, "non_dis": 0, "truncated": True})
-    start, out, text, alert = manual.start_review(client, 3, 5.0)
+    session, out, text, alert = manual.start_review(client, 3, 5.0)
     assert [r["id"] for r in out] == [4, 7]
-    assert start == 5.0 and alert is None
+    assert session == {"capture_id": 3, "start": 5.0} and alert is None
     assert text == manual.TRUNCATED
+
+
+def test_submit_goes_to_the_started_capture():
+    # The session names the capture that Start review loaded, whatever the dropdown shows now.
+    client = FakeClient(submit_review={"id": 1, "score": None})
+    manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
+    assert client.calls[0][1][0] == 3
+
+
+def test_submit_needs_a_started_review():
+    client = FakeClient()
+    _, alert = manual.submit(client, None, [], 1.0)
+    assert manual.START_FIRST in text_of(alert)
+    assert client.calls == []
