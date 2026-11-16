@@ -1,31 +1,13 @@
 import pytest
 
-from janett_ai.core.agent.tools import TOOL_SPECS, AgentContext, call_tool, tools_for
-from janett_ai.core.capture import read_pcap
-from janett_ai.core.generate import Scenario, generate
-from janett_ai.core.records import capture_records
+from janett_ai.core.agent.tools import TOOL_SPECS, call_tool, tools_for
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import load_seed_rules
 from janett_ai.core.skills import AGENT_TOOLS, load_builtin_skills
-from janett_ai.core.store import Store
 
 SKILL = next(s for s in load_builtin_skills() if s.name == "header-identification")
 REQ = next(r for r in load_requirements() if r.id == "UC1.4")
 SEED = next(r for r in load_seed_rules() if r.id == "SEED-LENGTH")
-
-
-@pytest.fixture
-def planted():
-    return generate(Scenario(faults=["bad_length"]))[1]
-
-
-@pytest.fixture
-def ctx(tmp_path):
-    pcap, _ = generate(Scenario(faults=["bad_length"]))
-    records, non_dis = capture_records(read_pcap(pcap))
-    store = Store(tmp_path / "t.db")
-    yield AgentContext(store=store, capture_id=1, records=records, non_dis=non_dis, requirement=REQ, skill=SKILL)
-    store.close()
 
 
 def _draft(rule_id="AI-test-length", **over):
