@@ -115,7 +115,8 @@ def start_review(client: ApiClient, capture_id: int | None, now: float):
     data, alert = _guarded(lambda: client.packets(capture_id))
     if alert:
         return no_update, no_update, no_update, alert
-    return now, data["rows"], TRUNCATED if data["truncated"] else "", None
+    rows = [{**r, "id": r["index"]} for r in data["rows"]]
+    return now, rows, TRUNCATED if data["truncated"] else "", None
 
 
 # Wiring
@@ -183,6 +184,7 @@ def register(app, client: ApiClient) -> None:
         Output("manual-table", "selected_rows"),
         Output("manual-truncated", "children"),
         Output("manual-flags", "data", allow_duplicate=True),
+        Output("manual-score", "children", allow_duplicate=True),
         Output("alert", "children", allow_duplicate=True),
         Input("manual-start", "n_clicks"),
         State("manual-capture", "value"),
@@ -190,11 +192,11 @@ def register(app, client: ApiClient) -> None:
     )
     def start(_clicks, capture_id):
         if not _clicked():
-            return (no_update,) * 6
+            return (no_update,) * 7
         start_time, rows, text, alert = start_review(client, capture_id, time.time())
         if alert:
-            return (no_update,) * 5 + (alert,)
-        return start_time, rows, [], text, [], None
+            return (no_update,) * 6 + (alert,)
+        return start_time, rows, [], text, [], "", None
 
     @app.callback(
         Output("manual-flags", "data"),

@@ -62,7 +62,6 @@ def test_client_default_timeout_outlasts_llm_calls():
 
 
 def test_compose_gives_gunicorn_room_for_llm_calls():
-    import json
     import re
     from pathlib import Path
 
