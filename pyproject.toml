@@ -37,6 +37,8 @@ extend-exclude = ["requirements", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = ["live: needs a running Ollama server with ornith-1.5:9b (run with -m live)"]
 pythonpath = ["."]
 filterwarnings = [
     "ignore::pytest.PytestRemovedIn10Warning:dash.testing.plugin",

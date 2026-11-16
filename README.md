@@ -8,8 +8,9 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 ## Prerequisites
 
 - Docker with Compose v2 or later.
-- An Anthropic API key, or a local Ollama server, to draft and explain rules.
-  The rest of the workbench runs without one.
+- A local Ollama server with `ornith-1.5:35b`, or an Anthropic API key, to
+  draft rules, explain results, and run the AI analysis. The rest of the
+  workbench runs without one.
 
 ## Run it
 
@@ -20,8 +21,8 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
    ```
 
 2. Set `JANETT_API_KEY` in `.env` to a long random string. The API refuses to
-   start without it. Set `ANTHROPIC_API_KEY`, or set `JANETT_LLM=ollama` and
-   `JANETT_LLM_MODEL`.
+   start without it. Optionally set `ANTHROPIC_API_KEY` to add
+   Claude. See [Models](#models).
 3. Start the services:
 
    ```bash
@@ -61,20 +62,38 @@ The standard is licensed, so the repository and the image never contain it.
 Check that `GET /health` reports `spec_indexed: true`. Without the standard,
 the workbench still works, and AI drafting cites only the requirement text.
 
-## Demo
+## Two modes
 
-1. On the **Captures** tab, select every fault, click **Generate capture**,
-   and then click **Run** on the new capture. The **Results** tab opens on
-   the new run.
-2. Look at the **Score against planted faults** table. Each planted fault
-   shows as detected, except UC1.5, which has no approved rule yet. UC2.1
-   shows false alarms by design: the `duplicate_entity` fault reuses a site
-   and application pair, so the UC2.1 rule flags it too.
-3. On the **Rules** tab, click **Draft with AI** for UC1.5. On the drafted
-   rule, click **Mark reviewed** and then **Approve**. Go back to the
-   **Captures** tab and click **Run** again.
-4. On the **Results** tab, select a failing row and click **Explain**.
+The workbench checks a capture in two ways, so you can compare a person's
+review with the agent's.
+
+1. On the **Captures** tab, select faults, and then click **Generate
+   capture**. The planted faults are the ground truth.
+2. **Manual review**: open the capture, flag the packets that you think
+   break a requirement, and then submit the review.
+3. **AI analysis**: pick a requirement and a model, such as Ornith, and
+   then click **Run**. The agent follows a managed skill, trial-runs rules
+   against the capture, and records each step.
+4. Approve the agent's rules. On the **Rules** tab, mark each drafted rule
+   as reviewed, and then approve it so that it runs in later checks.
+5. **Compare**: view the manual review, the agent's findings, and the
+   planted faults side by side, with a score for each.
 
 To stop an approved rule from running, click **Retire** on it in the
 **Rules** tab. Retiring is final. To bring the rule back, edit it and
 approve the new version. The API edits rules through `PUT /rules/{id}/{version}`.
+
+## Models
+
+The default model is Ornith, which runs on a local Ollama server. Pull it on
+the host before you start the services:
+
+```bash
+ollama pull ornith-1.5:35b
+```
+
+The `api` container reaches Ollama at `JANETT_OLLAMA_HOST`, which defaults to
+`http://host.docker.internal:11434`. Change the model with `JANETT_LLM_MODEL`.
+
+Claude is optional. Set `ANTHROPIC_API_KEY` in `.env` to show Claude in the
+model list.

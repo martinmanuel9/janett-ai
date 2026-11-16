@@ -82,9 +82,11 @@ erDiagram
     int capture_id FK
     text skill_name FK
     int skill_version FK
+    text requirement_id
     text model
     text status "running, done, failed, stopped"
     json findings
+    real seconds
   }
   agent_steps {
     int run_id PK

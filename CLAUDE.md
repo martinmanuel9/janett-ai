@@ -28,10 +28,13 @@ the diagrams in the same commit.
 
 ```bash
 uv sync              # Install dependencies into .venv
-uv run pytest        # Run the tests
+uv run pytest        # Run the tests (excludes live tests)
+uv run pytest -m live -s  # Run the live Ollama test (needs ornith-1.5:9b)
 uv run ruff check    # Lint
 uv run ruff format   # Format
 ```
+
+Skills live in `src/janett_ai/skills/`.
 
 ## Docker
 
