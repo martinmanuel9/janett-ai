@@ -83,13 +83,41 @@ def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> h
     return alert
 
 
+def _render(view: Callable[[], object]) -> tuple[object, html.Div | None]:
+    """Renders a view into `(body, alert)`: on an API error the body is left alone and the alert is set."""
+    body, alert = _guarded(view)
+    return (body, no_update) if alert is None else (no_update, alert)
+
+
+def render_captures(client: ApiClient):
+    return _render(lambda: captures_view(client))
+
+
+def render_rules(client: ApiClient):
+    return _render(lambda: rules_view(client))
+
+
+def render_results(client: ApiClient, run_id: int | None):
+    if not run_id:
+        return html.P("Run a capture to see results.", style=_MUTED), no_update
+    return _render(lambda: results_view(client, run_id))
+
+
+def run_options(client: ApiClient):
+    """Lists every run for the Results picker, newest first."""
+    runs, alert = _guarded(client.runs)
+    if alert:
+        return no_update, alert
+    return [
+        {"label": f"Run {r['id']} (capture {r['capture_id']}, {r['created']})", "value": r["id"]} for r in runs
+    ], no_update
+
+
 # Views
 
 
 def captures_view(client: ApiClient) -> html.Div:
-    captures, alert = _guarded(client.captures)
-    if alert:
-        return alert
+    captures = client.captures()
     if not captures:
         return html.P("No captures yet. Upload a pcap or generate a demo capture.", style=_MUTED)
     header = html.Tr([html.Th(h, style=_CELL) for h in ("ID", "Name", "Created", "Size (bytes)", "")])
@@ -146,10 +174,7 @@ def _rule_card(rule: dict) -> html.Div:
 
 
 def rules_view(client: ApiClient) -> html.Div:
-    data, alert = _guarded(lambda: (client.requirements(), client.rules()))
-    if alert:
-        return alert
-    requirements, rules = data
+    requirements, rules = client.requirements(), client.rules()
     groups: dict[str, list[dict]] = {}
     for req in requirements:
         groups.setdefault(req["group"], []).append(req)
@@ -193,10 +218,7 @@ def _explanation_panel(rule_id: str | None, explanation: str | None, failing: bo
 
 
 def results_view(client: ApiClient, run_id: int) -> html.Div:
-    data, alert = _guarded(lambda: (client.get_run(run_id), client.rules()))
-    if alert:
-        return alert
-    run, rules = data
+    run, rules = client.get_run(run_id), client.rules()
     cites = {(r["id"], r["version"]): r["cites"] for r in rules}
     rows = [
         {
@@ -305,7 +327,7 @@ def layout() -> html.Div:
             html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
             html.Div(
                 [
-                    _field("Run", dcc.Dropdown(id="run-select", options=[], placeholder="Run a capture first")),
+                    _field("Run", dcc.Dropdown(id="run-select", options=[], placeholder="Select a run")),
                     html.Div(id="results-body"),
                     html.Div(
                         [
@@ -347,7 +369,6 @@ def create_dash(client: ApiClient) -> Dash:
     @app.callback(
         Output("refresh", "data"),
         Output("alert", "children"),
-        Output("run-select", "options"),
         Output("run-select", "value"),
         Output("tabs", "value"),
         Input("upload", "contents"),
@@ -355,11 +376,10 @@ def create_dash(client: ApiClient) -> Dash:
         Input({"type": "run", "capture": ALL}, "n_clicks"),
         State("upload", "filename"),
         State("faults", "value"),
-        State("run-select", "options"),
         State("refresh", "data"),
         prevent_initial_call=True,
     )
-    def capture_actions(contents, _generate, _runs, filename, faults, options, refresh):
+    def capture_actions(contents, _generate, _runs, filename, faults, refresh):
         trigger = ctx.triggered_id
         if trigger == "upload" and contents:
             _, alert = upload_capture(client, contents, filename or "upload.pcap")
@@ -368,19 +388,37 @@ def create_dash(client: ApiClient) -> Dash:
         elif isinstance(trigger, dict) and _clicked():
             run_id, alert = run_capture(client, trigger["capture"])
             if run_id is not None:
-                options = [*options, {"label": f"Run {run_id} (capture {trigger['capture']})", "value": run_id}]
-                return refresh + 1, None, options, run_id, "results"
+                return refresh + 1, None, run_id, "results"
         else:
-            return (no_update,) * 5
-        return refresh + 1, alert, no_update, no_update, no_update
+            return (no_update,) * 4
+        return refresh + 1, alert, no_update, no_update
 
-    @app.callback(Output("captures-table", "children"), Input("refresh", "data"))
-    def render_captures(_refresh):
-        return captures_view(client)
+    @app.callback(
+        Output("captures-table", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("refresh", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def captures_body(_refresh):
+        return render_captures(client)
 
-    @app.callback(Output("rules-body", "children"), Input("refresh", "data"))
-    def render_rules(_refresh):
-        return rules_view(client)
+    @app.callback(
+        Output("rules-body", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("refresh", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def rules_body(_refresh):
+        return render_rules(client)
+
+    @app.callback(
+        Output("run-select", "options"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("refresh", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def picker_options(_refresh):
+        return run_options(client)
 
     @app.callback(
         Output("refresh", "data", allow_duplicate=True),
@@ -400,9 +438,14 @@ def create_dash(client: ApiClient) -> Dash:
             alert = rule_action(client, trigger["action"], trigger["rule"], trigger["version"])
         return refresh + 1, alert
 
-    @app.callback(Output("results-body", "children"), Input("run-select", "value"))
-    def render_results(run_id):
-        return results_view(client, run_id) if run_id else html.P("Run a capture to see results.", style=_MUTED)
+    @app.callback(
+        Output("results-body", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("run-select", "value"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def results_body(run_id):
+        return render_results(client, run_id)
 
     @app.callback(
         Output("explain-panel", "children"),

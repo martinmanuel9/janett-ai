@@ -62,6 +62,7 @@ def test_results_table_flags_failures():
     run = {
         "id": 1,
         "capture_id": 3,
+        "created": "2026-11-16",
         "verdicts": [
             {
                 "rule_id": "r1",
@@ -144,3 +145,44 @@ def test_create_dash_builds_layout():
     )
     assert app.layout is not None
     assert "Janett AI" in text_of(app.layout())
+
+
+def test_score_panel_renders_from_get_run():
+    run = {
+        "id": 1,
+        "capture_id": 3,
+        "created": "x",
+        "verdicts": [],
+        "score": [{"requirement": "UC1.4", "planted": 2, "detected": 2, "false_alarms": 0}],
+    }
+    s = text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
+    assert "score-table" in s and "UC1.4" in s
+
+
+def test_no_score_panel_without_score():
+    run = {"id": 1, "capture_id": 3, "created": "x", "verdicts": []}
+    assert "score-table" not in text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
+
+
+def test_render_errors_go_to_the_shared_alert():
+    boom = ApiError(0, "could not reach the API")
+    client = FakeClient(captures=boom, requirements=boom, rules=boom, get_run=boom)
+    for body, alert in (
+        ui.render_captures(client),
+        ui.render_rules(client),
+        ui.render_results(client, 1),
+    ):
+        assert "alert-dismiss" not in text_of(body)
+        assert "could not reach the API" in text_of(alert)
+
+
+def test_render_ok_clears_alert_without_dismiss_conflict():
+    client = FakeClient(captures=[])
+    _body, alert = ui.render_captures(client)
+    assert alert is ui.no_update
+
+
+def test_run_picker_lists_runs():
+    client = FakeClient(runs=[{"id": 2, "capture_id": 1, "created": "t"}, {"id": 1, "capture_id": 1, "created": "t"}])
+    options, alert = ui.run_options(client)
+    assert [o["value"] for o in options] == [2, 1] and alert is ui.no_update

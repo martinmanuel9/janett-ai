@@ -68,6 +68,9 @@ class ApiClient:
     def run(self, capture_id: int) -> dict:
         return self._request("POST", "/runs", json={"capture_id": capture_id}).json()
 
+    def runs(self) -> list[dict]:
+        return self._request("GET", "/runs").json()
+
     def get_run(self, run_id: int) -> dict:
         return self._request("GET", f"/runs/{run_id}").json()
 
