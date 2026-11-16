@@ -4,6 +4,7 @@ import time
 
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
+from janett_ai.core.records import FIELDS
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import _CELL, _MUTED, _clicked, _field, _guarded, error_alert
 
@@ -32,6 +33,11 @@ TRUNCATED = "Showing the first 5000 packets"
 
 
 # Pure helpers
+
+
+def table_columns() -> list[dict]:
+    """Builds the packet table's columns; integer fields are numeric so a bare number filters by equality."""
+    return [{"name": c, "id": c, **({"type": "numeric"} if FIELDS[c].type == "int" else {})} for c in COLUMNS]
 
 
 def add_flag(
@@ -140,7 +146,7 @@ def layout() -> html.Div:
             html.P(id="manual-truncated", style=_MUTED),
             dash_table.DataTable(
                 id="manual-table",
-                columns=[{"name": c, "id": c} for c in COLUMNS],
+                columns=table_columns(),
                 data=[],
                 filter_action="native",
                 sort_action="native",

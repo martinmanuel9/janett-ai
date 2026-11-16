@@ -83,3 +83,9 @@ def test_submit_needs_a_started_review():
     _, alert = manual.submit(client, None, [], 1.0)
     assert manual.START_FIRST in text_of(alert)
     assert client.calls == []
+
+
+def test_table_columns_type_integer_fields_numeric():
+    types = {c["id"]: c.get("type") for c in manual.table_columns()}
+    assert types["exercise_id"] == "numeric"
+    assert types["src"] != "numeric"
