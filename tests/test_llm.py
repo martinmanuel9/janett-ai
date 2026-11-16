@@ -7,6 +7,7 @@ from janett_ai.core.provider import FakeProvider, Provider, ProviderError
 from janett_ai.llm import AnthropicProvider, OpenAICompatProvider, provider_from_env
 
 SCHEMA = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+STRICT_SCHEMA = {**SCHEMA, "additionalProperties": False}
 
 
 @pytest.fixture(autouse=True)
@@ -74,27 +75,70 @@ def _anthropic(client):
     return p
 
 
+def _reply(*blocks, stop_reason="end_turn"):
+    return SimpleNamespace(content=list(blocks), stop_reason=stop_reason)
+
+
+def _text(text):
+    return SimpleNamespace(type="text", text=text)
+
+
 def test_anthropic_request_shape():
     client = MagicMock()
-    block = SimpleNamespace(type="tool_use", input={"x": 1})
-    client.messages.create.return_value = SimpleNamespace(content=[block])
-    assert _anthropic(client).complete_json("sys", "usr", SCHEMA) == {"x": 1}
+    client.messages.create.return_value = _reply(_text('{"x": 1}'))
+    assert _anthropic(client).complete_json("sys", "usr", STRICT_SCHEMA) == {"x": 1}
     kw = client.messages.create.call_args.kwargs
     assert kw["model"] == "claude-sonnet-5-5"
     assert kw["max_tokens"] == 4096
     assert kw["system"] == "sys"
     assert kw["messages"] == [{"role": "user", "content": "usr"}]
-    (tool,) = kw["tools"]
-    assert tool["input_schema"] == SCHEMA
-    assert kw["tool_choice"] == {"type": "tool", "name": tool["name"]}
+    assert kw["output_config"] == {"format": {"type": "json_schema", "schema": STRICT_SCHEMA}}
+    assert "tools" not in kw
+    assert "tool_choice" not in kw
 
 
-def test_anthropic_missing_tool_block():
+def test_anthropic_schema_adjusted_for_structured_outputs():
     client = MagicMock()
-    client.messages.create.return_value = SimpleNamespace(content=[SimpleNamespace(type="text", text="hi")])
+    client.messages.create.return_value = _reply(_text("{}"))
+    schema = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer", "minimum": 0},
+            "s": {"type": "string", "maxLength": 5},
+            "items": {"type": "array", "items": {"type": "object", "properties": {}}},
+        },
+    }
+    _anthropic(client).complete_json("s", "u", schema)
+    sent = client.messages.create.call_args.kwargs["output_config"]["format"]["schema"]
+    assert sent["additionalProperties"] is False
+    assert sent["properties"]["items"]["items"]["additionalProperties"] is False
+    assert "minimum" not in sent["properties"]["n"]
+    assert "maxLength" not in sent["properties"]["s"]
+    assert "additionalProperties" not in schema  # caller's schema is untouched
+
+
+def test_anthropic_missing_text_block():
+    client = MagicMock()
+    client.messages.create.return_value = _reply()
+    with pytest.raises(ProviderError):
+        _anthropic(client).complete_json("s", "u", SCHEMA)
+
+
+def test_anthropic_bad_json():
+    client = MagicMock()
+    client.messages.create.return_value = _reply(_text("nope"))
     with pytest.raises(ProviderError) as exc:
         _anthropic(client).complete_json("s", "u", SCHEMA)
-    assert exc.value.raw == "hi"
+    assert exc.value.raw == "nope"
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+def test_anthropic_abnormal_stop_reason(stop_reason):
+    client = MagicMock()
+    client.messages.create.return_value = _reply(_text('{"x": 1}'), stop_reason=stop_reason)
+    with pytest.raises(ProviderError) as exc:
+        _anthropic(client).complete_json("s", "u", SCHEMA)
+    assert stop_reason in exc.value.raw
 
 
 def test_anthropic_sdk_error():
@@ -103,6 +147,14 @@ def test_anthropic_sdk_error():
     with pytest.raises(ProviderError) as exc:
         _anthropic(client).complete_json("s", "u", SCHEMA)
     assert exc.value.raw == "boom"
+
+
+def test_anthropic_missing_key_is_lazy(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    p = provider_from_env()  # construction must not need a key
+    with pytest.raises(ProviderError) as exc:
+        p.complete_json("s", "u", SCHEMA)
+    assert "ANTHROPIC_API_KEY" in exc.value.raw
 
 
 def _openai(content):

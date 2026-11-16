@@ -10,34 +10,69 @@ from janett_ai.core.provider import Provider, ProviderError
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
-TOOL_NAME = "respond"
+# Constraints that Anthropic structured outputs reject.
+_UNSUPPORTED_KEYS = {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+}
+
+
+def _for_structured_outputs(node):
+    """Copy a JSON schema, forcing additionalProperties:false on objects and dropping unsupported constraints."""
+    if isinstance(node, list):
+        return [_for_structured_outputs(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: _for_structured_outputs(v) for k, v in node.items() if k not in _UNSUPPORTED_KEYS}
+    if out.get("type") == "object" or "properties" in out:
+        out["additionalProperties"] = False
+    return out
 
 
 class AnthropicProvider:
     def __init__(self, model: str):
         self.model = model
         self.name = f"anthropic:{model}"
-        self.client = anthropic.Anthropic()
+        self.client = None  # built on the first call so the app starts without a key
+
+    def _get_client(self):
+        if self.client is None:
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                raise ProviderError(raw="ANTHROPIC_API_KEY is not set", message="ANTHROPIC_API_KEY is not set")
+            self.client = anthropic.Anthropic()
+        return self.client
 
     def complete_json(self, system: str, user: str, schema: dict) -> dict:
         try:
-            response = self.client.messages.create(
+            response = self._get_client().messages.create(
                 model=self.model,
                 max_tokens=4096,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-                tools=[{"name": TOOL_NAME, "description": "Return the structured response.", "input_schema": schema}],
-                tool_choice={"type": "tool", "name": TOOL_NAME},
+                output_config={"format": {"type": "json_schema", "schema": _for_structured_outputs(schema)}},
             )
+        except ProviderError:
+            raise
         except Exception as exc:
             raise ProviderError(raw=str(exc)) from exc
-        for block in response.content:
-            if block.type == "tool_use":
-                if not isinstance(block.input, dict):
-                    raise ProviderError(raw=str(block.input))
-                return block.input
-        text = "".join(getattr(b, "text", "") for b in response.content)
-        raise ProviderError(raw=text)
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        if response.stop_reason not in ("end_turn", "stop_sequence"):
+            raise ProviderError(raw=f"stop_reason={response.stop_reason}: {text}")
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(raw=text) from exc
+        if not isinstance(parsed, dict):
+            raise ProviderError(raw=text)
+        return parsed
 
 
 class OpenAICompatProvider:
