@@ -1,0 +1,73 @@
+"""Flatten datagrams into the records that conformance rules check."""
+
+import struct
+
+from janett_ai.core.capture import Datagram
+from janett_ai.core.dis.codec import HEADER_LEN, parse_header
+from janett_ai.core.dis.pdu_types import pdu_type
+
+_STATUS_OFFSET = 10
+_ENTITY_STATE = 1
+_ENTITY_ID_END = 18
+
+FIELDS: dict[str, str] = {
+    "index": "Position of the datagram in the capture, starting at 0.",
+    "ts_ns": "Capture time in nanoseconds since the Unix epoch.",
+    "src": "Source address and port, as host:port.",
+    "dst": "Destination address and port, as host:port.",
+    "datagram_length": "Number of payload bytes actually captured.",
+    "protocol_version": "DIS protocol version from the header.",
+    "exercise_id": "Exercise ID from the header.",
+    "pdu_type": "PDU type number from the header.",
+    "protocol_family": "Protocol family number from the header.",
+    "timestamp": "Raw timestamp field from the header.",
+    "length": "PDU length in bytes that the header declares.",
+    "pdu_status": "PDU status byte (header byte 10).",
+    "status_tei": "Transferred entity indicator, bit 0 of the PDU status.",
+    "status_lvc": "Live, virtual, constructive indicator, bits 1-2 of the PDU status.",
+    "status_cei": "Coupled extension indicator, bit 3 of the PDU status.",
+    "expected_family": "Protocol family that the registry expects for this PDU type.",
+    "entity_site": "Site number of the entity ID, for Entity State PDUs only.",
+    "entity_app": "Application number of the entity ID, for Entity State PDUs only.",
+    "entity_number": "Entity number of the entity ID, for Entity State PDUs only.",
+}
+
+
+def to_record(d: Datagram) -> dict[str, int | str | None]:
+    """Flattens `d` into a record with exactly the keys in `FIELDS`.
+
+    Fields that the payload is too short to hold are None.
+    """
+    record: dict[str, int | str | None] = dict.fromkeys(FIELDS)
+    record.update(
+        index=d.index,
+        ts_ns=d.ts_ns,
+        src=d.src,
+        dst=d.dst,
+        datagram_length=len(d.payload),
+    )
+    header = parse_header(d.payload)
+    if header is None:
+        return record
+    record.update(
+        protocol_version=header.protocol_version,
+        exercise_id=header.exercise_id,
+        pdu_type=header.pdu_type,
+        protocol_family=header.protocol_family,
+        timestamp=header.timestamp,
+        length=header.length,
+    )
+    status = d.payload[_STATUS_OFFSET]
+    record.update(
+        pdu_status=status,
+        status_tei=status & 0b1,
+        status_lvc=(status >> 1) & 0b11,
+        status_cei=(status >> 3) & 0b1,
+    )
+    registered = pdu_type(header.pdu_type)
+    if registered is not None:
+        record["expected_family"] = registered.family
+    if header.pdu_type == _ENTITY_STATE and len(d.payload) >= _ENTITY_ID_END:
+        site, app, number = struct.unpack(">HHH", d.payload[HEADER_LEN:_ENTITY_ID_END])
+        record.update(entity_site=site, entity_app=app, entity_number=number)
+    return record
