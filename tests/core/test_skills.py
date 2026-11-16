@@ -69,6 +69,12 @@ def test_rejects_missing_finish():
         Skill(**_skill(tools=["list_requirements"]))
 
 
+@pytest.mark.parametrize("missing", ["propose_rule", "trial_run"])
+def test_rejects_finish_without_rule_tools(missing):
+    with pytest.raises(ValidationError, match="propose_rule and trial_run"):
+        Skill(**_skill(tools=[t for t in _ALL_TOOLS if t != missing]))
+
+
 def test_rejects_empty_covers():
     with pytest.raises(ValidationError):
         Skill(**_skill(covers=[]))

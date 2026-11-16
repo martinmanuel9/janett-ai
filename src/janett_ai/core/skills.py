@@ -56,6 +56,10 @@ class Skill(BaseModel):
     def _has_finish(self) -> "Skill":
         if "finish" not in self.tools:
             raise ValueError("tools must include 'finish'")
+        if not {"propose_rule", "trial_run"} <= set(self.tools):
+            raise ValueError(
+                "tools must include propose_rule and trial_run, because every finding needs a failing trial"
+            )
         return self
 
 

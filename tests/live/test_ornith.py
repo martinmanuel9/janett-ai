@@ -28,13 +28,17 @@ def _has_model() -> bool:
     return any(m.get("name") == MODEL for m in tags.get("models", []))
 
 
-pytestmark = [
-    pytest.mark.live,
-    pytest.mark.skipif(not _has_model(), reason=f"Ollama at {HOST} doesn't list {MODEL}"),
-]
+pytestmark = pytest.mark.live
 
 
-def test_agent_finishes_on_ornith_9b(tmp_path):
+@pytest.fixture
+def ornith():
+    """Skips the test unless Ollama lists the model. The probe runs only when a live test runs."""
+    if not _has_model():
+        pytest.skip(f"Ollama at {HOST} doesn't list {MODEL}")
+
+
+def test_agent_finishes_on_ornith_9b(tmp_path, ornith):
     skill = next(s for s in load_builtin_skills() if s.name == "header-identification")
     req = next(r for r in load_requirements() if r.id == "UC1.4")
     pcap, planted = generate(Scenario(faults=["bad_length"]))

@@ -14,6 +14,7 @@ RESULT_LIMIT = 2000
 NO_FINDINGS = "The agent reported no findings."
 NO_CHOICE = "Choose a capture, a requirement, and a model first."
 NO_RUN = "Choose a run first."
+STOPPING = "Stopping… (takes effect after the current step)"
 _CARD = {"border": "1px solid #ddd", "padding": "8px 12px", "margin": "8px 0", "borderRadius": "4px"}
 _ERROR_CARD = {**_CARD, "background": "#fde8e8", "borderColor": "#e0a0a0", "color": "#8a1c1c"}
 _PRE = {"whiteSpace": "pre-wrap", "margin": "4px 0", "fontSize": "0.9em"}
@@ -64,9 +65,15 @@ def _elapsed(created: str, now: datetime) -> int:
     return max(0, round((now - start).total_seconds()))
 
 
-def status_line(run: dict, now: datetime | None = None) -> str:
-    """Summarizes the run's status; `now` is the clock for a running run's elapsed time."""
+def status_line(run: dict, now: datetime | None = None, stopping: bool = False) -> str:
+    """Summarizes the run's status.
+
+    `now` is the clock for a running run's elapsed time. `stopping` is true after
+    **Stop** succeeds, and shows until the run ends.
+    """
     status = run["status"]
+    if status == "running" and stopping:
+        return STOPPING
     if status == "running":
         step = sum(1 for s in run.get("steps") or [] if s["kind"] == "model")
         elapsed = _elapsed(run["created"], now or datetime.now(UTC))
@@ -143,6 +150,14 @@ def start(
     return (None, alert) if alert else (run["id"], None)
 
 
+def stop_run(client: ApiClient, run_id: int | None) -> tuple[int | object, html.Div | None]:
+    """Asks the run to stop; returns the run ID to mark as stopping, or `no_update` and an alert."""
+    if not run_id:
+        return no_update, error_alert(NO_RUN)
+    _, alert = _guarded(lambda: client.stop_agent(run_id))
+    return (no_update, alert) if alert else (run_id, None)
+
+
 def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> html.Div | None:
     """Reviews or approves a proposed rule; returns an alert when the API refuses."""
     call = client.review if action == "review" else client.approve
@@ -150,12 +165,17 @@ def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> h
     return alert
 
 
-def render_run(client: ApiClient, run_id: int, now: datetime | None = None) -> tuple[list, bool]:
-    """Returns the status, trace, proposed, and findings views, and whether the run is still running."""
+def render_run(
+    client: ApiClient, run_id: int, now: datetime | None = None, stopping: int | None = None
+) -> tuple[list, bool]:
+    """Returns the status, trace, proposed, and findings views, and whether the run is still running.
+
+    `stopping` is the ID of the run that **Stop** asked to stop, if any.
+    """
     run = client.agent_run(run_id)
     running = run["status"] == "running"
     views = [
-        html.P(status_line(run, now), style={"fontWeight": "bold"}),
+        html.P(status_line(run, now, stopping=stopping == run_id), style={"fontWeight": "bold"}),
         trace_view(run.get("steps") or []),
         proposed_view(run),
         findings_view(run),
@@ -183,6 +203,7 @@ def layout() -> html.Div:
             _field("Earlier runs", dcc.Dropdown(id="agent-history", options=[], placeholder="Replay an earlier run")),
             dcc.Store(id="agent-run-id"),
             dcc.Store(id="agent-tick", data=0),
+            dcc.Store(id="agent-stopping"),  # ID of the run that Stop asked to stop
             dcc.Interval(id="agent-poll", interval=1000, disabled=True),
             html.Div(id="agent-status"),
             html.Div(id="agent-trace"),
@@ -266,6 +287,7 @@ def register(app, client: ApiClient) -> None:
         return run_id if run_id else no_update
 
     @app.callback(
+        Output("agent-stopping", "data"),
         Output("alert", "children", allow_duplicate=True),
         Input("agent-stop", "n_clicks"),
         State("agent-run-id", "data"),
@@ -273,25 +295,26 @@ def register(app, client: ApiClient) -> None:
     )
     def stop(_clicks, run_id):
         if not _clicked():
-            return no_update
-        if not run_id:
-            return error_alert(NO_RUN)
-        _, alert = _guarded(lambda: client.stop_agent(run_id))
-        return alert or no_update
+            return no_update, no_update
+        stopping, alert = stop_run(client, run_id)
+        return stopping, alert or no_update
 
     @app.callback(
         Output("agent-tick", "data"),
+        Output("refresh", "data", allow_duplicate=True),
         Output("alert", "children", allow_duplicate=True),
         Input({"type": "agent-rule-action", "action": ALL, "rule": ALL, "version": ALL}, "n_clicks"),
         State("agent-tick", "data"),
+        State("refresh", "data"),
         prevent_initial_call=True,
     )
-    def act_on_rule(_clicks, tick):
+    def act_on_rule(_clicks, tick, refresh):
         if not _clicked():
-            return no_update, no_update
+            return no_update, no_update, no_update
         target = ctx.triggered_id
         alert = rule_action(client, target["action"], target["rule"], target["version"])
-        return tick + 1, alert or no_update
+        # Bumping refresh re-renders the Rules tab with the rule's new status.
+        return tick + 1, (refresh or 0) + 1, alert or no_update
 
     @app.callback(
         Output("agent-status", "children"),
@@ -303,12 +326,13 @@ def register(app, client: ApiClient) -> None:
         Input("agent-run-id", "data"),
         Input("agent-poll", "n_intervals"),
         Input("agent-tick", "data"),
+        Input("agent-stopping", "data"),
         prevent_initial_call=True,
     )
-    def show_run(run_id, _n, _tick):
+    def show_run(run_id, _n, _tick, stopping):
         if not run_id:
             return no_update, no_update, no_update, no_update, True, no_update
-        rendered, alert = _render(lambda: render_run(client, run_id))
+        rendered, alert = _render(lambda: render_run(client, run_id, stopping=stopping))
         if alert is not no_update:
             return no_update, no_update, no_update, no_update, no_update, alert
         views, running = rendered

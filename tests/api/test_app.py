@@ -817,6 +817,27 @@ def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
     assert client.post(f"/agent-runs/{run['id']}/stop").status_code == 409
 
 
+def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run_id = _start_agent(client, capture_id).json()["id"]
+    monkeypatch.setattr(client.store, "capture", lambda _id: pytest.fail("read_agent_run loaded the pcap"))
+    assert _wait_agent(client, run_id)["score"][0]["recall"] == 1.0
+
+
+def test_restart_fails_a_running_agent_run(tmp_path):
+    store = Store(tmp_path / "restart.db")
+    try:
+        capture_id = store.add_capture("c", b"x", None)
+        run_id = store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+        client = TestClient(create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS), headers=KEY)
+        run = client.get(f"/agent-runs/{run_id}").json()
+        assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
+        assert store.running_agent_run() is None
+    finally:
+        store.close()
+
+
 def test_compare_three_sides(make):
     client = make(chat=FakeChatProvider(happy_turns()))
     capture_id, packets = _planted_flag(client)

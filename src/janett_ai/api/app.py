@@ -140,6 +140,13 @@ def create_app(
         except KeyError:
             raise HTTPException(404, f"no capture {capture_id}") from None
 
+    def get_planted(capture_id: int):
+        """Returns the capture's planted faults without loading its pcap bytes."""
+        try:
+            return store.planted(capture_id)
+        except KeyError:
+            raise HTTPException(404, f"no capture {capture_id}") from None
+
     def get_run(run_id: int) -> dict:
         try:
             return store.run(run_id)
@@ -155,7 +162,7 @@ def create_app(
             for v in run["verdicts"]
         ]
         view = {**run, "verdicts": verdicts}
-        _, _, planted = get_capture(run["capture_id"])
+        planted = get_planted(run["capture_id"])
         if planted is not None:
             named = {(v.rule_id, v.rule_version) for v in run["verdicts"]}
             rules = [r for r in store.rules() if (r.id, r.version) in named]
@@ -258,7 +265,7 @@ def create_app(
         return {"rows": records[:MAX_PACKET_ROWS], "non_dis": non_dis, "truncated": len(records) > MAX_PACKET_ROWS}
 
     def review_view(review: dict) -> dict:
-        _, _, planted = get_capture(review["capture_id"])
+        planted = get_planted(review["capture_id"])
         scored = score_findings(review["flags"], planted)
         return {
             **review,
@@ -286,7 +293,7 @@ def create_app(
     @app.get("/captures/{capture_id}/manual-reviews")
     def list_manual_reviews(capture_id: int) -> list[dict]:
         """Lists the capture's manual reviews, newest first."""
-        get_capture(capture_id)
+        get_planted(capture_id)
         return store.manual_reviews(capture_id)
 
     @app.get("/manual-reviews/{review_id}")
@@ -304,7 +311,7 @@ def create_app(
 
         Each side is null when it has not run. Its score fields are null when the capture has no planted faults.
         """
-        _, _, planted = get_capture(capture_id)
+        planted = get_planted(capture_id)
 
         def side(rows: list[dict] | None, requirement_id: str, **extra) -> dict:
             row = next((r for r in rows or [] if r["requirement"] == requirement_id), None)
@@ -443,7 +450,7 @@ def create_app(
         `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
         """
         run = get_agent_run(run_id)
-        _, _, planted = get_capture(run["capture_id"])
+        planted = get_planted(run["capture_id"])
         scored = None
         if run["status"] != "running" and run["findings"] is not None:
             # A run checks one requirement, so other requirements' planted faults aren't its misses.
@@ -462,7 +469,7 @@ def create_app(
     @app.get("/captures/{capture_id}/agent-runs")
     def list_agent_runs(capture_id: int) -> list[dict]:
         """Lists the capture's agent runs without their steps, newest first."""
-        get_capture(capture_id)
+        get_planted(capture_id)
         return store.agent_runs(capture_id)
 
     @app.post("/agent-runs/{run_id}/stop")

@@ -80,9 +80,7 @@ def score_table(score: list[dict] | None, table_id: str = "manual-score-table") 
     return html.Div(dash_table.DataTable(id=table_id, columns=columns, data=rows, style_cell=_CELL))
 
 
-def submit(
-    client: ApiClient, session: dict | None, flags: list[dict], now: float
-) -> tuple[html.Div, html.Div | None]:
+def submit(client: ApiClient, session: dict | None, flags: list[dict], now: float) -> tuple[html.Div, html.Div | None]:
     """Posts the flags to the session's capture with the elapsed seconds.
 
     `session` is `{capture_id, start}` from **Start review**. Returns the score

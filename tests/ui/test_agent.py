@@ -96,3 +96,31 @@ def test_rule_action_calls_client():
     assert client.calls == [("review", ("r1", 1)), ("approve", ("r1", 1))]
     failing = FakeClient(approve=ApiError(409, "not reviewed"))
     assert "not reviewed" in text_of(agent.rule_action(failing, "approve", "r1", 1))
+
+
+def test_status_line_while_stopping():
+    running = {"status": "running", "created": "2026-11-16 12:00:00", "steps": []}
+    assert agent.status_line(running, NOW, stopping=True) == "Stopping… (takes effect after the current step)"
+    stopped = {"status": "stopped", "error": "stopped by the user"}
+    assert agent.status_line(stopped, stopping=True) == "Stopped: stopped by the user"
+
+
+def test_stop_run_marks_the_run_stopping():
+    client = FakeClient(stop_agent={"stopping": True})
+    assert agent.stop_run(client, 9) == (9, None)
+    assert client.calls == [("stop_agent", (9,))]
+
+
+def test_stop_run_errors_become_alerts():
+    stopping, alert = agent.stop_run(FakeClient(stop_agent=ApiError(409, "Agent run 9 isn't running.")), 9)
+    assert stopping is agent.no_update and "isn't running" in text_of(alert)
+    stopping, alert = agent.stop_run(FakeClient(), None)
+    assert stopping is agent.no_update and agent.NO_RUN in text_of(alert)
+
+
+def test_render_run_shows_stopping_for_the_stopped_run():
+    run = {"status": "running", "created": "2026-11-16 12:00:00", "steps": [], "proposed": [], "findings": None}
+    views, running = agent.render_run(FakeClient(agent_run=run), 9, NOW, stopping=9)
+    assert running and "Stopping" in text_of(views[0])
+    views, _ = agent.render_run(FakeClient(agent_run=run), 9, NOW, stopping=8)
+    assert "Stopping" not in text_of(views[0])

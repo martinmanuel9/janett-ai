@@ -340,3 +340,9 @@ def test_every_callback_id_exists_in_the_layout():
         refs += [i["id"] for i in [*spec["inputs"], *spec["state"]] if isinstance(i["id"], str)]
         missing |= {r for r in refs if not r.startswith("{") and r not in ids}
     assert not missing
+
+
+def test_rule_actions_on_ai_analysis_refresh_the_rules_tab():
+    app = ui.create_dash(FakeClient())
+    (key,) = [k for k in app.callback_map if "agent-tick.data" in k]
+    assert "refresh.data" in key

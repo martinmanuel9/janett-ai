@@ -263,10 +263,15 @@ class Store:
             row = self._conn.execute("SELECT name, pcap, planted FROM captures WHERE id = ?", (capture_id,)).fetchone()
         if row is None:
             raise KeyError(f"no capture {capture_id}")
-        planted = (
-            None if row["planted"] is None else [PlantedFault.model_validate(p) for p in json.loads(row["planted"])]
-        )
-        return row["name"], bytes(row["pcap"]), planted
+        return row["name"], bytes(row["pcap"]), _planted(row["planted"])
+
+    def planted(self, capture_id: int) -> list[PlantedFault] | None:
+        """Returns a capture's planted faults without loading its pcap bytes."""
+        with self._lock:
+            row = self._conn.execute("SELECT planted FROM captures WHERE id = ?", (capture_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"no capture {capture_id}")
+        return _planted(row["planted"])
 
     def captures(self) -> list[dict]:
         """Lists captures without their bytes, oldest first."""
@@ -601,6 +606,10 @@ class Store:
                 (rule_id, version),
             ).fetchall()
         return [{"verdict": r["verdict"], "remarks": json.loads(r["remarks"])} for r in rows]
+
+
+def _planted(text: str | None) -> list[PlantedFault] | None:
+    return None if text is None else [PlantedFault.model_validate(p) for p in json.loads(text)]
 
 
 def _to_rule(row: sqlite3.Row) -> Rule:

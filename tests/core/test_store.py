@@ -79,6 +79,14 @@ def test_capture_round_trip(store):
     assert [c["id"] for c in store.captures()] == [cid, cid2]
 
 
+def test_planted_reads_only_ground_truth(store):
+    planted = [PlantedFault(fault="f", requirement="R", packets=[1, 2])]
+    assert store.planted(store.add_capture("demo", b"\x00\x01", planted)) == planted
+    assert store.planted(store.add_capture("plain", b"x", None)) is None
+    with pytest.raises(KeyError):
+        store.planted(999)
+
+
 def test_run_round_trip(store):
     cid = store.add_capture("demo", b"x", None)
     verdicts = [
