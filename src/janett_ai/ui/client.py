@@ -109,3 +109,19 @@ class ApiClient:
 
     def manual_reviews(self, capture_id: int) -> list[dict]:
         return self._request("GET", f"/captures/{capture_id}/manual-reviews").json()
+
+    def models(self) -> list[dict]:
+        return self._request("GET", "/models").json()
+
+    def start_agent(self, capture_id: int, requirement_id: str, model: str, think: bool) -> dict:
+        body = {"capture_id": capture_id, "requirement_id": requirement_id, "model": model, "think": think}
+        return self._request("POST", "/agent-runs", json=body).json()
+
+    def agent_run(self, run_id: int) -> dict:
+        return self._request("GET", f"/agent-runs/{run_id}").json()
+
+    def agent_runs(self, capture_id: int) -> list[dict]:
+        return self._request("GET", f"/captures/{capture_id}/agent-runs").json()
+
+    def stop_agent(self, run_id: int) -> dict:
+        return self._request("POST", f"/agent-runs/{run_id}/stop").json()
