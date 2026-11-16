@@ -34,6 +34,21 @@ uv run ruff check    # Lint
 uv run ruff format   # Format
 ```
 
+## Front end
+
+The `janett_ui` Dash components (Magic UI, React 18, TypeScript) and the
+Tailwind CSS live in `frontend/`. Build them before running the UI or the
+tests; the output is gitignored, and the Docker build runs the same steps.
+
+```bash
+npm --prefix frontend ci         # Install the locked npm packages
+npm --prefix frontend run build  # Write src/janett_ui/ and src/janett_ai/ui/assets/janett.css
+```
+
+Magic UI source sits in `frontend/src/magicui/`. Add an item with
+`npx shadcn@latest add "https://magicui.design/r/<name>.json"` from
+`frontend/`. Never edit `src/janett_ui/`; it's generated.
+
 ## Skills
 
 Built-in agent skills live in `src/janett_ai/skills/<name>/SKILL.md`. The

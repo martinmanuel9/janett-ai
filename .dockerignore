@@ -10,3 +10,8 @@ requirements/
 .pytest_cache/
 .ruff_cache/
 **/__pycache__/
+**/node_modules/
+frontend/janett_ui/
+src/janett_ui/
+src/janett_ai/ui/assets/janett.css
+src/janett_ai/ui/assets/files/

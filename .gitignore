@@ -10,3 +10,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 standards/
+
+# Built by `npm --prefix frontend run build`
+node_modules/
+frontend/janett_ui/
+src/janett_ui/
+src/janett_ai/ui/assets/janett.css
+src/janett_ai/ui/assets/files/

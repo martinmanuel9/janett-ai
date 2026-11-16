@@ -28,8 +28,17 @@ build-backend = "hatchling.build"
 [tool.hatch.metadata]
 allow-direct-references = true
 
+# The frontend build writes these gitignored files. Both the sdist and the
+# wheel ship them.
+[tool.hatch.build]
+artifacts = [
+    "src/janett_ui/**",
+    "src/janett_ai/ui/assets/janett.css",
+    "src/janett_ai/ui/assets/files/**",
+]
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/janett_ai"]
+packages = ["src/janett_ai", "src/janett_ui"]
 
 [tool.ruff]
 line-length = 120

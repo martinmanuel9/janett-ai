@@ -1,0 +1,106 @@
+/*
+ * Janett AI styles. `npm run build:css` compiles this file to
+ * src/janett_ai/ui/assets/janett.css, which Dash serves on every page.
+ */
+@import "tailwindcss";
+
+/* Fonts are bundled from @fontsource, so the browser never calls a CDN. */
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "@fontsource/inter/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
+
+/* Keep Tailwind classes written in the components and in the Dash screens. */
+@source "../src";
+@source "../../src/janett_ai/ui";
+
+/* Dark first: dark applies unless <html data-theme="light">. */
+@custom-variant dark (&:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *));
+
+:root {
+  color-scheme: dark;
+  --jn-bg: var(--color-zinc-950);
+  --jn-surface: var(--color-zinc-900);
+  --jn-raised: var(--color-zinc-800);
+  --jn-line: var(--color-zinc-800);
+  --jn-fg: var(--color-zinc-100);
+  --jn-muted: var(--color-zinc-400);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --jn-bg: var(--color-zinc-50);
+  --jn-surface: var(--color-white);
+  --jn-raised: var(--color-zinc-100);
+  --jn-line: var(--color-zinc-200);
+  --jn-fg: var(--color-zinc-900);
+  --jn-muted: var(--color-zinc-500);
+}
+
+@theme inline {
+  --color-bg: var(--jn-bg);
+  --color-surface: var(--jn-surface);
+  --color-raised: var(--jn-raised);
+  --color-line: var(--jn-line);
+  --color-fg: var(--jn-fg);
+  --color-muted: var(--jn-muted);
+  --color-accent: var(--color-violet-500);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  /* Magic UI shimmer-button animations, added by the shadcn registry. */
+  --animate-shimmer-slide: shimmer-slide var(--speed) ease-in-out infinite alternate;
+  --animate-spin-around: spin-around calc(var(--speed) * 2) infinite linear;
+
+  @keyframes shimmer-slide {
+    to {
+      transform: translate(calc(100cqw - 100%), 0);
+    }
+  }
+
+  @keyframes spin-around {
+    0% {
+      transform: translateZ(0) rotate(0);
+    }
+    15%,
+    35% {
+      transform: translateZ(0) rotate(90deg);
+    }
+    65%,
+    85% {
+      transform: translateZ(0) rotate(270deg);
+    }
+    100% {
+      transform: translateZ(0) rotate(360deg);
+    }
+  }
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-bg);
+    color: var(--color-fg);
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Reduced motion turns every CSS animation and transition off. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
