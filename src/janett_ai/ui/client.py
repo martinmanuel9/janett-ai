@@ -91,3 +91,6 @@ class ApiClient:
 
     def approve(self, rule_id: str, version: int) -> dict:
         return self._request("POST", f"/rules/{rule_id}/{version}/approve").json()
+
+    def retire(self, rule_id: str, version: int) -> dict:
+        return self._request("POST", f"/rules/{rule_id}/{version}/retire").json()

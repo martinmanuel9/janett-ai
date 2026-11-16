@@ -27,6 +27,7 @@ _TAB_STYLE = {"padding": "16px 0"}
 _MUTED = {"color": "#555", "margin": "4px 0"}
 _CELL = {"textAlign": "left", "padding": "6px 10px", "fontFamily": "sans-serif", "whiteSpace": "normal"}
 _FAIL_ROW = {"if": {"filter_query": "{outcome} = fail"}, "backgroundColor": "#fde8e8", "color": "#8a1c1c"}
+_ERROR_ROW = {"if": {"filter_query": "{outcome} = error"}, "backgroundColor": "#fff4d6", "color": "#6b4a00"}
 
 
 def error_alert(message: str) -> html.Div:
@@ -77,8 +78,8 @@ def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
 
 
 def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> html.Div | None:
-    """Marks a rule version reviewed, or approves it."""
-    call = {"review": client.review, "approve": client.approve}[action]
+    """Marks a rule version reviewed, approves it, or retires it."""
+    call = {"review": client.review, "approve": client.approve, "retire": client.retire}[action]
     _, alert = _guarded(lambda: call(rule_id, version))
     return alert
 
@@ -139,7 +140,7 @@ def captures_view(client: ApiClient) -> html.Div:
 def _requirement_status(req: dict, rules: list[dict]) -> str:
     if req["covered_by_janett"]:
         return "covered by JANETT"
-    if any(r["author"] == "seed" and req["id"] in r["cites"] for r in rules):
+    if any(r["author"] == "seed" and r["id"] in req["approved_rules"] for r in rules):
         return "seed rule"
     if req["approved_rules"]:
         return "approved"
@@ -152,13 +153,14 @@ def _rule_card(rule: dict) -> html.Div:
         html.P(f"Critic ({c['verdict']}): {c['remarks']}", style=_MUTED) for c in rule.get("critiques", [])
     ] or [html.P("No critic remarks.", style=_MUTED)]
     ident = {"rule": rule["id"], "version": rule["version"]}
-    buttons = []
-    if rule["status"] == "draft":
-        buttons.append(html.Button("Mark reviewed", id={"type": "rule-act", "action": "review", **ident}, n_clicks=0))
-    buttons.append(
-        html.Button(
-            "Approve", id={"type": "rule-act", "action": "approve", **ident}, n_clicks=0, style={"marginLeft": "8px"}
-        )
+    # Each status offers only the step that the API allows next.
+    label, action = {
+        "draft": ("Mark reviewed", "review"),
+        "reviewed": ("Approve", "approve"),
+        "approved": ("Retire", "retire"),
+    }.get(rule["status"], (None, None))
+    buttons = (
+        [] if action is None else [html.Button(label, id={"type": "rule-act", "action": action, **ident}, n_clicks=0)]
     )
     return html.Div(
         [
@@ -171,6 +173,16 @@ def _rule_card(rule: dict) -> html.Div:
         ],
         style={"border": "1px solid #ccc", "padding": "8px 12px", "margin": "8px 0"},
     )
+
+
+def _running_rules(req: dict, rules: list[dict]) -> list[dict]:
+    """Returns the latest approved version of each rule that runs for `req`."""
+    latest: dict[str, dict] = {}
+    for r in rules:
+        running = r["status"] == "approved" and r["id"] in req["approved_rules"]
+        if running and (r["id"] not in latest or r["version"] > latest[r["id"]]["version"]):
+            latest[r["id"]] = r
+    return list(latest.values())
 
 
 def rules_view(client: ApiClient) -> html.Div:
@@ -197,9 +209,12 @@ def rules_view(client: ApiClient) -> html.Div:
                         )
                     )
             drafts = [
-                r for r in rules if r["author"] == "llm" and r["status"] != "approved" and req["id"] in r["cites"]
+                r
+                for r in rules
+                if r["author"] == "llm" and r["status"] in ("draft", "reviewed") and req["id"] in r["cites"]
             ]
-            items.append(html.Div([html.Div(head), html.P(req["text"], style=_MUTED), *map(_rule_card, drafts)]))
+            cards = [*_running_rules(req, rules), *drafts]
+            items.append(html.Div([html.Div(head), html.P(req["text"], style=_MUTED), *map(_rule_card, cards)]))
         sections.append(html.Details([html.Summary(group), *items], open=True, style={"margin": "8px 0"}))
     return html.Div(sections)
 
@@ -249,7 +264,7 @@ def results_view(client: ApiClient, run_id: int) -> html.Div:
             row_selectable="single",
             selected_rows=[],
             style_cell=_CELL,
-            style_data_conditional=[_FAIL_ROW],
+            style_data_conditional=[_FAIL_ROW, _ERROR_ROW],
         ),
         html.Div(_explanation_panel(None, None, False), id="explain-panel", style={"margin": "12px 0"}),
     ]

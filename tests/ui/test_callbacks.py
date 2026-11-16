@@ -134,8 +134,9 @@ def test_rules_view_statuses():
         },
     ]
     s = text_of(ui.rules_view(FakeClient(requirements=reqs, rules=rules)))
-    for label in ("covered by JANETT", "approved", "Mark reviewed", "Approve", "looks fine"):
+    for label in ("covered by JANETT", "approved", "Mark reviewed", "looks fine"):
         assert label in s
+    assert '"action": "approve"' not in s  # the only drafted rule is a draft
     assert "Draft with AI" in s  # UC1.5 has no approved rule
 
 
@@ -186,3 +187,67 @@ def test_run_picker_lists_runs():
     client = FakeClient(runs=[{"id": 2, "capture_id": 1, "created": "t"}, {"id": 1, "capture_id": 1, "created": "t"}])
     options, alert = ui.run_options(client)
     assert [o["value"] for o in options] == [2, 1] and alert is ui.no_update
+
+
+def _card_actions(rule: dict) -> set[str]:
+    card = text_of(ui._rule_card({"title": "t", "cites": [], "critiques": [], **rule}))
+    return {a for a in ("review", "approve", "retire") if f'"action": "{a}"' in card}
+
+
+def test_rule_card_buttons_follow_status():
+    base = {"id": "r", "version": 1, "author": "llm"}
+    assert _card_actions({**base, "status": "draft"}) == {"review"}
+    assert _card_actions({**base, "status": "reviewed"}) == {"approve"}
+    assert _card_actions({**base, "status": "approved"}) == {"retire"}
+    assert _card_actions({**base, "status": "retired"}) == set()
+
+
+def test_rules_view_shows_approved_rules_with_retire():
+    reqs = [
+        {
+            "id": "UC1.4",
+            "group": "UC1",
+            "title": "t",
+            "text": "x",
+            "drafting": "now",
+            "covered_by_janett": False,
+            "approved_rules": ["SEED-LENGTH"],
+        }
+    ]
+    rules = [
+        {"id": "SEED-LENGTH", "version": 1, "status": "approved", "author": "seed", "title": "len", "cites": ["UC1.4"]},
+        {
+            "id": "SEED-LENGTH",
+            "version": 2,
+            "status": "approved",
+            "author": "seed",
+            "title": "len2",
+            "cites": ["UC1.4"],
+        },
+    ]
+    s = text_of(ui.rules_view(FakeClient(requirements=reqs, rules=rules)))
+    assert '"action": "retire", "rule": "SEED-LENGTH", "version": 2' in s
+    assert '"version": 1}' not in s  # only the version that runs
+
+
+def test_retire_action_calls_api():
+    client = FakeClient(retire={"status": "retired"})
+    assert ui.rule_action(client, "retire", "r", 3) is None
+    assert client.calls == [("retire", ("r", 3))]
+
+
+def test_results_table_highlights_errors():
+    run = {"id": 1, "capture_id": 3, "created": "x", "verdicts": []}
+    s = text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
+    assert "{outcome} = error" in s
+
+
+def test_client_retire_posts():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={"status": "retired"})
+
+    ApiClient("http://api", "k", transport=httpx.MockTransport(handler)).retire("AI-x", 2)
+    assert seen == [("POST", "/rules/AI-x/2/retire")]
