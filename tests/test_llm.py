@@ -344,6 +344,31 @@ def test_ollama_server_error_is_provider_error():
         _ollama(handler).chat("s", [], [], think=False)
 
 
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [{"id": "a"}],
+        [{"function": {"arguments": {}}}],
+        [{"function": "query_packets"}],
+        ["query_packets"],
+        {"function": {"name": "x"}},
+    ],
+)
+def test_ollama_malformed_tool_call_is_provider_error(calls):
+    handler = _ollama_reply({"role": "assistant", "content": "", "tool_calls": calls})
+    with pytest.raises(ProviderError, match="Ollama returned a malformed tool call") as exc:
+        _ollama(handler).chat("s", [], [], think=False)
+    assert exc.value.raw
+
+
+def test_ollama_tool_call_parse_error_asks_the_model_again():
+    def handler(request):
+        return httpx.Response(500, json={"error": "error parsing tool call: raw='{\"rule\": {' err=unexpected end"})
+
+    turn = _ollama(handler).chat("s", [], [], think=False)
+    assert turn == ChatTurn(text="(The tool call wasn't valid JSON.)", thinking="", tool_calls=[])
+
+
 def _anthropic_chat(client):
     p = AnthropicChat("claude-sonnet-5-5")
     p.client = client

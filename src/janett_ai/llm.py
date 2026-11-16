@@ -116,6 +116,9 @@ class OpenAICompatProvider:
         return parsed
 
 
+BAD_TOOL_CALL_TEXT = "(The tool call wasn't valid JSON.)"
+
+
 class OllamaChat:
     """Chat with tools through Ollama's native /api/chat endpoint."""
 
@@ -165,6 +168,9 @@ class OllamaChat:
                 raw=response.text,
                 message=f"model {self.model} isn't available in Ollama; run: ollama pull {self.model}",
             )
+        if response.status_code == 500 and "error parsing tool call" in response.text:
+            # Ollama couldn't parse the model's tool call. The loop's nudge asks the model to try again.
+            return ChatTurn(text=BAD_TOOL_CALL_TEXT, thinking="", tool_calls=[])
         if response.status_code != 200:
             raise ProviderError(
                 raw=response.text, message=f"Ollama returned HTTP {response.status_code}: {response.text[:200]}"
@@ -173,11 +179,29 @@ class OllamaChat:
             message = response.json()["message"]
         except (ValueError, KeyError, TypeError) as exc:
             raise ProviderError(raw=response.text) from exc
-        calls = [
-            ToolCall(c.get("id") or f"call_{i}", c["function"]["name"], c["function"].get("arguments") or {})
-            for i, c in enumerate(message.get("tool_calls") or [])
-        ]
+        try:
+            calls = [_ollama_tool_call(i, c) for i, c in enumerate(_as_list(message.get("tool_calls")))]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ProviderError(
+                raw=response.text, message=f"Ollama returned a malformed tool call: {response.text[:200]}"
+            ) from exc
         return ChatTurn(text=message.get("content") or "", thinking=message.get("thinking") or "", tool_calls=calls)
+
+
+def _as_list(value: object) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise TypeError("tool_calls must be a list")
+    return value
+
+
+def _ollama_tool_call(i: int, call: dict) -> ToolCall:
+    function = call["function"]
+    name = function["name"]
+    if not isinstance(name, str):
+        raise TypeError("a tool call's name must be a string")
+    return ToolCall(call.get("id") or f"call_{i}", name, function.get("arguments") or {})
 
 
 class AnthropicChat:

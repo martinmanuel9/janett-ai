@@ -1,8 +1,11 @@
 import json
 
+import httpx
+
 from janett_ai.core.agent.loop import MAX_STEPS, TIME_LIMIT_S, AgentResult, run_agent, system_prompt
 from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
 from janett_ai.core.records import FIELDS
+from janett_ai.llm import OllamaChat
 from tests.agent_turns import call, finish, happy_turns
 
 
@@ -133,3 +136,21 @@ def test_off_target_rule_goes_back_to_model(ctx):
     assert result.status == "done"
     assert [f.rule_id for f in result.findings] == ["AI-uc14-len"]
     assert [r.id for r in ctx.store.rules("draft")] == ["AI-uc14-len"]
+
+
+def test_unparsable_ollama_tool_call_is_retried(ctx):
+    replies = iter(
+        [
+            httpx.Response(500, json={"error": "error parsing tool call: raw='{' err=unexpected end of JSON input"}),
+            httpx.Response(200, json={"message": {"content": "", "tool_calls": [_ollama_finish()]}}),
+        ]
+    )
+    provider = OllamaChat("m", "http://ollama", transport=httpx.MockTransport(lambda request: next(replies)))
+    steps = []
+    result = run_agent(provider, ctx, lambda kind, content: steps.append((kind, content)))
+    assert result.status == "done"
+    assert steps[0][1]["text"] == "(The tool call wasn't valid JSON.)"
+
+
+def _ollama_finish():
+    return {"function": {"name": "finish", "arguments": {"findings": [], "summary": "clean"}}}
