@@ -1,0 +1,146 @@
+import base64
+import json
+
+import httpx
+
+from janett_ai.ui import app as ui
+from janett_ai.ui.client import ApiClient, ApiError
+
+
+class FakeClient:
+    def __init__(self, **overrides):
+        self.calls = []
+        self.overrides = overrides
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, args))
+            if name in self.overrides:
+                result = self.overrides[name]
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            raise AssertionError(f"unexpected call {name}")
+
+        return call
+
+
+def text_of(component) -> str:
+    return json.dumps(component.to_plotly_json(), default=lambda o: o.to_plotly_json())
+
+
+def test_run_callback():
+    client = FakeClient(run={"id": 7, "capture_id": 3, "verdicts": []})
+    run_id, alert = ui.run_capture(client, 3)
+    assert client.calls == [("run", (3,))]
+    assert run_id == 7
+    assert alert is None
+
+
+def test_error_alert():
+    client = FakeClient(run=ApiError(409, "no manifest loaded"))
+    run_id, alert = ui.run_capture(client, 3)
+    assert run_id is None
+    assert "no manifest loaded" in text_of(alert)
+
+
+def test_generate_passes_faults():
+    client = FakeClient(generate={"id": 2})
+    cid, alert = ui.generate_capture(client, ["bad_length"])
+    assert cid == 2 and alert is None
+    assert client.calls == [("generate", (["bad_length"],))]
+
+
+def test_upload_decodes_contents():
+    client = FakeClient(upload={"id": 1})
+    data = base64.b64encode(b"pcapbytes").decode()
+    ui.upload_capture(client, f"data:application/octet-stream;base64,{data}", "x.pcap")
+    assert client.calls == [("upload", ("x.pcap", b"pcapbytes"))]
+
+
+def test_results_table_flags_failures():
+    run = {
+        "id": 1,
+        "capture_id": 3,
+        "verdicts": [
+            {
+                "rule_id": "r1",
+                "rule_version": 1,
+                "outcome": "fail",
+                "checked": 5,
+                "failed": 2,
+                "packets": [1],
+                "detail": "bad",
+                "explanation": None,
+            }
+        ],
+        "score": [{"requirement": "UC1.1", "planted": 1, "detected": 1, "false_alarms": 0}],
+    }
+    rules = [{"id": "r1", "version": 1, "cites": ["UC1.1"]}]
+    s = text_of(ui.results_view(FakeClient(get_run=run, rules=rules), 1))
+    assert "UC1.1" in s and "False alarms" in s
+    assert "style_data_conditional" in s and "{outcome} = fail" in s
+
+
+def test_rules_view_statuses():
+    reqs = [
+        {
+            "id": "UC1.1",
+            "group": "UC1",
+            "title": "t",
+            "text": "x",
+            "drafting": "now",
+            "covered_by_janett": True,
+            "approved_rules": [],
+        },
+        {
+            "id": "UC1.5",
+            "group": "UC1",
+            "title": "t",
+            "text": "x",
+            "drafting": "now",
+            "covered_by_janett": False,
+            "approved_rules": [],
+        },
+        {
+            "id": "UC2.1",
+            "group": "UC2",
+            "title": "t",
+            "text": "x",
+            "drafting": "now",
+            "covered_by_janett": False,
+            "approved_rules": ["a"],
+        },
+    ]
+    rules = [
+        {
+            "id": "s",
+            "version": 1,
+            "status": "approved",
+            "author": "seed",
+            "title": "seed",
+            "cites": ["UC1.1"],
+            "critiques": [],
+        },
+        {
+            "id": "d",
+            "version": 1,
+            "status": "draft",
+            "author": "llm",
+            "title": "drafted",
+            "cites": ["UC1.5"],
+            "critiques": [{"verdict": "ok", "remarks": "looks fine"}],
+        },
+    ]
+    s = text_of(ui.rules_view(FakeClient(requirements=reqs, rules=rules)))
+    for label in ("covered by JANETT", "approved", "Mark reviewed", "Approve", "looks fine"):
+        assert label in s
+    assert "Draft with AI" in s  # UC1.5 has no approved rule
+
+
+def test_create_dash_builds_layout():
+    app = ui.create_dash(
+        ApiClient("http://api", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
+    )
+    assert app.layout is not None
+    assert "Janett AI" in text_of(app.layout())

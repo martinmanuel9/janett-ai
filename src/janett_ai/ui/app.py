@@ -1,0 +1,442 @@
+"""The Dash UI. It holds no logic: every view is built from API responses.
+
+Each callback body is a plain module function that takes an `ApiClient`, so tests call it directly.
+`create_dash` wires them to Dash.
+"""
+
+import base64
+import json
+from collections.abc import Callable
+
+from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
+
+from janett_ai.ui.client import ApiClient, ApiError
+
+FAULTS = [
+    "wrong_version",
+    "version_flip",
+    "exercise_zero",
+    "family_mismatch",
+    "bad_length",
+    "lvc_inconsistent",
+    "duplicate_site_app",
+    "duplicate_entity",
+]
+
+_TAB_STYLE = {"padding": "16px 0"}
+_MUTED = {"color": "#555", "margin": "4px 0"}
+_CELL = {"textAlign": "left", "padding": "6px 10px", "fontFamily": "sans-serif", "whiteSpace": "normal"}
+_FAIL_ROW = {"if": {"filter_query": "{outcome} = fail"}, "backgroundColor": "#fde8e8", "color": "#8a1c1c"}
+
+
+def error_alert(message: str) -> html.Div:
+    """Builds a dismissible alert that shows an API error."""
+    return html.Div(
+        [
+            html.Span(message),
+            html.Button("Dismiss", id="alert-dismiss", n_clicks=0, style={"marginLeft": "16px"}),
+        ],
+        role="alert",
+        style={"background": "#fde8e8", "border": "1px solid #e0a0a0", "padding": "10px 14px", "margin": "12px 0"},
+    )
+
+
+def _guarded(fn: Callable[[], object]) -> tuple[object, html.Div | None]:
+    """Runs `fn`; returns `(result, None)`, or `(None, alert)` when the API raises."""
+    try:
+        return fn(), None
+    except ApiError as exc:
+        return None, error_alert(exc.message)
+
+
+# Callback bodies
+
+
+def upload_capture(client: ApiClient, contents: str, filename: str) -> tuple[int | None, html.Div | None]:
+    """Uploads a pcap that Dash's `Upload` delivered as a data URL."""
+    data = base64.b64decode(contents.split(",", 1)[1])
+    result, alert = _guarded(lambda: client.upload(filename, data))
+    return (result["id"] if result else None), alert
+
+
+def generate_capture(client: ApiClient, faults: list[str]) -> tuple[int | None, html.Div | None]:
+    """Generates a demo capture with the chosen faults."""
+    result, alert = _guarded(lambda: client.generate(faults))
+    return (result["id"] if result else None), alert
+
+
+def run_capture(client: ApiClient, capture_id: int) -> tuple[int | None, html.Div | None]:
+    """Runs the approved rules over a capture; returns the run ID for the Results tab."""
+    result, alert = _guarded(lambda: client.run(capture_id))
+    return (result["id"] if result else None), alert
+
+
+def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
+    _, alert = _guarded(lambda: client.draft(requirement_id))
+    return alert
+
+
+def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> html.Div | None:
+    """Marks a rule version reviewed, or approves it."""
+    call = {"review": client.review, "approve": client.approve}[action]
+    _, alert = _guarded(lambda: call(rule_id, version))
+    return alert
+
+
+# Views
+
+
+def captures_view(client: ApiClient) -> html.Div:
+    captures, alert = _guarded(client.captures)
+    if alert:
+        return alert
+    if not captures:
+        return html.P("No captures yet. Upload a pcap or generate a demo capture.", style=_MUTED)
+    header = html.Tr([html.Th(h, style=_CELL) for h in ("ID", "Name", "Created", "Size (bytes)", "")])
+    rows = [
+        html.Tr(
+            [
+                html.Td(c["id"], style=_CELL),
+                html.Td(c["name"] + (" (planted faults)" if c["has_planted"] else ""), style=_CELL),
+                html.Td(c["created"], style=_CELL),
+                html.Td(c["size"], style=_CELL),
+                html.Td(html.Button("Run", id={"type": "run", "capture": c["id"]}, n_clicks=0), style=_CELL),
+            ]
+        )
+        for c in captures
+    ]
+    return html.Table([html.Thead(header), html.Tbody(rows)])
+
+
+def _requirement_status(req: dict, rules: list[dict]) -> str:
+    if req["covered_by_janett"]:
+        return "covered by JANETT"
+    if any(r["author"] == "seed" and req["id"] in r["cites"] for r in rules):
+        return "seed rule"
+    if req["approved_rules"]:
+        return "approved"
+    return "no rule"
+
+
+def _rule_card(rule: dict) -> html.Div:
+    body = {k: rule[k] for k in ("title", "cites", "applies_to", "kind", "params") if k in rule}
+    critiques = [
+        html.P(f"Critic ({c['verdict']}): {c['remarks']}", style=_MUTED) for c in rule.get("critiques", [])
+    ] or [html.P("No critic remarks.", style=_MUTED)]
+    ident = {"rule": rule["id"], "version": rule["version"]}
+    buttons = []
+    if rule["status"] == "draft":
+        buttons.append(html.Button("Mark reviewed", id={"type": "rule-act", "action": "review", **ident}, n_clicks=0))
+    buttons.append(
+        html.Button(
+            "Approve", id={"type": "rule-act", "action": "approve", **ident}, n_clicks=0, style={"marginLeft": "8px"}
+        )
+    )
+    return html.Div(
+        [
+            html.Div(f"{rule['id']} v{rule['version']} ({rule['status']})"),
+            html.Pre(
+                json.dumps(body, indent=2), style={"background": "#f6f6f6", "padding": "8px", "overflowX": "auto"}
+            ),
+            *critiques,
+            html.Div(buttons),
+        ],
+        style={"border": "1px solid #ccc", "padding": "8px 12px", "margin": "8px 0"},
+    )
+
+
+def rules_view(client: ApiClient) -> html.Div:
+    data, alert = _guarded(lambda: (client.requirements(), client.rules()))
+    if alert:
+        return alert
+    requirements, rules = data
+    groups: dict[str, list[dict]] = {}
+    for req in requirements:
+        groups.setdefault(req["group"], []).append(req)
+    sections = []
+    for group, reqs in groups.items():
+        items = []
+        for req in reqs:
+            status = _requirement_status(req, rules)
+            head = [html.Span(f"{req['id']}  {req['title']}"), html.Span(f" [{status}]", style=_MUTED)]
+            if status == "no rule":
+                if req["drafting"] == "later":
+                    head.append(html.Span(" Drafting is not available for this requirement yet.", style=_MUTED))
+                else:
+                    head.append(
+                        html.Button(
+                            "Draft with AI",
+                            id={"type": "draft", "req": req["id"]},
+                            n_clicks=0,
+                            style={"marginLeft": "12px"},
+                        )
+                    )
+            drafts = [
+                r for r in rules if r["author"] == "llm" and r["status"] != "approved" and req["id"] in r["cites"]
+            ]
+            items.append(html.Div([html.Div(head), html.P(req["text"], style=_MUTED), *map(_rule_card, drafts)]))
+        sections.append(html.Details([html.Summary(group), *items], open=True, style={"margin": "8px 0"}))
+    return html.Div(sections)
+
+
+def _explanation_panel(rule_id: str | None, explanation: str | None, failing: bool) -> html.Div:
+    if not failing:
+        return html.P("Select a failing row to see its explanation.", style=_MUTED)
+    if explanation:
+        return html.Div([html.Div(f"Explanation for {rule_id}"), html.P(explanation)])
+    return html.Div(
+        [
+            html.P(f"No explanation yet for {rule_id}.", style=_MUTED),
+            html.Button("Explain", id="explain-btn", n_clicks=0),
+        ]
+    )
+
+
+def results_view(client: ApiClient, run_id: int) -> html.Div:
+    data, alert = _guarded(lambda: (client.get_run(run_id), client.rules()))
+    if alert:
+        return alert
+    run, rules = data
+    cites = {(r["id"], r["version"]): r["cites"] for r in rules}
+    rows = [
+        {
+            "rule_id": v["rule_id"],
+            "cites": ", ".join(cites.get((v["rule_id"], v["rule_version"]), [])),
+            "outcome": v["outcome"],
+            "checked": v["checked"],
+            "failed": v["failed"],
+            "detail": v["detail"],
+            "explanation": v.get("explanation") or "",
+        }
+        for v in run["verdicts"]
+    ]
+    columns = [
+        {"name": "Rule", "id": "rule_id"},
+        {"name": "Cited requirement", "id": "cites"},
+        {"name": "Outcome", "id": "outcome"},
+        {"name": "Checked", "id": "checked"},
+        {"name": "Failed", "id": "failed"},
+        {"name": "Detail", "id": "detail"},
+    ]
+    parts: list = [
+        html.P(f"Run {run['id']} on capture {run['capture_id']}", style=_MUTED),
+        dash_table.DataTable(
+            id="results-table",
+            columns=columns,
+            data=rows,
+            row_selectable="single",
+            selected_rows=[],
+            style_cell=_CELL,
+            style_data_conditional=[_FAIL_ROW],
+        ),
+        html.Div(_explanation_panel(None, None, False), id="explain-panel", style={"margin": "12px 0"}),
+    ]
+    if run.get("score") is not None:
+        parts += [
+            html.H4("Score against planted faults"),
+            dash_table.DataTable(
+                id="score-table",
+                columns=[
+                    {"name": "Requirement", "id": "requirement"},
+                    {"name": "Planted", "id": "planted"},
+                    {"name": "Detected", "id": "detected"},
+                    {"name": "False alarms", "id": "false_alarms"},
+                ],
+                data=run["score"],
+                style_cell=_CELL,
+            ),
+        ]
+    return html.Div(parts)
+
+
+def explain_selected(
+    client: ApiClient, run_id: int, rows: list[dict], selected: list[int], explain_now: bool
+) -> tuple[html.Div, html.Div | None]:
+    """Shows the explanation of the selected row; calls the API first when `explain_now` is set."""
+    if not selected:
+        return _explanation_panel(None, None, False), None
+    row = rows[selected[0]]
+    if row["outcome"] != "fail":
+        return _explanation_panel(None, None, False), None
+    explanation = row["explanation"]
+    alert = None
+    if explain_now:
+        explanation, alert = _guarded(lambda: client.explain(run_id, row["rule_id"]))
+    return _explanation_panel(row["rule_id"], explanation, True), alert
+
+
+# Wiring
+
+
+def _field(label: str, control) -> html.Div:
+    return html.Div([html.Label(label), control], style={"margin": "8px 0"})
+
+
+def layout() -> html.Div:
+    return html.Div(
+        [
+            html.H1("Janett AI", style={"marginBottom": "0"}),
+            html.P("Check DIS network captures for conformance with the standard.", style=_MUTED),
+            html.Div(id="alert"),
+            dcc.Store(id="refresh", data=0),
+            dcc.Tabs(
+                id="tabs",
+                value="captures",
+                children=[dcc.Tab(label=n.capitalize(), value=n) for n in ("captures", "rules", "results")],
+            ),
+            html.Div(
+                [
+                    dcc.Upload(
+                        html.Button("Upload a pcap"), id="upload", accept=".pcap,.cap", style={"margin": "8px 0"}
+                    ),
+                    _field(
+                        "Generate a demo capture with these faults",
+                        dcc.Checklist(
+                            id="faults", options=FAULTS, value=[], inline=True, labelStyle={"marginRight": "16px"}
+                        ),
+                    ),
+                    html.Button("Generate capture", id="generate", n_clicks=0),
+                    html.H3("Captures"),
+                    html.Div(id="captures-table"),
+                ],
+                id="panel-captures",
+                style=_TAB_STYLE,
+            ),
+            html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
+            html.Div(
+                [
+                    _field("Run", dcc.Dropdown(id="run-select", options=[], placeholder="Run a capture first")),
+                    html.Div(id="results-body"),
+                    html.Div(
+                        [
+                            html.Button("Export JSON", id="export-json", n_clicks=0),
+                            html.Button("Export CSV", id="export-csv", n_clicks=0, style={"marginLeft": "8px"}),
+                            dcc.Download(id="download"),
+                        ],
+                        style={"margin": "12px 0"},
+                    ),
+                ],
+                id="panel-results",
+                style={**_TAB_STYLE, "display": "none"},
+            ),
+        ],
+        style={"maxWidth": "1100px", "margin": "0 auto", "padding": "16px", "fontFamily": "sans-serif"},
+    )
+
+
+def _clicked() -> bool:
+    """True when the triggering button was really clicked, not just created."""
+    return bool(ctx.triggered and ctx.triggered[0]["value"])
+
+
+def create_dash(client: ApiClient) -> Dash:
+    app = Dash(__name__, suppress_callback_exceptions=True, title="Janett AI")
+    app.layout = layout
+
+    @app.callback(
+        Output("panel-captures", "style"),
+        Output("panel-rules", "style"),
+        Output("panel-results", "style"),
+        Input("tabs", "value"),
+    )
+    def show_tab(tab):
+        return tuple(
+            {**_TAB_STYLE, "display": "block" if tab == n else "none"} for n in ("captures", "rules", "results")
+        )
+
+    @app.callback(
+        Output("refresh", "data"),
+        Output("alert", "children"),
+        Output("run-select", "options"),
+        Output("run-select", "value"),
+        Output("tabs", "value"),
+        Input("upload", "contents"),
+        Input("generate", "n_clicks"),
+        Input({"type": "run", "capture": ALL}, "n_clicks"),
+        State("upload", "filename"),
+        State("faults", "value"),
+        State("run-select", "options"),
+        State("refresh", "data"),
+        prevent_initial_call=True,
+    )
+    def capture_actions(contents, _generate, _runs, filename, faults, options, refresh):
+        trigger = ctx.triggered_id
+        if trigger == "upload" and contents:
+            _, alert = upload_capture(client, contents, filename or "upload.pcap")
+        elif trigger == "generate" and _clicked():
+            _, alert = generate_capture(client, faults or [])
+        elif isinstance(trigger, dict) and _clicked():
+            run_id, alert = run_capture(client, trigger["capture"])
+            if run_id is not None:
+                options = [*options, {"label": f"Run {run_id} (capture {trigger['capture']})", "value": run_id}]
+                return refresh + 1, None, options, run_id, "results"
+        else:
+            return (no_update,) * 5
+        return refresh + 1, alert, no_update, no_update, no_update
+
+    @app.callback(Output("captures-table", "children"), Input("refresh", "data"))
+    def render_captures(_refresh):
+        return captures_view(client)
+
+    @app.callback(Output("rules-body", "children"), Input("refresh", "data"))
+    def render_rules(_refresh):
+        return rules_view(client)
+
+    @app.callback(
+        Output("refresh", "data", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        Input({"type": "draft", "req": ALL}, "n_clicks"),
+        Input({"type": "rule-act", "action": ALL, "rule": ALL, "version": ALL}, "n_clicks"),
+        State("refresh", "data"),
+        prevent_initial_call=True,
+    )
+    def rule_actions(_drafts, _acts, refresh):
+        trigger = ctx.triggered_id
+        if not (isinstance(trigger, dict) and _clicked()):
+            return no_update, no_update
+        if trigger["type"] == "draft":
+            alert = draft_rules(client, trigger["req"])
+        else:
+            alert = rule_action(client, trigger["action"], trigger["rule"], trigger["version"])
+        return refresh + 1, alert
+
+    @app.callback(Output("results-body", "children"), Input("run-select", "value"))
+    def render_results(run_id):
+        return results_view(client, run_id) if run_id else html.P("Run a capture to see results.", style=_MUTED)
+
+    @app.callback(
+        Output("explain-panel", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("results-table", "selected_rows"),
+        Input("explain-btn", "n_clicks"),
+        State("results-table", "data"),
+        State("run-select", "value"),
+        prevent_initial_call=True,
+    )
+    def show_explanation(selected, _explain, rows, run_id):
+        return explain_selected(client, run_id, rows, selected or [], ctx.triggered_id == "explain-btn" and _clicked())
+
+    @app.callback(
+        Output("download", "data"),
+        Output("alert", "children", allow_duplicate=True),
+        Input("export-json", "n_clicks"),
+        Input("export-csv", "n_clicks"),
+        State("run-select", "value"),
+        prevent_initial_call=True,
+    )
+    def export(_json, _csv, run_id):
+        if not (run_id and _clicked()):
+            return no_update, no_update
+        fmt = "json" if ctx.triggered_id == "export-json" else "csv"
+        text, alert = _guarded(lambda: client.export(run_id, fmt))
+        if alert:
+            return no_update, alert
+        return {"content": text, "filename": f"run-{run_id}.{fmt}"}, no_update
+
+    @app.callback(
+        Output("alert", "children", allow_duplicate=True), Input("alert-dismiss", "n_clicks"), prevent_initial_call=True
+    )
+    def dismiss(clicks):
+        return None if clicks else no_update
+
+    return app

@@ -1,0 +1,54 @@
+import httpx
+import pytest
+
+from janett_ai.ui.client import ApiClient, ApiError
+
+
+def make_client(handler) -> ApiClient:
+    return ApiClient("http://api", "k", transport=httpx.MockTransport(handler))
+
+
+def test_client_sends_key():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("X-API-Key"))
+        return httpx.Response(200, json=[])
+
+    client = make_client(handler)
+    client.captures()
+    client.rules()
+    client.requirements()
+    client.upload("a.pcap", b"x")
+    assert seen == ["k"] * 4
+
+
+def test_client_error():
+    client = make_client(lambda r: httpx.Response(409, json={"detail": "no manifest"}))
+    with pytest.raises(ApiError) as exc:
+        client.run(1)
+    assert exc.value.status == 409
+    assert "no manifest" in exc.value.message
+
+
+def test_client_error_shapes():
+    def handler(request):
+        if request.url.path == "/a":
+            return httpx.Response(502, json={"errors": ["bad json", "bad kind"], "raw": "x"})
+        if request.url.path == "/b":
+            return httpx.Response(422, json={"detail": [{"msg": "too small"}]})
+        return httpx.Response(500, text="boom")
+
+    client = make_client(handler)
+    assert "bad json" in client.get_error("/a")
+    assert "too small" in client.get_error("/b")
+    assert client.get_error("/c")
+
+
+def test_client_network_error_becomes_api_error():
+    def handler(request):
+        raise httpx.ConnectError("down")
+
+    with pytest.raises(ApiError) as exc:
+        make_client(handler).captures()
+    assert exc.value.status == 0

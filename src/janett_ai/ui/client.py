@@ -1,0 +1,90 @@
+"""A small HTTP client for the Janett AI API. The UI uses it for every read and write."""
+
+import httpx
+
+
+class ApiError(Exception):
+    """The API refused a request or could not be reached. `status` is 0 when there was no response."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"{status}: {message}")
+        self.status = status
+        self.message = message
+
+
+def _message(response: httpx.Response) -> str:
+    """Pulls the human-readable text out of an error body."""
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text or f"HTTP {response.status_code}"
+    if not isinstance(body, dict):
+        return str(body)
+    if "errors" in body:  # a failed rule draft
+        return "; ".join(map(str, body["errors"]))
+    detail = body.get("detail", body)
+    if isinstance(detail, list):  # a validation error
+        return "; ".join(str(d.get("msg", d)) if isinstance(d, dict) else str(d) for d in detail)
+    return str(detail)
+
+
+class ApiClient:
+    def __init__(
+        self, base_url: str, api_key: str, transport: httpx.BaseTransport | None = None, timeout: float = 120.0
+    ):
+        self._http = httpx.Client(
+            base_url=base_url.rstrip("/"), headers={"X-API-Key": api_key}, transport=transport, timeout=timeout
+        )
+
+    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        try:
+            response = self._http.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ApiError(0, f"could not reach the API: {exc}") from exc
+        if response.is_error:
+            raise ApiError(response.status_code, _message(response))
+        return response
+
+    def get_error(self, path: str) -> str:
+        """Returns the message of the error that a GET of `path` raises. Used by tests."""
+        try:
+            self._request("GET", path)
+        except ApiError as exc:
+            return exc.message
+        raise AssertionError("expected an error")
+
+    def requirements(self) -> list[dict]:
+        return self._request("GET", "/requirements").json()
+
+    def captures(self) -> list[dict]:
+        return self._request("GET", "/captures").json()
+
+    def upload(self, name: str, data: bytes) -> dict:
+        return self._request("POST", "/captures", files={"file": (name, data)}).json()
+
+    def generate(self, faults: list[str]) -> dict:
+        return self._request("POST", "/captures/generate", json={"faults": faults}).json()
+
+    def run(self, capture_id: int) -> dict:
+        return self._request("POST", "/runs", json={"capture_id": capture_id}).json()
+
+    def get_run(self, run_id: int) -> dict:
+        return self._request("GET", f"/runs/{run_id}").json()
+
+    def export(self, run_id: int, fmt: str) -> str:
+        return self._request("GET", f"/runs/{run_id}/export.{fmt}").text
+
+    def explain(self, run_id: int, rule_id: str) -> str:
+        return self._request("POST", f"/runs/{run_id}/verdicts/{rule_id}/explain").json()["explanation"]
+
+    def rules(self) -> list[dict]:
+        return self._request("GET", "/rules").json()
+
+    def draft(self, requirement_id: str) -> list[dict]:
+        return self._request("POST", f"/requirements/{requirement_id}/draft").json()
+
+    def review(self, rule_id: str, version: int) -> dict:
+        return self._request("POST", f"/rules/{rule_id}/{version}/review").json()
+
+    def approve(self, rule_id: str, version: int) -> dict:
+        return self._request("POST", f"/rules/{rule_id}/{version}/approve").json()
