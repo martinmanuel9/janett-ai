@@ -4,6 +4,7 @@ import json
 import httpx
 
 from janett_ai.ui import app as ui
+from janett_ai.ui import compare
 from janett_ai.ui.client import ApiClient, ApiError
 
 
@@ -282,23 +283,37 @@ def test_callback_that_sets_run_select_value_also_sets_its_options():
         assert "run-select.options" in key, key
 
 
-def test_layout_has_six_tabs():
-    tabs = ui.layout().to_plotly_json()
-    found = []
+def _walk_ids(node, found: list, key: str):
+    node = node.to_plotly_json() if hasattr(node, "to_plotly_json") else node
+    if isinstance(node, dict):
+        props = node.get("props", {})
+        if key == "tabs" and node.get("type") == "Tab":
+            found.append(props["value"])
+        if key == "ids" and "id" in props:
+            found.append(props["id"])
+        _walk_ids(props.get("children"), found, key)
+    elif isinstance(node, list):
+        for n in node:
+            _walk_ids(n, found, key)
+    return found
 
-    def walk(node):
-        node = node.to_plotly_json() if hasattr(node, "to_plotly_json") else node
-        if isinstance(node, dict):
-            if node.get("type") == "Tab":
-                found.append(node["props"]["value"])
-            walk(node.get("props", {}).get("children"))
-        elif isinstance(node, list):
-            for n in node:
-                walk(n)
 
-    walk(tabs)
-    assert found[:6] == ["captures", "manual", "ai", "compare", "skills", "rules"]
-    assert found[6:] == ["results"]
+def test_layout_tabs_exact():
+    assert _walk_ids(ui.layout(), [], "tabs") == ["captures", "manual", "ai", "compare", "skills", "rules"]
+    ids = _walk_ids(ui.layout(), [], "ids")
+    assert "panel-results" not in ids and "panel-compare" in ids
+
+
+def test_compare_panel_holds_the_run_controls():
+    ids = _walk_ids(compare.layout(), [], "ids")
+    for ident in ("compare-run", "run-select", "results-body", "export-json", "export-csv"):
+        assert ident in ids
+    assert "Approved rules run" in text_of(compare.layout())
+
+
+def test_run_button_moved_off_the_captures_table():
+    client = FakeClient(captures=[{"id": 1, "name": "n", "created": "t", "size": 1, "has_planted": False}])
+    assert '"type": "run"' not in text_of(ui.captures_view(client))
 
 
 def _layout_ids(component, found: set) -> set:

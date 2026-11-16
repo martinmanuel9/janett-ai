@@ -110,6 +110,9 @@ class ApiClient:
     def manual_reviews(self, capture_id: int) -> list[dict]:
         return self._request("GET", f"/captures/{capture_id}/manual-reviews").json()
 
+    def compare(self, capture_id: int) -> dict:
+        return self._request("GET", f"/captures/{capture_id}/compare").json()
+
     def models(self) -> list[dict]:
         return self._request("GET", "/models").json()
 

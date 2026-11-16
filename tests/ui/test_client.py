@@ -137,3 +137,14 @@ def test_skill_paths():
         ("POST", "/skills/s/2/approve"),
     ]
     assert json.loads(seen[2][2]) == {"text": "text"}
+
+
+def test_compare_gets_the_capture_comparison():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={"capture_id": 3, "has_ground_truth": True, "rows": []})
+
+    data = ApiClient("http://api", "k", transport=httpx.MockTransport(handler)).compare(3)
+    assert seen == [("GET", "/captures/3/compare")] and data["capture_id"] == 3

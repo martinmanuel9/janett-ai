@@ -9,7 +9,7 @@ import json
 
 from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from janett_ai.ui import agent, manual, skills
+from janett_ai.ui import agent, compare, manual, skills
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     _CELL,
@@ -21,6 +21,7 @@ from janett_ai.ui.common import (
     _field,
     _guarded,
     _render,
+    error_alert,
 )
 
 FAULTS = [
@@ -52,13 +53,13 @@ def generate_capture(client: ApiClient, faults: list[str]) -> tuple[int | None, 
 
 
 def run_capture(client: ApiClient, capture_id: int) -> tuple[int | None, html.Div | None]:
-    """Runs the approved rules over a capture; returns the run ID for the Results tab."""
+    """Runs the approved rules over a capture; returns the run ID for the run picker."""
     result, alert = _guarded(lambda: client.run(capture_id))
     return (result["id"] if result else None), alert
 
 
 def run_and_select(client: ApiClient, capture_id: int):
-    """Runs a capture and returns `(options, value, alert)` for the Results picker.
+    """Runs a capture and returns `(options, value, alert)` for the run picker.
 
     Dash 4.5's Dropdown clears a value that isn't in its options, so the
     options that hold the new run come back with it, in one response.
@@ -100,7 +101,7 @@ def render_results(client: ApiClient, run_id: int | None):
 
 
 def run_options(client: ApiClient):
-    """Lists every run for the Results picker, newest first."""
+    """Lists every run for the run picker, newest first."""
     runs, alert = _guarded(client.runs)
     if alert:
         return no_update, alert
@@ -116,7 +117,7 @@ def captures_view(client: ApiClient) -> html.Div:
     captures = client.captures()
     if not captures:
         return html.P("No captures yet. Upload a pcap or generate a demo capture.", style=_MUTED)
-    header = html.Tr([html.Th(h, style=_CELL) for h in ("ID", "Name", "Created", "Size (bytes)", "")])
+    header = html.Tr([html.Th(h, style=_CELL) for h in ("ID", "Name", "Created", "Size (bytes)")])
     rows = [
         html.Tr(
             [
@@ -124,7 +125,6 @@ def captures_view(client: ApiClient) -> html.Div:
                 html.Td(c["name"] + (" (planted faults)" if c["has_planted"] else ""), style=_CELL),
                 html.Td(c["created"], style=_CELL),
                 html.Td(c["size"], style=_CELL),
-                html.Td(html.Button("Run", id={"type": "run", "capture": c["id"]}, n_clicks=0), style=_CELL),
             ]
         )
         for c in captures
@@ -300,7 +300,6 @@ def explain_selected(
 # Wiring
 
 
-# The Results tab stays last until a later task moves it.
 TABS = [
     ("captures", "Captures"),
     ("manual", "Manual review"),
@@ -308,12 +307,7 @@ TABS = [
     ("compare", "Compare"),
     ("skills", "Skills"),
     ("rules", "Rules"),
-    ("results", "Results"),
 ]
-
-
-def _placeholder(label: str) -> html.P:
-    return html.P(f"{label}: coming in this slice.", style=_MUTED)
 
 
 def layout() -> html.Div:
@@ -349,28 +343,8 @@ def layout() -> html.Div:
             html.Div(manual.layout(), id="panel-manual", style={**_TAB_STYLE, "display": "none"}),
             html.Div(agent.layout(), id="panel-ai", style={**_TAB_STYLE, "display": "none"}),
             html.Div(skills.layout(), id="panel-skills", style={**_TAB_STYLE, "display": "none"}),
-            *(
-                html.Div(_placeholder(label), id=f"panel-{value}", style={**_TAB_STYLE, "display": "none"})
-                for value, label in TABS
-                if value == "compare"
-            ),
+            html.Div(compare.layout(), id="panel-compare", style={**_TAB_STYLE, "display": "none"}),
             html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
-            html.Div(
-                [
-                    _field("Run", dcc.Dropdown(id="run-select", options=[], placeholder="Select a run")),
-                    html.Div(id="results-body"),
-                    html.Div(
-                        [
-                            html.Button("Export JSON", id="export-json", n_clicks=0),
-                            html.Button("Export CSV", id="export-csv", n_clicks=0, style={"marginLeft": "8px"}),
-                            dcc.Download(id="download"),
-                        ],
-                        style={"margin": "12px 0"},
-                    ),
-                ],
-                id="panel-results",
-                style={**_TAB_STYLE, "display": "none"},
-            ),
         ],
         style={"maxWidth": "1100px", "margin": "0 auto", "padding": "16px", "fontFamily": "sans-serif"},
     )
@@ -390,34 +364,47 @@ def create_dash(client: ApiClient) -> Dash:
     manual.register(app, client)
     agent.register(app, client)
     skills.register(app, client)
+    compare.register(app, client)
 
     @app.callback(
         Output("refresh", "data"),
         Output("alert", "children"),
-        Output("run-select", "options", allow_duplicate=True),
-        Output("run-select", "value"),
-        Output("tabs", "value"),
         Input("upload", "contents"),
         Input("generate", "n_clicks"),
-        Input({"type": "run", "capture": ALL}, "n_clicks"),
         State("upload", "filename"),
         State("faults", "value"),
         State("refresh", "data"),
         prevent_initial_call=True,
     )
-    def capture_actions(contents, _generate, _runs, filename, faults, refresh):
+    def capture_actions(contents, _generate, filename, faults, refresh):
         trigger = ctx.triggered_id
         if trigger == "upload" and contents:
             _, alert = upload_capture(client, contents, filename or "upload.pcap")
         elif trigger == "generate" and _clicked():
             _, alert = generate_capture(client, faults or [])
-        elif isinstance(trigger, dict) and _clicked():
-            options, run_id, alert = run_and_select(client, trigger["capture"])
-            if alert is None:
-                return refresh + 1, None, options, run_id, "results"
         else:
-            return (no_update,) * 5
-        return refresh + 1, alert, no_update, no_update, no_update
+            return no_update, no_update
+        return refresh + 1, alert
+
+    @app.callback(
+        Output("refresh", "data", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        Output("run-select", "options", allow_duplicate=True),
+        Output("run-select", "value"),
+        Input("compare-run", "n_clicks"),
+        State("compare-capture", "value"),
+        State("refresh", "data"),
+        prevent_initial_call=True,
+    )
+    def run_rules(_clicks, capture_id, refresh):
+        if not _clicked():
+            return (no_update,) * 4
+        if not capture_id:
+            return no_update, error_alert("Choose a capture first."), no_update, no_update
+        options, run_id, alert = run_and_select(client, capture_id)
+        if alert is not None:
+            return no_update, alert, no_update, no_update
+        return refresh + 1, None, options, run_id
 
     @app.callback(
         Output("captures-table", "children"),

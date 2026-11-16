@@ -765,3 +765,51 @@ def test_stop_agent_run(make):
         chat.release.set()
     run = _wait_agent(client, run_id)
     assert (run["status"], run["error"]) == ("stopped", "stopped by the user")
+
+
+def test_compare_three_sides(make):
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets}
+    review = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 140, "flags": [flag]}).json()
+    agent = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert agent["status"] == "done", agent
+    run = _run(client, capture_id)
+    data = client.get(f"/captures/{capture_id}/compare").json()
+    assert data["has_ground_truth"] is True
+    row = next(r for r in data["rows"] if r["requirement"] == "UC1.4")
+    assert row["manual"]["recall"] == 1.0 and row["manual"]["seconds"] == 140
+    assert row["manual"]["review_id"] == review["id"]
+    assert row["ai"]["recall"] == 1.0 and row["ai"]["model"] == "fake:m" and row["ai"]["run_id"] == agent["id"]
+    assert row["rules"]["recall"] == 1.0 and row["rules"]["run_id"] == run["id"]
+    other = next(r for r in data["rows"] if r["requirement"] != "UC1.4")
+    assert other["ai"] is None
+    assert other["manual"]["planted"] == 0 and other["manual"]["recall"] is None
+    reqs = {r["id"] for r in client.get("/requirements").json() if r["drafting"] == "now"}
+    assert {r["requirement"] for r in data["rows"]} == reqs
+
+
+def test_compare_with_no_sides_run(make):
+    client = make()
+    data = client.get(f"/captures/{_generate(client)['id']}/compare").json()
+    assert all(r["manual"] is None and r["ai"] is None and r["rules"] is None for r in data["rows"])
+
+
+def test_compare_no_ground_truth(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
+    uploaded = client.post("/captures", files={"file": ("a.pcap", pcap)}).json()
+    flag = {"requirement": "UC1.4", "packets": [0]}
+    client.post(f"/captures/{uploaded['id']}/manual-reviews", json={"seconds": 5, "flags": [flag]})
+    _run(client, uploaded["id"])
+    data = client.get(f"/captures/{uploaded['id']}/compare").json()
+    assert data["has_ground_truth"] is False
+    row = data["rows"][0]
+    for side in ("manual", "rules"):
+        assert row[side]["recall"] is None and row[side]["planted"] is None
+    assert row["manual"]["seconds"] == 5 and row["manual"]["review_id"] is not None
+    assert row["rules"]["run_id"] is not None
+
+
+def test_compare_missing_capture_is_404(make):
+    assert make().get("/captures/999/compare").status_code == 404

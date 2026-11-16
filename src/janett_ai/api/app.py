@@ -70,6 +70,9 @@ class ManualReviewRequest(BaseModel):
     flags: list[Finding]
 
 
+SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall")
+
+
 def create_app(
     store: Store,
     provider: Provider,
@@ -294,6 +297,62 @@ def create_app(
         except KeyError:
             raise HTTPException(404, f"no manual review {review_id}") from None
         return review_view(review)
+
+    @app.get("/captures/{capture_id}/compare")
+    def compare(capture_id: int) -> dict:
+        """Compares manual review, AI agent, and approved rules, per requirement.
+
+        Each side is null when it has not run. Its score fields are null when the capture has no planted faults.
+        """
+        _, _, planted = get_capture(capture_id)
+
+        def side(rows: list[dict] | None, requirement_id: str, **extra) -> dict:
+            row = next((r for r in rows or [] if r["requirement"] == requirement_id), None)
+            if planted is None:
+                counts = dict.fromkeys(SCORE_FIELDS)
+            elif row is None:
+                counts = {"planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
+            else:
+                counts = {k: row[k] for k in SCORE_FIELDS}
+            return {**counts, **extra}
+
+        reviews = store.manual_reviews(capture_id)
+        manual_rows = None
+        if reviews:
+            scored = score_findings(store.manual_review(reviews[0]["id"])["flags"], planted)
+            manual_rows = [s.model_dump() for s in scored or []]
+        capture_runs = [r for r in store.runs() if r["capture_id"] == capture_id]
+        rules_view = run_view(store.run(capture_runs[0]["id"])) if capture_runs else None
+        agent_done = [r for r in store.agent_runs(capture_id) if r["status"] == "done"]
+        rows = []
+        for req in requirements.values():
+            if req.drafting != "now":
+                continue
+            ai_run = next((r for r in agent_done if r["requirement_id"] == req.id), None)
+            ai = None
+            if ai_run is not None:
+                found = score_findings([Finding.model_validate(f) for f in ai_run["findings"] or []], planted)
+                ai = side(
+                    [s.model_dump() for s in found or []],
+                    req.id,
+                    seconds=ai_run["seconds"],
+                    run_id=ai_run["id"],
+                    model=ai_run["model"],
+                )
+            rows.append(
+                {
+                    "requirement": req.id,
+                    "title": req.title,
+                    "manual": None
+                    if manual_rows is None
+                    else side(manual_rows, req.id, seconds=reviews[0]["seconds"], review_id=reviews[0]["id"]),
+                    "ai": ai,
+                    "rules": None
+                    if rules_view is None
+                    else side(rules_view.get("score"), req.id, run_id=rules_view["id"]),
+                }
+            )
+        return {"capture_id": capture_id, "has_ground_truth": planted is not None, "rows": rows}
 
     @app.get("/models")
     def list_models() -> list[dict]:
