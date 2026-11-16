@@ -1,0 +1,9 @@
+[
+  {"id": "SEED-VERSION", "version": 1, "title": "Protocol version is 7", "cites": ["UC1.1"], "applies_to": null, "kind": "field", "params": {"field": "protocol_version", "op": "eq", "value": 7}, "status": "approved", "author": "seed"},
+  {"id": "SEED-VERSION-CONSISTENT", "version": 1, "title": "Each entity keeps one protocol version", "cites": ["UC1.1"], "applies_to": [1], "kind": "uniqueness", "params": {"key": ["entity_site", "entity_app", "entity_number"], "distinct": "protocol_version"}, "status": "approved", "author": "seed"},
+  {"id": "SEED-EXERCISE", "version": 1, "title": "Exercise ID is not 0", "cites": ["UC1.2"], "applies_to": null, "kind": "field", "params": {"field": "exercise_id", "op": "ne", "value": 0}, "status": "approved", "author": "seed"},
+  {"id": "SEED-FAMILY", "version": 1, "title": "Protocol family matches the PDU type", "cites": ["UC1.3"], "applies_to": null, "kind": "cross_field", "params": {"left": "protocol_family", "right": "expected_family"}, "status": "approved", "author": "seed"},
+  {"id": "SEED-LENGTH", "version": 1, "title": "Declared length matches the datagram", "cites": ["UC1.4"], "applies_to": null, "kind": "cross_field", "params": {"left": "length", "right": "datagram_length"}, "status": "approved", "author": "seed"},
+  {"id": "SEED-SITE-APP", "version": 1, "title": "Each site and application pair has one source", "cites": ["UC2.1"], "applies_to": [1], "kind": "uniqueness", "params": {"key": ["entity_site", "entity_app"], "distinct": "src"}, "status": "approved", "author": "seed"},
+  {"id": "SEED-ENTITY-ID", "version": 1, "title": "Each entity ID has one source", "cites": ["UC2.2"], "applies_to": [1], "kind": "uniqueness", "params": {"key": ["entity_site", "entity_app", "entity_number"], "distinct": "src"}, "status": "approved", "author": "seed"}
+]
