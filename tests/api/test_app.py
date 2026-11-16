@@ -285,3 +285,10 @@ def test_main_survives_unreadable_spec(monkeypatch, tmp_path):
     main = importlib.import_module("janett_ai.api.main")
     assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
     sys.modules.pop("janett_ai.api.main", None)
+
+
+@pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
+def test_schema_and_docs_not_public(make, path):
+    client = make()
+    assert TestClient(client.app).get(path).status_code != 200
+    assert client.get(path).status_code != 200

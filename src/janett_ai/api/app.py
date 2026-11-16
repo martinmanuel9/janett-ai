@@ -48,7 +48,13 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
         if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
             raise HTTPException(401, "missing or invalid X-API-Key")
 
-    app = FastAPI(title="janett-ai", dependencies=[Depends(require_key)])
+    app = FastAPI(
+        title="janett-ai",
+        dependencies=[Depends(require_key)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     requirements = {r.id: r for r in load_requirements()}
 
     def requirement(req_id: str) -> Requirement:
