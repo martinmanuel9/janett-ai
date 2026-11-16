@@ -440,3 +440,10 @@ def test_rule_that_raises_gives_error_verdict(make, monkeypatch):
     assert any(line.startswith("BROKEN,1,,error,") for line in csv_text.splitlines())
     explain = client.post(f"/runs/{r.json()['id']}/verdicts/BROKEN/explain")
     assert explain.status_code == 400
+
+
+def test_drafted_rule_cites_only_its_requirement(make):
+    client = make([{"rules": [_rule("UC1.5 tei", cites=["IEEE 1278.1 5.2", "UC1.1"])]}, CRITIQUE])
+    (item,) = client.post("/requirements/UC1.5/draft").json()
+    assert item["rule"]["cites"] == ["UC1.5"]
+    assert item["rule"]["id"] == "AI-UC1.5-tei"

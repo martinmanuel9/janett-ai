@@ -88,10 +88,26 @@ def test_prompt_has_excerpts():
         assert kind in system
 
 
-def test_cites_gets_requirement_id():
-    provider = FakeProvider([{"rules": [_rule(cites=["IEEE 1278.1 sec 5"])]}])
+@pytest.mark.parametrize("cites", [["IEEE 1278.1 sec 5"], ["UC1.4", "UC1.5"], [], ["UC1.5", "UC1.5"]])
+def test_cites_is_only_the_requirement(cites):
+    provider = FakeProvider([{"rules": [_rule(cites=cites)]}])
     (rule,) = draft_rules(provider, REQS["UC1.5"], [])
-    assert rule.cites == ["IEEE 1278.1 sec 5", "UC1.5"]
+    assert rule.cites == ["UC1.5"]
+
+
+@pytest.mark.parametrize(
+    ("drafted", "expected"),
+    [
+        ("UC1.5 tei/check", "AI-UC1.5-tei-check"),
+        ("AI-ok_id.1", "AI-ok_id.1"),
+        ("../../x?y#z", "AI-..-..-x-y-z"),
+        ("τει", "AI----"),
+    ],
+)
+def test_drafted_ids_use_safe_characters(drafted, expected):
+    provider = FakeProvider([{"rules": [_rule(drafted)]}])
+    (rule,) = draft_rules(provider, REQS["UC1.5"], [])
+    assert rule.id == expected
 
 
 def test_ids_are_prefixed_and_unique_in_batch():

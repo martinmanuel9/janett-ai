@@ -5,6 +5,7 @@ reviews, and explains.
 """
 
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
@@ -94,6 +95,10 @@ Failing records (up to {cap} of {total}):
 """
 
 
+# Characters a drafted rule ID may keep; it appears in URL paths and file names.
+_UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
 class _DraftResponse(BaseModel):
     rules: list[RuleDraft]
 
@@ -148,18 +153,28 @@ def _parse_rules(response: dict) -> list[RuleDraft]:
 
 
 def _finish(drafts: list[RuleDraft], requirement: Requirement) -> list[Rule]:
+    """Makes drafts into rules: safe, unique `AI-` IDs that cite only `requirement`.
+
+    `cites` is replaced, because the LLM may cite section numbers or other
+    requirements, and explanations and scores read `cites` as requirement IDs.
+    """
     seen: set[str] = set()
     rules: list[Rule] = []
     for draft in drafts:
-        base = draft.id if draft.id.startswith("AI-") else f"AI-{draft.id}"
+        safe = _UNSAFE_ID_CHARS.sub("-", draft.id)
+        base = safe if safe.startswith("AI-") else f"AI-{safe}"
         rule_id, n = base, 1
         while rule_id in seen:
             n += 1
             rule_id = f"{base}-{n}"
         seen.add(rule_id)
-        cites = draft.cites if requirement.id in draft.cites else [*draft.cites, requirement.id]
         rules.append(
-            Rule(**{**draft.model_dump(), "id": rule_id, "cites": cites}, version=1, status="draft", author="llm")
+            Rule(
+                **{**draft.model_dump(), "id": rule_id, "cites": [requirement.id]},
+                version=1,
+                status="draft",
+                author="llm",
+            )
         )
     return rules
 
