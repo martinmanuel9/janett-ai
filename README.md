@@ -30,6 +30,10 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
 4. Open `http://localhost:8050`. Change the port with `JANETT_UI_PORT`.
 
+   The UI has no login, so it listens on `127.0.0.1` only. To reach it from
+   another machine, set `JANETT_UI_BIND` to a private address, such as the
+   host's Tailscale IP. Anyone who can reach that address can use the app.
+
 The API doesn't publish a port. The UI reaches it at `http://api:8000` on the
 Compose network. The `janett-data` volume holds the SQLite database. Stop the
 services with `docker compose down`. Add `-v` to delete the data.

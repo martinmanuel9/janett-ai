@@ -42,7 +42,7 @@ services:
       JANETT_API_URL: http://api:8000
       JANETT_API_KEY: ${JANETT_API_KEY:?Set JANETT_API_KEY in .env}
     ports:
-      - "${JANETT_UI_PORT:-8050}:8050"
+      - "${JANETT_UI_BIND:-127.0.0.1}:${JANETT_UI_PORT:-8050}:8050"
     depends_on:
       api:
         condition: service_healthy
