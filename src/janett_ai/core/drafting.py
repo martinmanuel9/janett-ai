@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from janett_ai.core.provider import Provider, ProviderError
 from janett_ai.core.records import FIELDS
 from janett_ai.core.requirements import Requirement
-from janett_ai.core.rules.model import Rule, RuleDraft, Verdict, rule_json_schema
+from janett_ai.core.rules.model import Rule, RuleDraft, Verdict
 from janett_ai.core.spec import SpecExcerpt
 
 MAX_EXPLAIN_RECORDS = 5
@@ -91,11 +91,12 @@ Failing records (up to {cap} of {total}):
 {records}
 """
 
-_DRAFT_SCHEMA = {
-    "type": "object",
-    "properties": {"rules": {"type": "array", "items": rule_json_schema()}},
-    "required": ["rules"],
-}
+
+class _DraftResponse(BaseModel):
+    rules: list[RuleDraft]
+
+
+_DRAFT_SCHEMA = _DraftResponse.model_json_schema()
 _CRITIQUE_SCHEMA = {
     "type": "object",
     "properties": {

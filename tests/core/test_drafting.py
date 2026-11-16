@@ -132,3 +132,39 @@ def test_explain_caps_records():
     assert user.count('"index"') == 5
     assert '"index": 4' in user
     assert '"index": 5' not in user
+
+
+def _refs(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref":
+                yield value
+            else:
+                yield from _refs(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _refs(item)
+
+
+def _resolves(doc, ref):
+    assert ref.startswith("#/"), ref
+    node = doc
+    for part in ref[2:].split("/"):
+        assert isinstance(node, dict) and part in node, f"dangling {ref}"
+        node = node[part]
+
+
+@pytest.mark.parametrize("name", ["_DRAFT_SCHEMA", "_CRITIQUE_SCHEMA", "_EXPLAIN_SCHEMA"])
+def test_schema_refs_resolve_from_root(name):
+    from janett_ai.core import drafting
+
+    schema = getattr(drafting, name)
+    for ref in _refs(schema):
+        _resolves(schema, ref)
+
+
+def test_draft_schema_constrains_params_with_refs():
+    from janett_ai.core import drafting
+
+    refs = set(_refs(drafting._DRAFT_SCHEMA))
+    assert {"#/$defs/FieldParams", "#/$defs/CrossFieldParams", "#/$defs/UniquenessParams"} <= refs
