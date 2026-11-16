@@ -64,8 +64,10 @@ def comparison_table(data: dict) -> html.Div:
     return html.Div(parts)
 
 
-def render_compare(client: ApiClient, capture_id: int | None):
-    """Renders the table for a capture; returns `(body, alert)`."""
+def render_compare(client: ApiClient, capture_id: int | None, tab: str = "compare"):
+    """Renders the table for a capture; returns `(body, alert)`. Does nothing while another tab is open."""
+    if tab != "compare":
+        return no_update, no_update
     if not capture_id:
         return html.P("Choose a capture to compare.", style=_MUTED), no_update
     return _render(lambda: comparison_table(client.compare(capture_id)))
@@ -115,7 +117,8 @@ def register(app, client: ApiClient) -> None:
         Output("alert", "children", allow_duplicate=True),
         Input("compare-capture", "value"),
         Input("refresh", "data"),
+        Input("tabs", "value"),
         prevent_initial_call="initial_duplicate",
     )
-    def body(capture_id, _refresh):
-        return render_compare(client, capture_id)
+    def body(capture_id, _refresh, tab):
+        return render_compare(client, capture_id, tab)

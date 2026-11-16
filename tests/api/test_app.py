@@ -813,3 +813,17 @@ def test_compare_no_ground_truth(make):
 
 def test_compare_missing_capture_is_404(make):
     assert make().get("/captures/999/compare").status_code == 404
+
+
+def test_compare_uses_the_newest_review_and_run(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets}
+    url = f"/captures/{capture_id}/manual-reviews"
+    client.post(url, json={"seconds": 10, "flags": []})
+    newest = client.post(url, json={"seconds": 20, "flags": [flag]}).json()
+    _run(client, capture_id)
+    last_run = _run(client, capture_id)
+    row = next(r for r in client.get(f"/captures/{capture_id}/compare").json()["rows"] if r["requirement"] == "UC1.4")
+    assert row["manual"]["review_id"] == newest["id"] and row["manual"]["seconds"] == 20
+    assert row["rules"]["run_id"] == last_run["id"]
