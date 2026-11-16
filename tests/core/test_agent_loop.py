@@ -1,27 +1,9 @@
 import json
 
 from janett_ai.core.agent.loop import MAX_STEPS, TIME_LIMIT_S, AgentResult, run_agent, system_prompt
-from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError, ToolCall
+from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
 from janett_ai.core.records import FIELDS
-from janett_ai.core.rules.model import load_seed_rules
-
-SEED = next(r for r in load_seed_rules() if r.id == "SEED-LENGTH")
-DRAFT = {
-    "id": "uc14-len",
-    "title": "Length matches",
-    "cites": ["UC1.4"],
-    "applies_to": SEED.applies_to,
-    "kind": SEED.kind,
-    "params": SEED.params.model_dump(),
-}
-
-
-def call(name, arguments, id="c1"):
-    return ChatTurn(tool_calls=[ToolCall(id=id, name=name, arguments=arguments)])
-
-
-def finish(findings=(), summary="done"):
-    return call("finish", {"findings": list(findings), "summary": summary})
+from tests.agent_turns import call, finish, happy_turns
 
 
 def run(ctx, turns, **kwargs):
@@ -36,12 +18,7 @@ def test_limits():
 
 
 def test_happy_path(ctx, planted):
-    turns = [
-        call("propose_rule", {"rule": DRAFT}),
-        call("trial_run", {"rule_id": "AI-uc14-len"}),
-        finish([{"rule_id": "AI-uc14-len", "explanation": "bad length"}]),
-    ]
-    _, steps, result = run(ctx, turns)
+    _, steps, result = run(ctx, happy_turns())
     assert isinstance(result, AgentResult)
     assert result.status == "done"
     assert result.error is None

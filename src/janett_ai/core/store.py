@@ -1,4 +1,4 @@
-"""SQLite persistence for captures, rules, runs, and verdicts.
+"""SQLite persistence for captures, rules, runs, verdicts, and agent runs.
 
 One connection serves all callers. A lock guards every method, because the
 API service calls the store from worker threads.
@@ -94,6 +94,29 @@ CREATE TABLE IF NOT EXISTS manual_flags (
     requirement TEXT NOT NULL,
     packets TEXT NOT NULL,
     note TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id INTEGER PRIMARY KEY,
+    capture_id INTEGER NOT NULL REFERENCES captures (id),
+    requirement_id TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    skill_version INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    think INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'stopped')),
+    findings TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished TEXT,
+    seconds REAL
+);
+CREATE TABLE IF NOT EXISTS agent_steps (
+    run_id INTEGER NOT NULL REFERENCES agent_runs (id),
+    step INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    PRIMARY KEY (run_id, step)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
@@ -431,6 +454,81 @@ class Store:
                 return skill, row["version"]
         return None
 
+    # Agent runs
+
+    def add_agent_run(
+        self, capture_id: int, requirement_id: str, skill_name: str, skill_version: int, model: str, think: bool
+    ) -> int:
+        """Stores a new agent run with status `running` and returns its ID."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO agent_runs (capture_id, requirement_id, skill_name, skill_version, model, think, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'running')",
+                (capture_id, requirement_id, skill_name, skill_version, model, int(think)),
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def add_agent_step(self, run_id: int, kind: str, content: dict) -> int:
+        """Appends one step to an agent run's trace and returns its number, starting at 1."""
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT max(step) FROM agent_steps WHERE run_id = ?", (run_id,)).fetchone()
+            step = (row[0] or 0) + 1
+            self._conn.execute(
+                "INSERT INTO agent_steps (run_id, step, kind, content) VALUES (?, ?, ?, ?)",
+                (run_id, step, kind, json.dumps(content)),
+            )
+        return step
+
+    def finish_agent_run(
+        self, run_id: int, status: str, findings: list[Finding], summary: str, error: str | None, seconds: float
+    ) -> None:
+        """Records how an agent run ended."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE agent_runs SET status = ?, findings = ?, summary = ?, error = ?, seconds = ?, "
+                "finished = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, json.dumps([f.model_dump() for f in findings]), summary, error, seconds, run_id),
+            )
+
+    def agent_run(self, run_id: int) -> dict:
+        """Returns an agent run with its `steps`; `findings` is a list of finding dicts, or None while running."""
+        with self._lock:
+            head = self._conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            if head is None:
+                raise KeyError(f"no agent run {run_id}")
+            rows = self._conn.execute(
+                "SELECT step, kind, content FROM agent_steps WHERE run_id = ? ORDER BY step", (run_id,)
+            ).fetchall()
+        steps = [{"step": r["step"], "kind": r["kind"], "content": json.loads(r["content"])} for r in rows]
+        return {**_agent_run_row(head), "steps": steps}
+
+    def agent_runs(self, capture_id: int | None = None) -> list[dict]:
+        """Lists agent runs without their steps, newest first, optionally for one capture."""
+        sql = "SELECT * FROM agent_runs"
+        args: tuple = ()
+        if capture_id is not None:
+            sql += " WHERE capture_id = ?"
+            args = (capture_id,)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id DESC", args).fetchall()
+        return [_agent_run_row(r) for r in rows]
+
+    def running_agent_run(self) -> int | None:
+        """Returns the ID of the agent run that is running, or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM agent_runs WHERE status = 'running' LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def fail_running_agent_runs(self, reason: str) -> int:
+        """Marks every running agent run as failed with `reason` and returns how many changed."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE agent_runs SET status = 'failed', error = ?, finished = CURRENT_TIMESTAMP "
+                "WHERE status = 'running'",
+                (reason,),
+            )
+        return cur.rowcount
+
     # Runs
 
     def add_run(self, capture_id: int, verdicts: list[Verdict]) -> int:
@@ -508,3 +606,9 @@ class Store:
 def _to_rule(row: sqlite3.Row) -> Rule:
     """Builds a rule from its JSON body, taking `status` from the column that changes."""
     return Rule.model_validate({**json.loads(row["body"]), "status": row["status"]})
+
+
+def _agent_run_row(row: sqlite3.Row) -> dict:
+    """Builds an agent run dict, decoding `think` and the `findings` JSON."""
+    findings = None if row["findings"] is None else json.loads(row["findings"])
+    return {**dict(row), "think": bool(row["think"]), "findings": findings}

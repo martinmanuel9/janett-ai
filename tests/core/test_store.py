@@ -258,3 +258,50 @@ def test_skill_versions_and_lifecycle(store):
         store.skill("header-identification", 9)
     with pytest.raises(KeyError):
         store.set_skill_status("nope", 1, "reviewed")
+
+
+def _agent_run(store, capture_id=None):
+    if capture_id is None:
+        capture_id = store.add_capture("c.pcap", b"x", None)
+    return store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+
+
+def test_agent_run_round_trip(store):
+    run_id = _agent_run(store)
+    assert store.running_agent_run() == run_id
+    assert store.add_agent_step(run_id, "model", {"text": "hi"}) == 1
+    assert store.add_agent_step(run_id, "tool", {"name": "finish"}) == 2
+    running = store.agent_run(run_id)
+    assert (running["status"], running["findings"], running["think"]) == ("running", None, False)
+    finding = Finding(requirement="UC1.4", packets=[3], rule_id="AI-x", rule_version=1)
+    store.finish_agent_run(run_id, "done", [finding], "one finding", None, 1.5)
+    run = store.agent_run(run_id)
+    assert (run["status"], run["summary"], run["error"], run["seconds"]) == ("done", "one finding", None, 1.5)
+    assert run["finished"] is not None
+    assert run["findings"] == [finding.model_dump()]
+    assert run["steps"] == [
+        {"step": 1, "kind": "model", "content": {"text": "hi"}},
+        {"step": 2, "kind": "tool", "content": {"name": "finish"}},
+    ]
+    assert store.running_agent_run() is None
+    with pytest.raises(KeyError):
+        store.agent_run(999)
+
+
+def test_agent_runs_newest_first(store):
+    first = _agent_run(store)
+    capture_id = store.agent_run(first)["capture_id"]
+    other = _agent_run(store)
+    second = _agent_run(store, capture_id)
+    assert [r["id"] for r in store.agent_runs()] == [second, other, first]
+    rows = store.agent_runs(capture_id)
+    assert [r["id"] for r in rows] == [second, first]
+    assert "steps" not in rows[0]
+
+
+def test_restart_fails_running_runs(store):
+    run_id = _agent_run(store)
+    assert store.fail_running_agent_runs("interrupted by a restart") == 1
+    run = store.agent_run(run_id)
+    assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
+    assert store.running_agent_run() is None

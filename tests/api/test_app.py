@@ -1,17 +1,20 @@
 import importlib
 import sys
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from janett_ai.api.app import create_app
 from janett_ai.core.generate import FAULTS
-from janett_ai.core.provider import FakeProvider
+from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderError
 from janett_ai.core.records import FIELDS
 from janett_ai.core.store import Store
+from tests.agent_turns import call, finish, happy_turns
 
 KEY = {"X-API-Key": "secret"}
+MODELS = [{"id": "fake:m", "label": "Fake", "default": True}]
 
 
 def _rule(rule_id="AI-UC1.5-tei", **over):
@@ -37,11 +40,20 @@ CRITIQUE = {"verdict": "accept", "remarks": ["fine"]}
 def make(tmp_path):
     stores = []
 
-    def build(responses=(), manifest=frozenset()):
+    def build(responses=(), manifest=frozenset(), chat=None):
         store = Store(tmp_path / f"db{len(stores)}")
         stores.append(store)
         provider = FakeProvider(list(responses))
-        client = TestClient(create_app(store, provider, "secret", set(manifest)), headers=KEY)
+        fake = chat if chat is not None else FakeChatProvider([])
+        app = create_app(
+            store,
+            provider,
+            "secret",
+            set(manifest),
+            chat_provider=lambda _id: fake,
+            models=lambda: MODELS,
+        )
+        client = TestClient(app, headers=KEY)
         client.provider = provider
         client.store = store
         return client
@@ -642,3 +654,114 @@ def test_approve_skill_twice_is_409(make):
     assert client.post("/skills/header-identification/2/approve").status_code == 409
     assert client.post("/skills/header-identification/2/retire").json()["status"] == "retired"
     assert client.post("/skills/nope/1/review").status_code == 404
+
+
+class BlockingChat:
+    """Blocks every `chat` call until the test sets `release`, then returns `turn`."""
+
+    name = "fake:blocking"
+
+    def __init__(self, turn):
+        self.turn = turn
+        self.release = threading.Event()
+
+    def chat(self, system, messages, tools, think):
+        self.release.wait(5)
+        return self.turn
+
+
+def _start_agent(client, capture_id, **over):
+    body = {"capture_id": capture_id, "requirement_id": "UC1.4", "model": "fake:m", **over}
+    return client.post("/agent-runs", json=body)
+
+
+def _wait_agent(client, run_id):
+    deadline = time.monotonic() + 5
+    while True:
+        run = client.get(f"/agent-runs/{run_id}").json()
+        if run["status"] != "running" or time.monotonic() > deadline:
+            return run
+        time.sleep(0.02)
+
+
+def test_models_lists_choices(make):
+    assert make().get("/models").json() == MODELS
+
+
+def test_agent_run_done_and_scored(make):
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    r = _start_agent(client, capture_id)
+    assert r.status_code == 202, r.text
+    run = _wait_agent(client, r.json()["id"])
+    assert run["status"] == "done", run
+    assert run["score"][0]["recall"] == 1.0
+    assert len(run["steps"]) == 6
+    assert [(p["id"], p["status"]) for p in run["proposed"]] == [("AI-uc14-len", "draft")]
+    assert run["seconds"] >= 0
+    assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")
+    assert [x["id"] for x in client.get(f"/captures/{capture_id}/agent-runs").json()] == [run["id"]]
+
+
+def test_agent_run_provider_failure(make):
+    client = make(chat=FakeChatProvider([ProviderError(message="connection refused")]))
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert run["status"] == "failed"
+    assert "connection refused" in run["error"]
+
+
+def test_agent_run_unexpected_exception_fails(make):
+    client = make(chat=FakeChatProvider([RuntimeError("boom")]))
+    capture_id = _generate(client)["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert (run["status"], run["error"]) == ("failed", "boom")
+
+
+def test_agent_run_no_skill_is_422(make):
+    client = make()
+    r = _start_agent(client, _generate(client)["id"], requirement_id="UC2.3")
+    assert r.status_code == 422
+    assert r.json()["detail"] == "No approved skill covers UC2.3."
+
+
+def test_agent_run_unknown_model_is_422(make):
+    client = make()
+    assert _start_agent(client, _generate(client)["id"], model="nope:x").status_code == 422
+
+
+def test_agent_run_missing_capture_or_requirement_is_404(make):
+    client = make()
+    assert _start_agent(client, 999).status_code == 404
+    assert _start_agent(client, _generate(client)["id"], requirement_id="UC9.9").status_code == 404
+    assert client.get("/agent-runs/999").status_code == 404
+    assert client.get("/captures/999/agent-runs").status_code == 404
+
+
+def test_second_run_is_409(make):
+    chat = BlockingChat(finish())
+    client = make(chat=chat)
+    capture_id = _generate(client)["id"]
+    try:
+        run_id = _start_agent(client, capture_id).json()["id"]
+        assert _start_agent(client, capture_id).status_code == 409
+        running = client.get(f"/agent-runs/{run_id}").json()
+        assert (running["status"], running["score"]) == ("running", None)
+    finally:
+        chat.release.set()
+    assert _wait_agent(client, run_id)["status"] == "done"
+    assert client.post(f"/agent-runs/{run_id}/stop").status_code == 409
+
+
+def test_stop_agent_run(make):
+    chat = BlockingChat(call("capture_summary", {}))
+    client = make(chat=chat)
+    capture_id = _generate(client)["id"]
+    try:
+        run_id = _start_agent(client, capture_id).json()["id"]
+        r = client.post(f"/agent-runs/{run_id}/stop")
+        assert (r.status_code, r.json()) == (200, {"stopping": True})
+    finally:
+        chat.release.set()
+    run = _wait_agent(client, run_id)
+    assert (run["status"], run["error"]) == ("stopped", "stopped by the user")

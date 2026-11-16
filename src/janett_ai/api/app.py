@@ -5,7 +5,8 @@ import io
 import logging
 import secrets
 import threading
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,10 +15,13 @@ from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from janett_ai import llm
+from janett_ai.core.agent.loop import AgentResult, run_agent
+from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.generate import Scenario, generate
-from janett_ai.core.provider import Provider, ProviderError
+from janett_ai.core.provider import ChatProvider, Provider, ProviderError
 from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
@@ -54,6 +58,13 @@ class SkillRequest(BaseModel):
     text: str
 
 
+class AgentRunRequest(BaseModel):
+    capture_id: int
+    requirement_id: str
+    model: str
+    think: bool = False
+
+
 class ManualReviewRequest(BaseModel):
     seconds: int = Field(ge=0)
     flags: list[Finding]
@@ -66,6 +77,8 @@ def create_app(
     manifest: set[str],
     dis_ports: frozenset[int] = DEFAULT_DIS_PORTS,
     spec_pdf: Path | None = None,
+    chat_provider: Callable[[str], ChatProvider] = llm.chat_provider,
+    models: Callable[[], list[dict]] = llm.available_models,
 ) -> FastAPI:
     """Builds the API over `store` and `provider`.
 
@@ -74,8 +87,15 @@ def create_app(
     When `spec_pdf` is set, the app indexes it in a background thread at
     startup and serves requests at once; `/health` reports `spec_indexed:
     false` until indexing finishes.
+
+    `chat_provider` builds the agent's chat model from a model ID, and `models`
+    lists the model IDs that agent runs accept. At most one agent run is
+    running at a time; runs left running by an earlier process are marked failed.
     """
     indexing = threading.Event()  # set while the background index runs
+    agent_lock = threading.Lock()  # makes the running check and the insert of a new run atomic
+    stop_events: dict[int, threading.Event] = {}  # one per running agent run
+    store.fail_running_agent_runs("interrupted by a restart")
 
     def index_spec(path: Path) -> None:
         try:
@@ -274,6 +294,112 @@ def create_app(
         except KeyError:
             raise HTTPException(404, f"no manual review {review_id}") from None
         return review_view(review)
+
+    @app.get("/models")
+    def list_models() -> list[dict]:
+        """Lists the models that agent runs accept, as `{id, label, default}`."""
+        return models()
+
+    def finish_agent(run_id: int, provider: ChatProvider, ctx: AgentContext, think: bool) -> None:
+        stop = stop_events[run_id]
+        start = time.monotonic()
+        result = AgentResult(status="failed", error="the run ended without a result")
+        try:
+            result = run_agent(
+                provider,
+                ctx,
+                record=lambda kind, content: store.add_agent_step(run_id, kind, content),
+                stop_requested=stop.is_set,
+                think=think,
+            )
+        except Exception as exc:  # noqa: BLE001 - any crash must end the run, not leave it running
+            _log.exception("agent run %s crashed", run_id)
+            result = AgentResult(status="failed", error=str(exc) or type(exc).__name__)
+        finally:
+            store.finish_agent_run(
+                run_id, result.status, result.findings, result.summary, result.error, time.monotonic() - start
+            )
+            with agent_lock:
+                stop_events.pop(run_id, None)
+
+    @app.post("/agent-runs", status_code=202)
+    def create_agent_run(body: AgentRunRequest) -> dict:
+        """Starts an agent run in the background and returns `{id}`.
+
+        Returns 404 for an unknown capture or requirement, 422 when no approved
+        skill covers the requirement or the model is unknown, and 409 while
+        another agent run is running.
+        """
+        _, pcap, _ = get_capture(body.capture_id)
+        req = requirement(body.requirement_id)
+        found = store.approved_skill_for(req.id)
+        if found is None:
+            raise HTTPException(422, f"No approved skill covers {req.id}.")
+        skill, skill_version = found
+        if body.model not in {m["id"] for m in models()}:
+            raise HTTPException(422, f"Unknown model {body.model}.")
+        try:
+            provider = chat_provider(body.model)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        records, non_dis = records_of(pcap)
+        ctx = AgentContext(
+            store=store, capture_id=body.capture_id, records=records, non_dis=non_dis, requirement=req, skill=skill
+        )
+        with agent_lock:
+            running = store.running_agent_run()
+            if running is not None:
+                raise HTTPException(409, f"Agent run {running} is still running.")
+            run_id = store.add_agent_run(body.capture_id, req.id, skill.name, skill_version, body.model, body.think)
+            stop_events[run_id] = threading.Event()
+        threading.Thread(
+            target=finish_agent, args=(run_id, provider, ctx, body.think), name=f"agent-run-{run_id}", daemon=True
+        ).start()
+        return {"id": run_id}
+
+    def get_agent_run(run_id: int) -> dict:
+        try:
+            return store.agent_run(run_id)
+        except KeyError:
+            raise HTTPException(404, f"no agent run {run_id}") from None
+
+    @app.get("/agent-runs/{run_id}")
+    def read_agent_run(run_id: int) -> dict:
+        """Returns an agent run with its steps, a `score` (null while running or without planted faults), and `proposed`.
+
+        `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
+        """
+        run = get_agent_run(run_id)
+        _, _, planted = get_capture(run["capture_id"])
+        scored = None
+        if run["status"] != "running" and run["findings"] is not None:
+            scored = score_findings([Finding.model_validate(f) for f in run["findings"]], planted)
+        named = {
+            (step["content"]["result"]["rule_id"], step["content"]["result"]["version"])
+            for step in run["steps"]
+            if step["kind"] == "tool"
+            and step["content"].get("name") == "propose_rule"
+            and "rule_id" in step["content"].get("result", {})
+        }
+        proposed = [r.model_dump(mode="json") for r in store.rules() if (r.id, r.version) in named]
+        return {**run, "score": None if scored is None else [s.model_dump() for s in scored], "proposed": proposed}
+
+    @app.get("/captures/{capture_id}/agent-runs")
+    def list_agent_runs(capture_id: int) -> list[dict]:
+        """Lists the capture's agent runs without their steps, newest first."""
+        get_capture(capture_id)
+        return store.agent_runs(capture_id)
+
+    @app.post("/agent-runs/{run_id}/stop")
+    def stop_agent_run(run_id: int) -> dict:
+        """Asks a running agent run to stop after its current step. Returns 409 unless the run is running."""
+        get_agent_run(run_id)
+        with agent_lock:
+            stop = stop_events.get(run_id)
+        if stop is None:
+            raise HTTPException(409, f"Agent run {run_id} isn't running.")
+        stop.set()
+        return {"stopping": True}
 
     @app.post("/runs")
     def create_run(body: RunRequest) -> dict:
