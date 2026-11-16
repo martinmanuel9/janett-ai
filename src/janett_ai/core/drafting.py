@@ -152,7 +152,7 @@ def _parse_rules(response: dict) -> list[RuleDraft]:
     return drafts
 
 
-def _finish(drafts: list[RuleDraft], requirement: Requirement) -> list[Rule]:
+def finalize_drafts(drafts: list[RuleDraft], requirement: Requirement) -> list[Rule]:
     """Makes drafts into rules: safe, unique `AI-` IDs that cite only `requirement`.
 
     `cites` is replaced, because the LLM may cite section numbers or other
@@ -203,7 +203,7 @@ def draft_rules(provider: Provider, requirement: Requirement, excerpts: list[Spe
             continue
         raws.append(json.dumps(response))
         try:
-            return _finish(_parse_rules(response), requirement)
+            return finalize_drafts(_parse_rules(response), requirement)
         except ValueError as exc:
             errors.append(str(exc))
     raise DraftError(raws, errors)
