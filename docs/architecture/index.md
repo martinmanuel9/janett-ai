@@ -16,3 +16,9 @@ Editable: [containers.excalidraw](containers.excalidraw)
 ![System context](context.png)
 
 Editable: [context.excalidraw](context.excalidraw)
+
+## [Data model](data-model.md)
+
+![Data model](data-model.png)
+
+Editable: [data-model.excalidraw](data-model.excalidraw)

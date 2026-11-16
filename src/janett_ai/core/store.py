@@ -1,0 +1,299 @@
+"""SQLite persistence for captures, rules, runs, and verdicts.
+
+One connection serves all callers. A lock guards every method, because the
+API service calls the store from worker threads.
+"""
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+
+from janett_ai.core.generate import PlantedFault
+from janett_ai.core.requirements import load_requirements
+from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS requirements (
+    id TEXT PRIMARY KEY,
+    grp INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    drafting TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rules (
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved')),
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (id, version)
+);
+CREATE TABLE IF NOT EXISTS critiques (
+    id INTEGER PRIMARY KEY,
+    rule_id TEXT NOT NULL,
+    rule_version INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    remarks TEXT NOT NULL,
+    FOREIGN KEY (rule_id, rule_version) REFERENCES rules (id, version)
+);
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    pcap BLOB NOT NULL,
+    planted TEXT,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    capture_id INTEGER NOT NULL REFERENCES captures (id),
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS verdicts (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs (id),
+    rule_id TEXT NOT NULL,
+    rule_version INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    packets TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS explanations (
+    run_id INTEGER NOT NULL REFERENCES runs (id),
+    rule_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (run_id, rule_id)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
+"""
+
+_NEXT_STATUS = {"draft": "reviewed", "reviewed": "approved"}
+
+
+class Conflict(Exception):
+    """Raised when a rule change breaks the draft, reviewed, approved lifecycle."""
+
+
+class Store:
+    """Persists everything the workbench keeps. Safe to share between threads."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.executescript(_SCHEMA)
+            self._seed()
+
+    def close(self) -> None:
+        """Closes the connection."""
+        with self._lock:
+            self._conn.close()
+
+    def _seed(self) -> None:
+        if self._conn.execute("SELECT 1 FROM rules LIMIT 1").fetchone():
+            return
+        with self._conn:
+            for r in load_requirements():
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO requirements (id, grp, title, text, drafting) VALUES (?, ?, ?, ?, ?)",
+                    (r.id, r.group, r.title, r.text, r.drafting),
+                )
+            for rule in load_seed_rules():
+                self._insert_rule(rule.model_copy(update={"status": "approved"}))
+
+    def _insert_rule(self, rule: Rule) -> None:
+        self._conn.execute(
+            "INSERT INTO rules (id, version, status, author, body) VALUES (?, ?, ?, ?, ?)",
+            (rule.id, rule.version, rule.status, rule.author, json.dumps(rule.model_dump(mode="json"))),
+        )
+
+    def _next_version(self, rule_id: str) -> int:
+        row = self._conn.execute("SELECT max(version) FROM rules WHERE id = ?", (rule_id,)).fetchone()
+        return (row[0] or 0) + 1
+
+    def _rule(self, rule_id: str, version: int) -> Rule:
+        row = self._conn.execute(
+            "SELECT body, status FROM rules WHERE id = ? AND version = ?", (rule_id, version)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"no rule {rule_id} version {version}")
+        return _to_rule(row)
+
+    # Meta
+
+    def get_meta(self, key: str) -> str | None:
+        """Returns the stored value for `key`, or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Stores `value` under `key`, replacing any earlier value."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    # Captures
+
+    def add_capture(self, name: str, pcap: bytes, planted: list[PlantedFault] | None) -> int:
+        """Stores a capture with its optional planted-fault ground truth and returns its ID."""
+        planted_json = None if planted is None else json.dumps([p.model_dump(mode="json") for p in planted])
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO captures (name, pcap, planted) VALUES (?, ?, ?)", (name, pcap, planted_json)
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def capture(self, capture_id: int) -> tuple[str, bytes, list[PlantedFault] | None]:
+        """Returns the name, pcap bytes, and planted faults of a capture."""
+        with self._lock:
+            row = self._conn.execute("SELECT name, pcap, planted FROM captures WHERE id = ?", (capture_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"no capture {capture_id}")
+        planted = (
+            None if row["planted"] is None else [PlantedFault.model_validate(p) for p in json.loads(row["planted"])]
+        )
+        return row["name"], bytes(row["pcap"]), planted
+
+    def captures(self) -> list[dict]:
+        """Lists captures without their bytes, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, created, length(pcap) AS size, planted IS NOT NULL AS has_planted "
+                "FROM captures ORDER BY id"
+            ).fetchall()
+        return [{**dict(r), "has_planted": bool(r["has_planted"])} for r in rows]
+
+    # Rules
+
+    def add_rule(self, rule: Rule) -> Rule:
+        """Stores `rule` as a draft with the next version for its ID."""
+        with self._lock, self._conn:
+            new = rule.model_copy(update={"status": "draft", "version": self._next_version(rule.id)})
+            self._insert_rule(new)
+        return new
+
+    def set_status(self, rule_id: str, version: int, status: str) -> Rule:
+        """Moves a rule one step along draft, reviewed, approved. Raises `Conflict` otherwise."""
+        with self._lock, self._conn:
+            rule = self._rule(rule_id, version)
+            if _NEXT_STATUS.get(rule.status) != status:
+                raise Conflict(f"cannot move {rule_id} v{version} from {rule.status} to {status}")
+            self._conn.execute("UPDATE rules SET status = ? WHERE id = ? AND version = ?", (status, rule_id, version))
+            return rule.model_copy(update={"status": status})
+
+    def edit_rule(self, rule_id: str, version: int, rule: Rule) -> Rule:
+        """Replaces a draft or reviewed rule's content, or adds a new draft version of an approved one."""
+        with self._lock, self._conn:
+            current = self._rule(rule_id, version)
+            if current.status == "approved":
+                new = rule.model_copy(update={"id": rule_id, "status": "draft", "version": self._next_version(rule_id)})
+                self._insert_rule(new)
+                return new
+            new = rule.model_copy(update={"id": rule_id, "status": "draft", "version": version})
+            self._conn.execute(
+                "UPDATE rules SET status = ?, author = ?, body = ? WHERE id = ? AND version = ?",
+                (new.status, new.author, json.dumps(new.model_dump(mode="json")), rule_id, version),
+            )
+            return new
+
+    def rules(self, status: str | None = None) -> list[Rule]:
+        """Lists every rule version, optionally only those with `status`."""
+        sql = "SELECT body, status FROM rules"
+        args: tuple = ()
+        if status is not None:
+            sql += " WHERE status = ?"
+            args = (status,)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id, version", args).fetchall()
+        return [_to_rule(r) for r in rows]
+
+    def approved_rules(self) -> list[Rule]:
+        """Returns the latest approved version of each rule ID."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT body, status FROM rules r WHERE status = 'approved' "
+                "AND version = (SELECT max(version) FROM rules WHERE id = r.id AND status = 'approved') "
+                "ORDER BY id"
+            ).fetchall()
+        return [_to_rule(r) for r in rows]
+
+    # Runs
+
+    def add_run(self, capture_id: int, verdicts: list[Verdict]) -> int:
+        """Stores a run of rules over a capture and returns its ID."""
+        with self._lock, self._conn:
+            cur = self._conn.execute("INSERT INTO runs (capture_id) VALUES (?)", (capture_id,))
+            run_id = int(cur.lastrowid)  # type: ignore[arg-type]
+            self._conn.executemany(
+                "INSERT INTO verdicts (run_id, rule_id, rule_version, outcome, checked, failed, packets, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (run_id, v.rule_id, v.rule_version, v.outcome, v.checked, v.failed, json.dumps(v.packets), v.detail)
+                    for v in verdicts
+                ],
+            )
+        return run_id
+
+    def run(self, run_id: int) -> dict:
+        """Returns a run as `{id, capture_id, created, verdicts}`."""
+        with self._lock:
+            head = self._conn.execute("SELECT id, capture_id, created FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if head is None:
+                raise KeyError(f"no run {run_id}")
+            rows = self._conn.execute(
+                "SELECT rule_id, rule_version, outcome, checked, failed, packets, detail "
+                "FROM verdicts WHERE run_id = ? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+        verdicts = [Verdict.model_validate({**dict(r), "packets": json.loads(r["packets"])}) for r in rows]
+        return {**dict(head), "verdicts": verdicts}
+
+    def set_explanation(self, run_id: int, rule_id: str, text: str) -> None:
+        """Stores or replaces the explanation of one rule's verdict in a run."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO explanations (run_id, rule_id, text) VALUES (?, ?, ?) "
+                "ON CONFLICT (run_id, rule_id) DO UPDATE SET text = excluded.text",
+                (run_id, rule_id, text),
+            )
+
+    def explanation(self, run_id: int, rule_id: str) -> str | None:
+        """Returns the stored explanation, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text FROM explanations WHERE run_id = ? AND rule_id = ?", (run_id, rule_id)
+            ).fetchone()
+        return row[0] if row else None
+
+    # Critiques
+
+    def add_critique(self, rule_id: str, version: int, verdict: str, remarks: list[str]) -> None:
+        """Stores a critique of one rule version."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO critiques (rule_id, rule_version, verdict, remarks) VALUES (?, ?, ?, ?)",
+                (rule_id, version, verdict, json.dumps(remarks)),
+            )
+
+    def critiques(self, rule_id: str, version: int) -> list[dict]:
+        """Lists the critiques of one rule version, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT verdict, remarks FROM critiques WHERE rule_id = ? AND rule_version = ? ORDER BY id",
+                (rule_id, version),
+            ).fetchall()
+        return [{"verdict": r["verdict"], "remarks": json.loads(r["remarks"])} for r in rows]
+
+
+def _to_rule(row: sqlite3.Row) -> Rule:
+    """Builds a rule from its JSON body, taking `status` from the column that changes."""
+    return Rule.model_validate({**json.loads(row["body"]), "status": row["status"]})
