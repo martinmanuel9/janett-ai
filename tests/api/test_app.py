@@ -1,0 +1,287 @@
+import importlib
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+
+from janett_ai.api.app import create_app
+from janett_ai.core.generate import FAULTS
+from janett_ai.core.provider import FakeProvider
+from janett_ai.core.store import Store
+
+KEY = {"X-API-Key": "secret"}
+
+
+def _rule(rule_id="AI-UC1.5-tei", **over):
+    base = {
+        "id": rule_id,
+        "title": "TEI is 0 or 1",
+        "cites": ["UC1.5"],
+        "applies_to": [1],
+        "kind": "field",
+        "params": {"field": "status_tei", "op": "in", "value": [0, 1]},
+    }
+    return {**base, **over}
+
+
+def _bad():
+    return _rule(params={"field": "no_such_field", "op": "eq", "value": 1})
+
+
+CRITIQUE = {"verdict": "accept", "remarks": ["fine"]}
+
+
+@pytest.fixture
+def make(tmp_path):
+    stores = []
+
+    def build(responses=(), manifest=frozenset()):
+        store = Store(tmp_path / f"db{len(stores)}")
+        stores.append(store)
+        provider = FakeProvider(list(responses))
+        client = TestClient(create_app(store, provider, "secret", set(manifest)), headers=KEY)
+        client.provider = provider
+        return client
+
+    yield build
+    for s in stores:
+        s.close()
+
+
+def _generate(client, **body):
+    r = client.post("/captures/generate", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _run(client, capture_id):
+    r = client.post("/runs", json={"capture_id": capture_id})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_requires_key(make):
+    client = make()
+    bare = TestClient(client.app)
+    assert bare.get("/health").status_code == 401
+    assert bare.get("/health", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/health").status_code == 200
+
+
+def test_health_without_spec(make):
+    body = make().get("/health").json()
+    assert body == {"ok": True, "spec_indexed": False, "llm": "fake:fake"}
+
+
+def test_requirements(make):
+    rows = make(manifest={"UC1.5"}).get("/requirements").json()
+    by_id = {r["id"]: r for r in rows}
+    assert by_id["UC1.4"]["approved_rules"] == ["SEED-LENGTH"]
+    assert by_id["UC1.5"]["covered_by_janett"] is True
+    assert by_id["UC1.4"]["covered_by_janett"] is False
+
+
+def test_generate_then_run(make):
+    client = make()
+    cap = _generate(client, faults=["bad_length"])
+    assert cap["planted"][0]["fault"] == "bad_length"
+    run = _run(client, cap["id"])
+    verdicts = {v["rule_id"]: v for v in run["verdicts"]}
+    assert verdicts["SEED-LENGTH"]["outcome"] == "fail"
+    (row,) = [s for s in run["score"] if s["requirement"] == "UC1.4"]
+    assert row["detected"] == row["planted"] == 1
+    assert client.get(f"/runs/{run['id']}").json()["verdicts"] == run["verdicts"]
+
+
+def test_run_without_planted_has_no_score(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
+    uploaded = client.post("/captures", files={"file": ("a.pcap", pcap)}).json()
+    assert "score" not in _run(client, uploaded["id"])
+
+
+def test_all_faults_demo(make):
+    client = make()
+    cap = _generate(client, faults=list(FAULTS))
+    run = _run(client, cap["id"])
+    score = {s["requirement"]: s for s in run["score"]}
+    for req in ("UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC2.1", "UC2.2"):
+        assert score[req]["detected"] == score[req]["planted"] > 0, req
+    for req in ("UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC2.2"):
+        assert score[req]["false_alarms"] == 0, req
+    assert score["UC1.5"]["detected"] == 0
+
+
+def test_upload_and_download(make):
+    client = make()
+    cap = _generate(client, faults=[])
+    pcap = client.get(f"/captures/{cap['id']}/pcap").content
+    r = client.post("/captures", files={"file": ("a.pcap", pcap)})
+    assert r.status_code == 200
+    assert r.json()["datagrams"] == cap["datagrams"]
+    assert r.json()["skipped_frames"] == 0
+    assert [c["name"] for c in client.get("/captures").json()][-1] == "a.pcap"
+    assert client.get(f"/captures/{r.json()['id']}/pcap").content == pcap
+
+
+def test_upload_pcapng(make):
+    r = make().post("/captures", files={"file": ("a.pcapng", b"\x0a\x0d\x0d\x0a" + b"\0" * 40)})
+    assert r.status_code == 400
+    assert "pcapng" in r.text
+
+
+def test_upload_too_large(make, monkeypatch):
+    monkeypatch.setattr("janett_ai.api.app.MAX_UPLOAD_BYTES", 10)
+    r = make().post("/captures", files={"file": ("a.pcap", b"x" * 11)})
+    assert r.status_code == 413
+
+
+def test_unknown_ids_are_404(make):
+    client = make()
+    assert client.get("/captures/99/pcap").status_code == 404
+    assert client.post("/runs", json={"capture_id": 99}).status_code == 404
+    assert client.get("/runs/99").status_code == 404
+    assert client.get("/runs/99/export.csv").status_code == 404
+    assert client.post("/requirements/NOPE/draft").status_code == 404
+    assert client.post("/rules/NOPE/1/approve").status_code == 404
+    assert client.post("/runs/99/verdicts/SEED-LENGTH/explain").status_code == 404
+
+
+def test_draft_stores_rule_with_critique(make):
+    client = make([{"rules": [_rule()]}, CRITIQUE])
+    r = client.post("/requirements/UC1.5/draft")
+    assert r.status_code == 200
+    (item,) = r.json()
+    assert item["rule"]["id"] == "AI-UC1.5-tei"
+    assert item["critique"] == CRITIQUE
+    assert item["critique_error"] is None
+    (stored,) = client.get("/rules", params={"status": "draft"}).json()
+    assert stored["critiques"] == [CRITIQUE]
+
+
+def test_draft_critique_failure_keeps_draft(make):
+    client = make([{"rules": [_rule()]}, "garbage"])
+    (item,) = client.post("/requirements/UC1.5/draft").json()
+    assert item["critique"] is None
+    assert item["critique_error"]
+    assert len(client.get("/rules", params={"status": "draft"}).json()) == 1
+
+
+def test_draft_bad_output(make):
+    client = make([{"rules": [_bad()]}, {"rules": [_bad()]}])
+    r = client.post("/requirements/UC1.5/draft")
+    assert r.status_code == 502
+    assert r.json()["errors"]
+    assert len(r.json()["raw"]) == 2
+    assert client.get("/rules", params={"status": "draft"}).json() == []
+
+
+def test_draft_covered(make):
+    client = make(manifest={"UC1.5"})
+    assert client.post("/requirements/UC1.5/draft").status_code == 409
+
+
+def test_draft_later(make):
+    assert make().post("/requirements/UC2.3/draft").status_code == 409
+
+
+def test_draft_uses_spec_excerpts(make):
+    client = make([{"rules": [_rule()]}, CRITIQUE])
+    client.post("/requirements/UC1.5/draft")
+    assert len(client.provider.calls) == 2
+
+
+def test_approve_twice(make):
+    client = make([{"rules": [_rule()]}, CRITIQUE])
+    client.post("/requirements/UC1.5/draft")
+    assert client.post("/rules/AI-UC1.5-tei/1/approve").status_code == 409  # skips review
+    assert client.post("/rules/AI-UC1.5-tei/1/review").json()["status"] == "reviewed"
+    assert client.post("/rules/AI-UC1.5-tei/1/approve").json()["status"] == "approved"
+    assert client.post("/rules/AI-UC1.5-tei/1/approve").status_code == 409
+
+
+def test_edit_approved_makes_new_version(make):
+    client = make()
+    body = _rule("SEED-LENGTH", title="renamed", cites=["UC1.4"], applies_to=None)
+    body["params"] = {"left": "length", "right": "datagram_length"}
+    body["kind"] = "cross_field"
+    r = client.put("/rules/SEED-LENGTH/1", json=body)
+    assert r.status_code == 200
+    assert (r.json()["version"], r.json()["status"], r.json()["title"]) == (2, "draft", "renamed")
+    assert client.put("/rules/SEED-LENGTH/9", json=body).status_code == 404
+
+
+def test_edit_rejects_invalid_rule(make):
+    assert make().put("/rules/SEED-LENGTH/1", json=_bad()).status_code == 422
+
+
+def test_export_csv(make):
+    client = make()
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    r = client.get(f"/runs/{run['id']}/export.csv")
+    assert r.headers["content-type"].startswith("text/csv")
+    lines = r.text.splitlines()
+    assert lines[0].startswith("rule_id,version,cites,outcome")
+    assert any(line.startswith("SEED-LENGTH,1,UC1.4,fail") for line in lines)
+
+
+def test_export_json(make):
+    client = make()
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    rows = {r["rule_id"]: r for r in client.get(f"/runs/{run['id']}/export.json").json()}
+    assert rows["SEED-LENGTH"]["cites"] == ["UC1.4"]
+    assert rows["SEED-LENGTH"]["explanation"] is None
+
+
+def test_explain_caches(make):
+    client = make([{"explanation": "length is wrong"}])
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    url = f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain"
+    assert client.post(url).json() == {"rule_id": "SEED-LENGTH", "explanation": "length is wrong"}
+    assert client.post(url).json()["explanation"] == "length is wrong"
+    assert len(client.provider.calls) == 1
+    verdicts = {v["rule_id"]: v for v in client.get(f"/runs/{run['id']}").json()["verdicts"]}
+    assert verdicts["SEED-LENGTH"]["explanation"] == "length is wrong"
+
+
+def test_explain_passing_verdict(make):
+    client = make()
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    assert client.post(f"/runs/{run['id']}/verdicts/SEED-EXERCISE/explain").status_code == 400
+    assert client.post(f"/runs/{run['id']}/verdicts/NOPE/explain").status_code == 404
+
+
+def test_explain_provider_error(make):
+    client = make(["garbage"])
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    assert client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain").status_code == 502
+
+
+def test_app_refuses_without_key(monkeypatch):
+    monkeypatch.delenv("JANETT_API_KEY", raising=False)
+    monkeypatch.setenv("JANETT_DB", ":memory:")
+    sys.modules.pop("janett_ai.api.main", None)
+    with pytest.raises(RuntimeError):
+        importlib.import_module("janett_ai.api.main")
+
+
+def test_main_builds_app_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("JANETT_API_KEY", "k")
+    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_SPEC_PDF", str(tmp_path / "missing.pdf"))
+    sys.modules.pop("janett_ai.api.main", None)
+    main = importlib.import_module("janett_ai.api.main")
+    assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
+    sys.modules.pop("janett_ai.api.main", None)
+
+
+def test_main_survives_unreadable_spec(monkeypatch, tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"not a pdf")
+    monkeypatch.setenv("JANETT_API_KEY", "k")
+    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_SPEC_PDF", str(bad))
+    sys.modules.pop("janett_ai.api.main", None)
+    main = importlib.import_module("janett_ai.api.main")
+    assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
+    sys.modules.pop("janett_ai.api.main", None)
