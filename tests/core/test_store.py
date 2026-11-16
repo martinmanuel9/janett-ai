@@ -117,3 +117,19 @@ def test_meta(store):
     store.set_meta("k", "v")
     store.set_meta("k", "w")
     assert store.get_meta("k") == "w"
+
+
+def test_spec_pages_replace_and_count(store):
+    assert store.spec_page_count() == 0
+    store.replace_spec_pages([(1, "alpha beta"), (2, "gamma")])
+    assert store.spec_page_count() == 2
+    store.replace_spec_pages([(1, "delta")])
+    assert store.spec_page_count() == 1
+
+
+def test_search_spec_ranks_by_bm25(store):
+    store.replace_spec_pages([(1, "alpha beta"), (2, "alpha alpha alpha gamma")])
+    hits = store.search_spec('"alpha"', 5)
+    assert [p for p, _ in hits] == [2, 1]
+    assert len(store.search_spec('"alpha"', 1)) == 1
+    assert store.search_spec('"nothing"', 5) == []

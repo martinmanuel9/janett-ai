@@ -141,6 +141,28 @@ class Store:
                 (key, value),
             )
 
+    # Spec pages
+
+    def replace_spec_pages(self, pages: list[tuple[int, str]]) -> None:
+        """Replaces every indexed spec page with `pages`, given as (1-based page number, text)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM spec_pages")
+            self._conn.executemany("INSERT INTO spec_pages (page, text) VALUES (?, ?)", pages)
+
+    def search_spec(self, match: str, k: int) -> list[tuple[int, str]]:
+        """Returns up to `k` (page, text) rows for an FTS5 `match` expression, best `bm25` rank first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT page, text FROM spec_pages WHERE spec_pages MATCH ? ORDER BY bm25(spec_pages) LIMIT ?",
+                (match, k),
+            ).fetchall()
+        return [(int(r["page"]), r["text"]) for r in rows]
+
+    def spec_page_count(self) -> int:
+        """Returns the number of indexed spec pages."""
+        with self._lock:
+            return int(self._conn.execute("SELECT count(*) FROM spec_pages").fetchone()[0])
+
     # Captures
 
     def add_capture(self, name: str, pcap: bytes, planted: list[PlantedFault] | None) -> int:
