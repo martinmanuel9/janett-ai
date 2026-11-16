@@ -36,3 +36,6 @@ extend-exclude = ["requirements", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore::pytest.PytestRemovedIn10Warning:dash.testing.plugin",
+]
