@@ -158,3 +158,9 @@ def test_rule_json_schema_omits_server_fields():
     props = schema["properties"]
     assert {"status", "author", "version"}.isdisjoint(props)
     assert {"id", "title", "cites", "applies_to", "kind", "params"} <= set(props)
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_max_distinct_below_one_rejected(bad):
+    with pytest.raises(ValidationError):
+        make_rule("uniqueness", {"key": ["src"], "distinct": "dst", "max_distinct": bad})

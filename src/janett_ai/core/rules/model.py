@@ -4,7 +4,7 @@ import json
 from importlib import resources
 from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from janett_ai.core.records import FIELDS
 
@@ -61,7 +61,7 @@ class UniquenessParams(BaseModel):
 
     key: list[str]
     distinct: str
-    max_distinct: int = 1
+    max_distinct: int = Field(1, ge=1)
 
     @field_validator("key")
     @classmethod
