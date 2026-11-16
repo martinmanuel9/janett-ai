@@ -34,7 +34,11 @@ uv run ruff check    # Lint
 uv run ruff format   # Format
 ```
 
-Skills live in `src/janett_ai/skills/`.
+## Skills
+
+Built-in agent skills live in `src/janett_ai/skills/<name>/SKILL.md`. The
+store seeds a built-in skill only when no version of it exists, so editing a
+`SKILL.md` doesn't change an existing database.
 
 ## Docker
 

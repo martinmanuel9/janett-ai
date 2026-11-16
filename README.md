@@ -69,15 +69,19 @@ review with the agent's.
 
 1. On the **Captures** tab, select faults, and then click **Generate
    capture**. The planted faults are the ground truth.
-2. **Manual review**: open the capture, flag the packets that you think
-   break a requirement, and then submit the review.
-3. **AI analysis**: pick a requirement and a model, such as Ornith, and
-   then click **Run**. The agent follows a managed skill, trial-runs rules
+2. On the **Manual review** tab, choose the capture, and then click **Start
+   review**. Select the packets that you think break a requirement, choose
+   the requirement, and click **Flag selected**. When you're done, click
+   **Submit review**.
+3. On the **AI analysis** tab, choose the capture, a requirement, and a
+   model, and then click **Run agent**. The default model is
+   `ornith-1.5:35b`. The agent follows a managed skill, trial-runs rules
    against the capture, and records each step.
-4. Approve the agent's rules. On the **Rules** tab, mark each drafted rule
-   as reviewed, and then approve it so that it runs in later checks.
-5. **Compare**: view the manual review, the agent's findings, and the
-   planted faults side by side, with a score for each.
+4. On **AI analysis**, click **Review** and then **Approve** on each rule
+   that the agent proposed, so that it runs in later checks.
+5. On the **Compare** tab, click **Run approved rules** to fill the third
+   column. The table shows the manual review, the agent's findings, and the
+   approved rules side by side, each scored against the planted faults.
 
 To stop an approved rule from running, click **Retire** on it in the
 **Rules** tab. Retiring is final. To bring the rule back, edit it and
@@ -92,8 +96,27 @@ the host before you start the services:
 ollama pull ornith-1.5:35b
 ```
 
-The `api` container reaches Ollama at `JANETT_OLLAMA_HOST`, which defaults to
-`http://host.docker.internal:11434`. Change the model with `JANETT_LLM_MODEL`.
+The `api` container reaches Ollama through two variables:
+
+- `JANETT_OLLAMA_HOST` is the address of Ollama's native API, which the agent
+  uses. It defaults to `http://host.docker.internal:11434`.
+- `JANETT_OLLAMA_URL` is Ollama's OpenAI-compatible `/v1` endpoint, which
+  drafting and explanations use. It defaults to
+  `http://host.docker.internal:11434/v1`.
+
+`JANETT_LLM_MODEL` sets the model for drafting and explanations. You choose
+the agent's model on the **AI analysis** tab.
 
 Claude is optional. Set `ANTHROPIC_API_KEY` in `.env` to show Claude in the
 model list.
+
+## Skills
+
+The agent follows skills, which ship in `src/janett_ai/skills/`. The API seeds
+a built-in skill only when no version of that skill exists, so an existing
+database keeps its versions. To pick up updated built-in skills, do one of
+the following:
+
+- Delete the data volume with `docker compose down -v`. This deletes all
+  captures, reviews, and rules.
+- On the **Skills** tab, paste the new text and save it as a new version.
