@@ -3,7 +3,7 @@
     "id": "UC1.1",
     "group": 1,
     "title": "Protocol version consistency",
-    "text": "The Protocol Version field in the PDU header matches the version of the standard in use, such as 7 for IEEE 1278.1-2012. Once a simulation sends a PDU for an object, it uses the same protocol version for every later PDU of that type for that object.",
+    "text": "The Protocol Version field in the PDU header matches the version of the standard in use, such as 7 for IEEE 1278.1-2012. The version stays the same across all relevant PDUs from a given simulation. Once a simulation sends a PDU for an object, it uses the same protocol version for every later PDU of that type for that object.",
     "drafting": "now"
   },
   {
@@ -31,7 +31,7 @@
     "id": "UC1.5",
     "group": 1,
     "title": "PDU status field usage",
-    "text": "The PDU Status record uses its indicators in an appropriate and consistent way. The indicators are the Transferred Entity Indicator (TEI), the LVC Indicator (live, virtual, or constructive), and the Coupled Extension Indicator (CEI, which marks a PDU bundled with an Attribute PDU).",
+    "text": "The PDU Status record uses its indicators in an appropriate and consistent way. The Transferred Entity Indicator (TEI) shows that the entity's controlling simulation differs from its original creator. The LVC Indicator shows whether the data describes a live, virtual, or constructive entity. The Coupled Extension Indicator (CEI) shows that the PDU is bundled with an Attribute PDU.",
     "drafting": "now"
   },
   {
