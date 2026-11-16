@@ -4,6 +4,7 @@
 
 .venv/
 data/
+!src/janett_ai/core/data/
 .env
 __pycache__/
 .pytest_cache/

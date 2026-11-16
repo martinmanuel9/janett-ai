@@ -1,0 +1,58 @@
+[
+  {
+    "id": "UC1.1",
+    "group": 1,
+    "title": "Protocol version consistency",
+    "text": "The Protocol Version field in the PDU header matches the version of the standard in use, such as 7 for IEEE 1278.1-2012. Once a simulation sends a PDU for an object, it uses the same protocol version for every later PDU of that type for that object.",
+    "drafting": "now"
+  },
+  {
+    "id": "UC1.2",
+    "group": 1,
+    "title": "Exercise identification",
+    "text": "All PDUs in one exercise share an Exercise Identifier that sets them apart from other exercises running at the same time. Red and blue players can use different exercises in one event to separate their communications.",
+    "drafting": "now"
+  },
+  {
+    "id": "UC1.3",
+    "group": 1,
+    "title": "PDU type and protocol family integrity",
+    "text": "The PDU Type matches the Protocol Family that the standard defines for it. For example, an Entity State PDU (type 1) belongs to the Entity Information/Interaction family (family 1).",
+    "drafting": "now"
+  },
+  {
+    "id": "UC1.4",
+    "group": 1,
+    "title": "PDU length accuracy",
+    "text": "The Length field in the PDU header states the true number of octets in the PDU.",
+    "drafting": "now"
+  },
+  {
+    "id": "UC1.5",
+    "group": 1,
+    "title": "PDU status field usage",
+    "text": "The PDU Status record uses its indicators in an appropriate and consistent way. The indicators are the Transferred Entity Indicator (TEI), the LVC Indicator (live, virtual, or constructive), and the Coupled Extension Indicator (CEI, which marks a PDU bundled with an Attribute PDU).",
+    "drafting": "now"
+  },
+  {
+    "id": "UC2.1",
+    "group": 2,
+    "title": "Simulation address uniqueness",
+    "text": "No two simulations that take part in an exercise at the same time send PDUs with the same Site Number and Application Number pair.",
+    "drafting": "now"
+  },
+  {
+    "id": "UC2.2",
+    "group": 2,
+    "title": "Object identifier uniqueness",
+    "text": "Entity, object, aggregate, and environmental process identifiers are unique across all active objects in an exercise.",
+    "drafting": "now"
+  },
+  {
+    "id": "UC2.3",
+    "group": 2,
+    "title": "Entity number reuse rules",
+    "text": "A simulation reuses an Entity Number only after the earlier entity is explicitly deactivated, for example by a final Entity State PDU with State set to Deactivated (1), and the applicable timeout has fully expired.",
+    "drafting": "later"
+  }
+]
