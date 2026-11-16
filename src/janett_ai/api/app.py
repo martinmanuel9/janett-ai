@@ -23,6 +23,7 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
 from janett_ai.core.score import Finding, score, score_findings
+from janett_ai.core.skills import parse_skill
 from janett_ai.core.spec import index_pdf, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
 
@@ -47,6 +48,10 @@ _EXPORT_COLUMNS = [
 
 class RunRequest(BaseModel):
     capture_id: int
+
+
+class SkillRequest(BaseModel):
+    text: str
 
 
 class ManualReviewRequest(BaseModel):
@@ -394,5 +399,55 @@ def create_app(
             raise HTTPException(404, f"no rule {rule_id} version {version}")
         rule = Rule(**body.model_dump(), version=version, status="draft", author=current.author)
         return rule_view(store.edit_rule(rule_id, version, rule))
+
+    def skill_view(item: dict) -> dict:
+        return {**item, "skill": item["skill"].model_dump()}
+
+    @app.get("/skills")
+    def list_skills() -> list[dict]:
+        """Lists every skill version as `{name, version, status, skill}`, without the text."""
+        return [skill_view(s) for s in store.skills()]
+
+    @app.get("/skills/{name}/{version}")
+    def read_skill(name: str, version: int) -> dict:
+        """Returns one skill version with its `SKILL.md` text."""
+        try:
+            return skill_view(store.skill(name, version))
+        except KeyError as exc:
+            raise HTTPException(404, str(exc.args[0])) from exc
+
+    @app.post("/skills/{name}")
+    def edit_skill(name: str, body: SkillRequest) -> dict:
+        """Stores `text` as a new draft version of skill `name`. Returns 422 if it doesn't parse or names another skill."""
+        try:
+            skill = parse_skill(body.text)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if skill.name != name:
+            raise HTTPException(422, f"frontmatter name {skill.name!r} does not match {name!r}")
+        return skill_view(store.skill(name, store.add_skill(skill)))
+
+    def change_skill_status(name: str, version: int, status: str) -> dict:
+        try:
+            return skill_view(store.set_skill_status(name, version, status))
+        except KeyError as exc:
+            raise HTTPException(404, str(exc.args[0])) from exc
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/skills/{name}/{version}/review")
+    def review_skill(name: str, version: int) -> dict:
+        """Moves a draft skill to reviewed."""
+        return change_skill_status(name, version, "reviewed")
+
+    @app.post("/skills/{name}/{version}/approve")
+    def approve_skill(name: str, version: int) -> dict:
+        """Moves a reviewed skill to approved, so agent runs can use it."""
+        return change_skill_status(name, version, "approved")
+
+    @app.post("/skills/{name}/{version}/retire")
+    def retire_skill(name: str, version: int) -> dict:
+        """Moves an approved skill to retired. Returns 409 unless the skill is approved."""
+        return change_skill_status(name, version, "retired")
 
     return app

@@ -15,6 +15,7 @@ dependencies = [
     "anthropic",
     "openai",
     "python-multipart",
+    "pyyaml",
 ]
 
 [dependency-groups]

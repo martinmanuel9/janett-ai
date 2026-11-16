@@ -1,0 +1,88 @@
+import json
+import re
+
+import pytest
+from pydantic import ValidationError
+
+from janett_ai.core.rules.model import RuleDraft
+from janett_ai.core.skills import AGENT_TOOLS, Skill, load_builtin_skills, parse_skill, render_skill
+
+_ALL_TOOLS = list(AGENT_TOOLS)
+
+
+def _skill(**over) -> dict:
+    base = {
+        "name": "demo",
+        "description": "Demo skill.",
+        "covers": ["UC1.1"],
+        "tools": _ALL_TOOLS,
+        "rule_kinds": ["field"],
+        "body": "Body text.",
+    }
+    return {**base, **over}
+
+
+def test_builtin_skills_parse():
+    skills = {s.name: s for s in load_builtin_skills()}
+    assert list(skills) == ["header-identification", "unique-identification"]
+    assert skills["header-identification"].covers == ["UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC1.5"]
+    assert skills["header-identification"].rule_kinds == ["field", "cross_field"]
+    assert skills["unique-identification"].covers == ["UC2.1", "UC2.2"]
+    assert skills["unique-identification"].rule_kinds == ["uniqueness", "field"]
+    assert all(s.tools == _ALL_TOOLS for s in skills.values())
+
+
+def test_builtin_examples_are_valid_rules():
+    for skill in load_builtin_skills():
+        blocks = re.findall(r"```json\n(.*?)```", skill.body, re.DOTALL)
+        drafts = [RuleDraft.model_validate(json.loads(b)) for b in blocks]
+        assert {d.kind for d in drafts} == set(skill.rule_kinds)
+        assert all(d.kind in skill.rule_kinds for d in drafts)
+        assert not any(d.id.startswith("SEED-") for d in drafts)
+        assert len(skill.body.splitlines()) < 60
+
+
+def test_round_trip():
+    for skill in load_builtin_skills():
+        assert parse_skill(render_skill(skill)) == skill
+
+
+def test_rejects_unknown_tool():
+    with pytest.raises(ValidationError, match="unknown tool"):
+        Skill(**_skill(tools=[*_ALL_TOOLS, "rm_rf"]))
+
+
+def test_rejects_unknown_requirement():
+    with pytest.raises(ValidationError, match="unknown requirement"):
+        Skill(**_skill(covers=["UC9.9"]))
+
+
+def test_rejects_missing_finish():
+    with pytest.raises(ValidationError, match="finish"):
+        Skill(**_skill(tools=["list_requirements"]))
+
+
+def test_rejects_empty_covers():
+    with pytest.raises(ValidationError):
+        Skill(**_skill(covers=[]))
+
+
+def test_rejects_bad_name():
+    with pytest.raises(ValidationError):
+        Skill(**_skill(name="Bad Name"))
+
+
+def test_rejects_missing_frontmatter():
+    with pytest.raises(ValueError, match="frontmatter"):
+        parse_skill("no frontmatter here")
+
+
+def test_rejects_unterminated_or_invalid_frontmatter():
+    with pytest.raises(ValueError, match="frontmatter"):
+        parse_skill("---\nname: x\nbody without end")
+    with pytest.raises(ValueError, match="frontmatter"):
+        parse_skill("---\n: [unbalanced\n---\nbody")
+    with pytest.raises(ValueError, match="mapping"):
+        parse_skill("---\n- a list\n---\nbody")
+    with pytest.raises(ValueError, match="covers"):
+        parse_skill("---\nname: demo\ndescription: d\ncovers: [UC9.9]\ntools: [finish]\nrule_kinds: [field]\n---\nb")

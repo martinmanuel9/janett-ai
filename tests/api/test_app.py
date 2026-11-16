@@ -597,3 +597,48 @@ def test_manual_review_missing_capture(make):
     flag = {"requirement": "UC1.4", "packets": [0]}
     r = make().post("/captures/999/manual-reviews", json={"seconds": 1, "flags": [flag]})
     assert r.status_code == 404
+
+
+def _skill_text(client, **over):
+    from janett_ai.core.skills import render_skill
+
+    skill = client.store.skill("header-identification", 1)["skill"]
+    return render_skill(skill.model_copy(update=over))
+
+
+def test_list_and_read_skills(make):
+    client = make()
+    rows = client.get("/skills").json()
+    assert [(r["name"], r["version"], r["status"]) for r in rows] == [
+        ("header-identification", 1, "approved"),
+        ("unique-identification", 1, "approved"),
+    ]
+    one = client.get("/skills/header-identification/1").json()
+    assert one["text"].startswith("---") and one["skill"]["covers"][0] == "UC1.1"
+    assert client.get("/skills/header-identification/9").status_code == 404
+
+
+def test_edit_skill_creates_draft_version(make):
+    client = make()
+    r = client.post("/skills/header-identification", json={"text": _skill_text(client, description="Edited.")})
+    assert r.status_code == 200, r.text
+    assert (r.json()["version"], r.json()["status"]) == (2, "draft")
+    assert client.get("/skills/header-identification/2").json()["skill"]["description"] == "Edited."
+
+
+def test_edit_skill_name_mismatch_is_422(make):
+    client = make()
+    r = client.post("/skills/other-name", json={"text": _skill_text(client)})
+    assert r.status_code == 422
+    assert client.post("/skills/header-identification", json={"text": "no frontmatter"}).status_code == 422
+
+
+def test_approve_skill_twice_is_409(make):
+    client = make()
+    client.post("/skills/header-identification", json={"text": _skill_text(client, description="Edited.")})
+    assert client.post("/skills/header-identification/2/approve").status_code == 409  # skips review
+    assert client.post("/skills/header-identification/2/review").json()["status"] == "reviewed"
+    assert client.post("/skills/header-identification/2/approve").json()["status"] == "approved"
+    assert client.post("/skills/header-identification/2/approve").status_code == 409
+    assert client.post("/skills/header-identification/2/retire").json()["status"] == "retired"
+    assert client.post("/skills/nope/1/review").status_code == 404

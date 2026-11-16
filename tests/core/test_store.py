@@ -210,3 +210,51 @@ def test_manual_review_round_trip(store):
     assert store.manual_reviews(capture_id + 1) == []
     with pytest.raises(KeyError):
         store.manual_review(review_id + 1)
+
+
+def test_builtin_skills_seeded_approved(store):
+    rows = store.skills()
+    assert [(r["name"], r["version"], r["status"]) for r in rows] == [
+        ("header-identification", 1, "approved"),
+        ("unique-identification", 1, "approved"),
+    ]
+    assert all("text" not in r for r in rows)
+    assert store.skill("header-identification", 1)["skill"].name == "header-identification"
+
+
+def test_skill_seed_adds_new_builtin_to_existing_db(tmp_path):
+    path = tmp_path / "janett.db"
+    s = Store(path)
+    s.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM skills WHERE name = 'unique-identification'")
+    s = Store(path)
+    assert [r["name"] for r in s.skills()] == ["header-identification", "unique-identification"]
+    s.close()
+
+
+def test_approved_skill_for(store):
+    skill, version = store.approved_skill_for("UC1.4")
+    assert (skill.name, version) == ("header-identification", 1)
+    assert store.approved_skill_for("UC2.1")[0].name == "unique-identification"
+    assert store.approved_skill_for("UC2.3") is None
+
+
+def test_skill_versions_and_lifecycle(store):
+    base = store.skill("header-identification", 1)["skill"]
+    v2 = store.add_skill(base.model_copy(update={"description": "Edited."}))
+    assert v2 == 2
+    assert store.skill("header-identification", 2)["status"] == "draft"
+    assert store.approved_skill_for("UC1.4")[1] == 1  # a draft never runs
+    with pytest.raises(Conflict):
+        store.set_skill_status("header-identification", 2, "approved")
+    store.set_skill_status("header-identification", 2, "reviewed")
+    assert store.set_skill_status("header-identification", 2, "approved")["status"] == "approved"
+    skill, version = store.approved_skill_for("UC1.4")
+    assert (version, skill.description) == (2, "Edited.")
+    with pytest.raises(Conflict):
+        store.set_skill_status("header-identification", 2, "approved")
+    with pytest.raises(KeyError):
+        store.skill("header-identification", 9)
+    with pytest.raises(KeyError):
+        store.set_skill_status("nope", 1, "reviewed")

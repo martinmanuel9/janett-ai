@@ -13,6 +13,7 @@ from janett_ai.core.generate import PlantedFault
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
+from janett_ai.core.skills import Skill, load_builtin_skills, parse_skill, render_skill
 
 _RULES_TABLE = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -37,6 +38,13 @@ CREATE TABLE IF NOT EXISTS requirements (
 """
     + _RULES_TABLE.format(name="rules")
     + """
+CREATE TABLE IF NOT EXISTS skills (
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved', 'retired')),
+    body TEXT NOT NULL,
+    PRIMARY KEY (name, version)
+);
 CREATE TABLE IF NOT EXISTS critiques (
     id INTEGER PRIMARY KEY,
     rule_id TEXT NOT NULL,
@@ -114,6 +122,7 @@ class Store:
             self._conn.executescript(_SCHEMA)
             self._allow_retired()
             self._seed()
+            self._seed_skills()
 
     def close(self) -> None:
         """Closes the connection."""
@@ -147,6 +156,16 @@ class Store:
                 )
             for rule in load_seed_rules():
                 self._insert_rule(rule.model_copy(update={"status": "approved"}))
+
+    def _seed_skills(self) -> None:
+        """Adds each built-in skill that has no row yet as approved version 1."""
+        with self._conn:
+            for skill in load_builtin_skills():
+                if self._conn.execute("SELECT 1 FROM skills WHERE name = ?", (skill.name,)).fetchone() is None:
+                    self._conn.execute(
+                        "INSERT INTO skills (name, version, status, body) VALUES (?, 1, 'approved', ?)",
+                        (skill.name, render_skill(skill)),
+                    )
 
     def _insert_rule(self, rule: Rule) -> None:
         self._conn.execute(
@@ -335,6 +354,82 @@ class Store:
                 "ORDER BY id"
             ).fetchall()
         return [_to_rule(r) for r in rows]
+
+    # Skills
+
+    def add_skill(self, skill: Skill) -> int:
+        """Stores `skill` as a draft with the next version for its name and returns the version."""
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT max(version) FROM skills WHERE name = ?", (skill.name,)).fetchone()
+            version = (row[0] or 0) + 1
+            self._conn.execute(
+                "INSERT INTO skills (name, version, status, body) VALUES (?, ?, 'draft', ?)",
+                (skill.name, version, render_skill(skill)),
+            )
+        return version
+
+    def skill(self, name: str, version: int) -> dict:
+        """Returns a skill version as `{name, version, status, text, skill}`."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT status, body FROM skills WHERE name = ? AND version = ?", (name, version)
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"no skill {name} version {version}")
+        return {
+            "name": name,
+            "version": version,
+            "status": row["status"],
+            "text": row["body"],
+            "skill": parse_skill(row["body"]),
+        }
+
+    def skills(self) -> list[dict]:
+        """Lists every skill version as `{name, version, status, skill}`, ordered by name and version."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, version, status, body FROM skills ORDER BY name, version"
+            ).fetchall()
+        return [
+            {"name": r["name"], "version": r["version"], "status": r["status"], "skill": parse_skill(r["body"])}
+            for r in rows
+        ]
+
+    def set_skill_status(self, name: str, version: int, status: str) -> dict:
+        """Moves a skill one step along draft, reviewed, approved, retired. Raises `Conflict` otherwise."""
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT status, body FROM skills WHERE name = ? AND version = ?", (name, version)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"no skill {name} version {version}")
+            if _NEXT_STATUS.get(row["status"]) != status:
+                raise Conflict(f"cannot move skill {name} v{version} from {row['status']} to {status}")
+            self._conn.execute("UPDATE skills SET status = ? WHERE name = ? AND version = ?", (status, name, version))
+            return {
+                "name": name,
+                "version": version,
+                "status": status,
+                "text": row["body"],
+                "skill": parse_skill(row["body"]),
+            }
+
+    def approved_skill_for(self, requirement_id: str) -> tuple[Skill, int] | None:
+        """Returns the approved skill that covers a requirement, with its version.
+
+        Each skill name counts at its highest approved version. The first covering name wins.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version, body FROM skills s WHERE status = 'approved' "
+                "AND version = (SELECT max(version) FROM skills WHERE name = s.name AND status IN ('approved', 'retired')) "
+                "ORDER BY name"
+            ).fetchall()
+        for row in rows:
+            skill = parse_skill(row["body"])
+            if requirement_id in skill.covers:
+                return skill, row["version"]
+        return None
 
     # Runs
 
