@@ -2,9 +2,9 @@
 
 import json
 from importlib import resources
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
 from janett_ai.core.records import FIELDS
 
@@ -15,16 +15,22 @@ def _check_field(name: str) -> str:
     return name
 
 
+_NonEmptyInts = Annotated[list[StrictInt], Field(min_length=1)]
+_NonEmptyStrs = Annotated[list[StrictStr], Field(min_length=1)]
+
+
 class FieldParams(BaseModel):
     """Compares one field with a constant.
 
-    `eq` and `ne` take an int. `in` takes a list of ints. `range` takes
-    `[low, high]`, inclusive.
+    `eq` and `ne` take one value. `in` takes a non-empty list. `range` takes
+    `[low, high]`, inclusive, and works on int fields only. Values have the
+    field's type: ints for int fields, strings for str fields. Booleans are
+    never coerced to ints.
     """
 
     field: str
     op: Literal["eq", "ne", "in", "range"]
-    value: int | list[int]
+    value: StrictInt | StrictStr | _NonEmptyInts | _NonEmptyStrs
 
     @field_validator("field")
     @classmethod
@@ -34,12 +40,21 @@ class FieldParams(BaseModel):
     @model_validator(mode="after")
     def _value_matches_op(self) -> "FieldParams":
         v = self.value
+        field_type = FIELDS[self.field].type
         if self.op in ("eq", "ne"):
-            if not isinstance(v, int):
-                raise ValueError(f"op {self.op!r} needs an int value")
+            if isinstance(v, list):
+                raise ValueError(f"op {self.op!r} needs a single value")
+            items = [v]
         elif not isinstance(v, list):
             raise ValueError(f"op {self.op!r} needs a list value")
-        elif self.op == "range" and (len(v) != 2 or v[0] > v[1]):
+        else:
+            items = v
+        if self.op == "range" and field_type != "int":
+            raise ValueError(f"op 'range' needs an int field; {self.field!r} is {field_type}")
+        expected = int if field_type == "int" else str
+        if not all(isinstance(item, expected) for item in items):
+            raise ValueError(f"field {self.field!r} is {field_type}; every value must be {field_type}")
+        if self.op == "range" and (len(items) != 2 or items[0] > items[1]):
             raise ValueError("op 'range' needs [low, high] with low <= high")
         return self
 
@@ -91,7 +106,7 @@ class RuleDraft(BaseModel):
     id: str
     title: str
     cites: list[str]
-    applies_to: list[int] | None
+    applies_to: _NonEmptyInts | None
     kind: Literal["field", "cross_field", "uniqueness"]
     params: FieldParams | CrossFieldParams | UniquenessParams
 
@@ -117,7 +132,7 @@ class Rule(RuleDraft):
     """A rule with its review state."""
 
     version: int
-    status: Literal["draft", "reviewed", "approved"]
+    status: Literal["draft", "reviewed", "approved", "retired"]
     author: Literal["seed", "llm"]
 
 
@@ -126,7 +141,7 @@ class Verdict(BaseModel):
 
     rule_id: str
     rule_version: int
-    outcome: Literal["pass", "fail", "not_applicable"]
+    outcome: Literal["pass", "fail", "not_applicable", "error"]
     checked: int
     failed: int
     packets: list[int]

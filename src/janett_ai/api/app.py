@@ -298,9 +298,14 @@ def create_app(
         """Moves a reviewed rule to approved."""
         return change_status(rule_id, version, "approved")
 
+    @app.post("/rules/{rule_id}/{version}/retire")
+    def retire_rule(rule_id: str, version: int) -> dict:
+        """Moves an approved rule to retired, so runs stop using it. Returns 409 unless the rule is approved."""
+        return change_status(rule_id, version, "retired")
+
     @app.put("/rules/{rule_id}/{version}")
     def edit_rule(rule_id: str, version: int, body: RuleDraft) -> dict:
-        """Edits a rule; editing an approved rule stores a new draft version. Returns the stored rule."""
+        """Edits a rule; editing an approved or retired rule stores a new draft version. Returns the stored rule."""
         current = next((r for r in store.rules() if r.id == rule_id and r.version == version), None)
         if current is None:
             raise HTTPException(404, f"no rule {rule_id} version {version}")

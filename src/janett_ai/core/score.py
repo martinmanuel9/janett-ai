@@ -24,6 +24,8 @@ def score(verdicts: list[Verdict], rules: list[Rule], planted: list[PlantedFault
     cites = {r.id: r.cites for r in rules}
     failing: dict[str, set[int]] = {}
     for v in verdicts:
+        if v.outcome == "error":
+            continue  # an error verdict checked nothing, so it detects nothing
         for requirement in cites.get(v.rule_id, []):
             failing.setdefault(requirement, set()).update(v.packets)
     expected: dict[str, set[int]] = {}

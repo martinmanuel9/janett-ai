@@ -133,3 +133,60 @@ def test_search_spec_ranks_by_bm25(store):
     assert [p for p, _ in hits] == [2, 1]
     assert len(store.search_spec('"alpha"', 1)) == 1
     assert store.search_spec('"nothing"', 5) == []
+
+
+def test_retire_approved_rule(store):
+    store.set_status("SEED-LENGTH", 1, "retired")
+    assert "SEED-LENGTH" not in {r.id for r in store.approved_rules()}
+    assert [r.status for r in store.rules() if r.id == "SEED-LENGTH"] == ["retired"]
+    with pytest.raises(Conflict):
+        store.set_status("SEED-LENGTH", 1, "approved")
+    with pytest.raises(Conflict):
+        store.set_status("SEED-LENGTH", 1, "retired")
+
+
+def test_retire_only_from_approved(store):
+    rule = store.add_rule(_new_rule())
+    with pytest.raises(Conflict):
+        store.set_status(rule.id, rule.version, "retired")
+    store.set_status(rule.id, rule.version, "reviewed")
+    with pytest.raises(Conflict):
+        store.set_status(rule.id, rule.version, "retired")
+
+
+def test_retiring_latest_version_does_not_revive_older(store):
+    seed = store.rules("approved")[0]
+    edited = store.edit_rule(seed.id, seed.version, seed)
+    store.set_status(seed.id, edited.version, "reviewed")
+    store.set_status(seed.id, edited.version, "approved")
+    store.set_status(seed.id, edited.version, "retired")
+    assert seed.id not in {r.id for r in store.approved_rules()}
+
+
+def test_edit_retired_rule_adds_a_draft_version(store):
+    store.set_status("SEED-LENGTH", 1, "retired")
+    seed = next(r for r in store.rules() if r.id == "SEED-LENGTH")
+    new = store.edit_rule("SEED-LENGTH", 1, seed)
+    assert (new.version, new.status) == (2, "draft")
+    assert [r.status for r in store.rules() if r.id == "SEED-LENGTH"] == ["retired", "draft"]
+
+
+def test_old_database_gains_retired_status(tmp_path):
+    path = tmp_path / "old.db"
+    Store(path).close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("PRAGMA legacy_alter_table = ON")
+        conn.execute("ALTER TABLE rules RENAME TO rules_new_x")
+        conn.execute(
+            "CREATE TABLE rules (id TEXT NOT NULL, version INTEGER NOT NULL, "
+            "status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved')), "
+            "author TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, version))"
+        )
+        conn.execute("INSERT INTO rules SELECT * FROM rules_new_x")
+        conn.execute("DROP TABLE rules_new_x")
+    store = Store(path)
+    store.add_critique("SEED-LENGTH", 1, "accept", [])
+    store.set_status("SEED-LENGTH", 1, "retired")
+    assert len(store.approved_rules()) == 6
+    assert store.critiques("SEED-LENGTH", 1) == [{"verdict": "accept", "remarks": []}]

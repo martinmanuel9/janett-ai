@@ -3,7 +3,11 @@
 What the SQLite store keeps. A capture holds the pcap bytes and, for demo
 captures, the planted faults. A run applies the approved rules to one capture
 and stores one verdict per rule. Rules are versioned, and each version carries
-critiques and cites requirements. The `meta` and `spec_pages` (FTS5) tables
+critiques and cites requirements. A rule version moves from draft to reviewed
+to approved, and an approved version can be retired, which ends the
+lifecycle. Runs use only approved versions that aren't retired. A verdict's
+outcome is pass, fail, not applicable, or error, when the rule couldn't be
+evaluated. The `meta` and `spec_pages` (FTS5) tables
 stand apart and have no relationships.
 
 ```mermaid
@@ -17,7 +21,7 @@ erDiagram
   rules {
     text id PK
     int version PK
-    text status
+    text status "draft, reviewed, approved, retired"
     text author
     json body
   }
@@ -44,7 +48,7 @@ erDiagram
     int run_id FK
     text rule_id
     int rule_version
-    text outcome
+    text outcome "pass, fail, not_applicable, error"
   }
   explanations {
     int run_id PK

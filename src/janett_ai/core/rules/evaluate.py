@@ -8,13 +8,31 @@ MAX_PACKETS = 1000
 def evaluate(rules: list[Rule], records: list[dict]) -> list[Verdict]:
     """Checks every rule against `records` and returns one verdict per rule.
 
+    A rule that raises `TypeError` or `ValueError` gets an `error` verdict with
+    the message in `detail`, and the other rules still run.
+
     Raises:
         ValueError: If any rule isn't approved.
     """
     unapproved = [r.id for r in rules if r.status != "approved"]
     if unapproved:
         raise ValueError(f"rules are not approved: {', '.join(unapproved)}")
-    return [_evaluate_rule(rule, records) for rule in rules]
+    return [_evaluate_or_error(rule, records) for rule in rules]
+
+
+def _evaluate_or_error(rule: Rule, records: list[dict]) -> Verdict:
+    try:
+        return _evaluate_rule(rule, records)
+    except (TypeError, ValueError) as exc:
+        return Verdict(
+            rule_id=rule.id,
+            rule_version=rule.version,
+            outcome="error",
+            checked=0,
+            failed=0,
+            packets=[],
+            detail=f"rule could not be evaluated: {type(exc).__name__}: {exc}",
+        )
 
 
 def _referenced_fields(rule: Rule) -> list[str]:

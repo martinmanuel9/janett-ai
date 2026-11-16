@@ -41,6 +41,7 @@ def make(tmp_path):
         provider = FakeProvider(list(responses))
         client = TestClient(create_app(store, provider, "secret", set(manifest)), headers=KEY)
         client.provider = provider
+        client.store = store
         return client
 
     yield build
@@ -366,3 +367,76 @@ def test_main_reads_dis_ports(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="JANETT_DIS_PORTS"):
         importlib.import_module("janett_ai.api.main")
     sys.modules.pop("janett_ai.api.main", None)
+
+
+def test_retire_rule(make):
+    client = make([{"rules": [_rule()]}, CRITIQUE])
+    client.post("/requirements/UC1.5/draft")
+    assert client.post("/rules/AI-UC1.5-tei/1/retire").status_code == 409  # draft
+    client.post("/rules/AI-UC1.5-tei/1/review")
+    assert client.post("/rules/AI-UC1.5-tei/1/retire").status_code == 409  # reviewed
+    client.post("/rules/AI-UC1.5-tei/1/approve")
+    r = client.post("/rules/AI-UC1.5-tei/1/retire")
+    assert r.status_code == 200 and r.json()["status"] == "retired"
+    assert client.post("/rules/AI-UC1.5-tei/1/retire").status_code == 409
+    assert client.post("/rules/NOPE/1/retire").status_code == 404
+
+
+def test_retired_rule_leaves_runs(make):
+    client = make()
+    assert client.post("/rules/SEED-LENGTH/1/retire").status_code == 200
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    assert "SEED-LENGTH" not in {v["rule_id"] for v in run["verdicts"]}
+    by_id = {r["id"]: r for r in client.get("/requirements").json()}
+    assert by_id["UC1.4"]["approved_rules"] == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"field": "src", "op": "range", "value": [0, 5]},
+        {"field": "src", "op": "eq", "value": 7},
+        {"field": "exercise_id", "op": "eq", "value": True},
+        {"field": "exercise_id", "op": "in", "value": []},
+    ],
+)
+def test_draft_rejects_mistyped_rules(make, params):
+    bad = _rule(params=params)
+    client = make([{"rules": [bad]}, {"rules": [bad]}])
+    assert client.post("/requirements/UC1.5/draft").status_code == 502
+    assert client.put("/rules/SEED-LENGTH/1", json=bad).status_code == 422
+
+
+def test_draft_rejects_empty_applies_to(make):
+    bad = _rule(applies_to=[])
+    client = make([{"rules": [bad]}, {"rules": [bad]}])
+    assert client.post("/requirements/UC1.5/draft").status_code == 502
+
+
+def test_rule_that_raises_gives_error_verdict(make, monkeypatch):
+    from janett_ai.core.rules.model import FieldParams
+
+    client = make()
+    store = client.store
+    real = store.approved_rules
+
+    def with_broken_rule():
+        rules = real()
+        broken = rules[0].model_copy(
+            update={"id": "BROKEN", "params": FieldParams.model_construct(field="src", op="range", value=[0, 5])}
+        )
+        return [broken, *rules]
+
+    monkeypatch.setattr(store, "approved_rules", with_broken_rule)
+    r = client.post("/runs", json={"capture_id": _generate(client, faults=["bad_length"])["id"]})
+    assert r.status_code == 200, r.text
+    verdicts = {v["rule_id"]: v for v in r.json()["verdicts"]}
+    assert verdicts["BROKEN"]["outcome"] == "error"
+    assert "TypeError" in verdicts["BROKEN"]["detail"]
+    assert verdicts["SEED-LENGTH"]["outcome"] == "fail"
+    rows = {row["rule_id"]: row for row in client.get(f"/runs/{r.json()['id']}/export.json").json()}
+    assert rows["BROKEN"]["outcome"] == "error"
+    csv_text = client.get(f"/runs/{r.json()['id']}/export.csv").text
+    assert any(line.startswith("BROKEN,1,,error,") for line in csv_text.splitlines())
+    explain = client.post(f"/runs/{r.json()['id']}/verdicts/BROKEN/explain")
+    assert explain.status_code == 400

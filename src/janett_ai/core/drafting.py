@@ -27,14 +27,16 @@ Record fields (use only these names):
 {fields}
 
 Rule kinds, one example each:
-- field: compares one field with a constant. Ops: eq, ne (int value), in (list of ints), range ([low, high], inclusive).
+- field: compares one field with a constant. Ops: eq, ne (one value), in (a non-empty list),
+  range ([low, high], inclusive). Values match the field's type: ints for int fields,
+  strings for str fields. range works on int fields only.
   {{"id": "AI-UC1.1-version", "title": "Protocol version is 7", "cites": ["UC1.1"], "applies_to": null, "kind": "field", "params": {{"field": "protocol_version", "op": "eq", "value": 7}}}}
 - cross_field: passes when two fields of a record are equal.
   {{"id": "AI-UC1.3-family", "title": "Family matches PDU type", "cites": ["UC1.3"], "applies_to": null, "kind": "cross_field", "params": {{"left": "protocol_family", "right": "expected_family"}}}}
 - uniqueness: each `key` group holds at most `max_distinct` distinct `distinct` values.
   {{"id": "AI-UC1.1-stable", "title": "One version per source", "cites": ["UC1.1"], "applies_to": null, "kind": "uniqueness", "params": {{"key": ["src"], "distinct": "protocol_version", "max_distinct": 1}}}}
 
-`applies_to` is a list of PDU type numbers, or null for all PDUs. Cite the
+`applies_to` is a non-empty list of PDU type numbers, or null for all PDUs. Cite the
 requirement ID in `cites`. Return {{"rules": [...]}} and nothing else.
 """
 
@@ -129,7 +131,7 @@ def _format_excerpts(excerpts: list[SpecExcerpt]) -> str:
 
 
 def _format_fields() -> str:
-    return "\n".join(f"- {name}: {desc}" for name, desc in FIELDS.items())
+    return "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in FIELDS.items())
 
 
 def _parse_rules(response: dict) -> list[RuleDraft]:

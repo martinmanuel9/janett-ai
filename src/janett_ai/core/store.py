@@ -13,7 +13,19 @@ from janett_ai.core.generate import PlantedFault
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 
-_SCHEMA = """
+_RULES_TABLE = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved', 'retired')),
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (id, version)
+);
+"""
+
+_SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS requirements (
     id TEXT PRIMARY KEY,
     grp INTEGER NOT NULL,
@@ -21,14 +33,9 @@ CREATE TABLE IF NOT EXISTS requirements (
     text TEXT NOT NULL,
     drafting TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS rules (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved')),
-    author TEXT NOT NULL,
-    body TEXT NOT NULL,
-    PRIMARY KEY (id, version)
-);
+"""
+    + _RULES_TABLE.format(name="rules")
+    + """
 CREATE TABLE IF NOT EXISTS critiques (
     id INTEGER PRIMARY KEY,
     rule_id TEXT NOT NULL,
@@ -69,12 +76,15 @@ CREATE TABLE IF NOT EXISTS explanations (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
 """
+)
 
-_NEXT_STATUS = {"draft": "reviewed", "reviewed": "approved"}
+# Each status's only allowed next status. `retired` is terminal.
+_NEXT_STATUS = {"draft": "reviewed", "reviewed": "approved", "approved": "retired"}
+_FROZEN = ("approved", "retired")
 
 
 class Conflict(Exception):
-    """Raised when a rule change breaks the draft, reviewed, approved lifecycle."""
+    """Raised when a rule change breaks the draft, reviewed, approved, retired lifecycle."""
 
 
 class Store:
@@ -88,12 +98,29 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(_SCHEMA)
+            self._allow_retired()
             self._seed()
 
     def close(self) -> None:
         """Closes the connection."""
         with self._lock:
             self._conn.close()
+
+    def _allow_retired(self) -> None:
+        """Rebuilds a `rules` table from before the `retired` status, whose CHECK rejects it."""
+        sql = self._conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rules'").fetchone()[0]
+        if "'retired'" in sql:
+            return
+        # SQLite can't alter a CHECK constraint, so copy the rows into a new table.
+        self._conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self._conn:
+                self._conn.execute(_RULES_TABLE.format(name="rules_new"))
+                self._conn.execute("INSERT INTO rules_new SELECT id, version, status, author, body FROM rules")
+                self._conn.execute("DROP TABLE rules")
+                self._conn.execute("ALTER TABLE rules_new RENAME TO rules")
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON")
 
     def _seed(self) -> None:
         if self._conn.execute("SELECT 1 FROM rules LIMIT 1").fetchone():
@@ -204,7 +231,7 @@ class Store:
         return new
 
     def set_status(self, rule_id: str, version: int, status: str) -> Rule:
-        """Moves a rule one step along draft, reviewed, approved. Raises `Conflict` otherwise."""
+        """Moves a rule one step along draft, reviewed, approved, retired. Raises `Conflict` otherwise."""
         with self._lock, self._conn:
             rule = self._rule(rule_id, version)
             if _NEXT_STATUS.get(rule.status) != status:
@@ -213,10 +240,10 @@ class Store:
             return rule.model_copy(update={"status": status})
 
     def edit_rule(self, rule_id: str, version: int, rule: Rule) -> Rule:
-        """Replaces a draft or reviewed rule's content, or adds a new draft version of an approved one."""
+        """Replaces a draft or reviewed rule's content, or adds a new draft version of an approved or retired one."""
         with self._lock, self._conn:
             current = self._rule(rule_id, version)
-            if current.status == "approved":
+            if current.status in _FROZEN:
                 new = rule.model_copy(update={"id": rule_id, "status": "draft", "version": self._next_version(rule_id)})
                 self._insert_rule(new)
                 return new
@@ -239,11 +266,15 @@ class Store:
         return [_to_rule(r) for r in rows]
 
     def approved_rules(self) -> list[Rule]:
-        """Returns the latest approved version of each rule ID."""
+        """Returns the latest approved version of each rule ID that isn't retired.
+
+        A rule ID whose latest approved or retired version is retired is left out,
+        so retiring it never brings back an older approved version.
+        """
         with self._lock:
             rows = self._conn.execute(
                 "SELECT body, status FROM rules r WHERE status = 'approved' "
-                "AND version = (SELECT max(version) FROM rules WHERE id = r.id AND status = 'approved') "
+                "AND version = (SELECT max(version) FROM rules WHERE id = r.id AND status IN ('approved', 'retired')) "
                 "ORDER BY id"
             ).fetchall()
         return [_to_rule(r) for r in rows]

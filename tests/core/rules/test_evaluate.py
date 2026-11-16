@@ -164,3 +164,63 @@ def test_rule_json_schema_omits_server_fields():
 def test_max_distinct_below_one_rejected(bad):
     with pytest.raises(ValidationError):
         make_rule("uniqueness", {"key": ["src"], "distinct": "dst", "max_distinct": bad})
+
+
+def test_fields_have_types():
+    from janett_ai.core.records import FIELDS
+
+    assert FIELDS["src"].type == "str" and FIELDS["dst"].type == "str"
+    assert {f.type for name, f in FIELDS.items() if name not in ("src", "dst")} == {"int"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"field": "src", "op": "range", "value": [0, 5]},
+        {"field": "src", "op": "eq", "value": 7},
+        {"field": "dst", "op": "in", "value": [1, 2]},
+        {"field": "exercise_id", "op": "eq", "value": "1"},
+        {"field": "exercise_id", "op": "eq", "value": True},
+        {"field": "exercise_id", "op": "in", "value": [True, 2]},
+        {"field": "exercise_id", "op": "in", "value": []},
+        {"field": "exercise_id", "op": "range", "value": ["a", "b"]},
+    ],
+)
+def test_field_params_type_checked(params):
+    with pytest.raises(ValidationError):
+        make_rule("field", params)
+
+
+def test_str_field_takes_str_values():
+    recs = [make_record(0, src="10.0.0.1:3000"), make_record(1, src="10.0.0.2:3000")]
+    r = make_rule("field", {"field": "src", "op": "ne", "value": "10.0.0.2:3000"})
+    assert evaluate([r], recs)[0].packets == [1]
+    r = make_rule("field", {"field": "src", "op": "in", "value": ["10.0.0.1:3000"]})
+    assert evaluate([r], recs)[0].packets == [1]
+
+
+@pytest.mark.parametrize("applies_to", [[], [True], ["1"]])
+def test_applies_to_strict_and_non_empty(applies_to):
+    with pytest.raises(ValidationError):
+        make_rule("field", {"field": "exercise_id", "op": "ne", "value": 0}, applies_to=applies_to)
+
+
+def test_rule_that_raises_gives_error_verdict_and_run_continues():
+    from janett_ai.core.rules.model import FieldParams
+
+    good = make_rule("field", {"field": "exercise_id", "op": "ne", "value": 0})
+    bad = good.model_copy(
+        update={"id": "BAD", "params": FieldParams.model_construct(field="src", op="range", value=[0, 5])}
+    )
+    recs = [make_record(0, src="10.0.0.1:3000", exercise_id=1)]
+    error, ok = evaluate([bad, good], recs)
+    assert (error.rule_id, error.outcome, error.packets, error.failed) == ("BAD", "error", [], 0)
+    assert "TypeError" in error.detail
+    assert ok.outcome == "pass"
+
+
+def test_retired_status_is_valid():
+    r = make_rule("field", {"field": "exercise_id", "op": "ne", "value": 0}, status="retired")
+    assert r.status == "retired"
+    with pytest.raises(ValueError):
+        evaluate([r], [])
