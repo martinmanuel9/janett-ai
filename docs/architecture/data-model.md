@@ -7,7 +7,9 @@ critiques and cites requirements. A rule version moves from draft to reviewed
 to approved, and an approved version can be retired, which ends the
 lifecycle. Runs use only approved versions that aren't retired. A verdict's
 outcome is pass, fail, not applicable, or error, when the rule couldn't be
-evaluated. The `meta` and `spec_pages` (FTS5) tables
+evaluated. A manual review holds a person's flags on one capture. An agent run uses one
+skill version on one capture and records each step of its trace. Skills are
+versioned with the same lifecycle as rules. The `meta` and `spec_pages` (FTS5) tables
 stand apart and have no relationships.
 
 ```mermaid
@@ -56,6 +58,46 @@ erDiagram
     text text
   }
 
+  skills {
+    text name PK
+    int version PK
+    text status "draft, reviewed, approved, retired"
+    text body
+  }
+  manual_reviews {
+    int id PK
+    int capture_id FK
+    int seconds
+    text submitted
+  }
+  manual_flags {
+    int id PK
+    int review_id FK
+    text requirement
+    json packets
+    text note
+  }
+  agent_runs {
+    int id PK
+    int capture_id FK
+    text skill_name FK
+    int skill_version FK
+    text model
+    text status "running, done, failed, stopped"
+    json findings
+  }
+  agent_steps {
+    int run_id PK
+    int step PK
+    text kind "model, tool, error"
+    json content
+  }
+
+  captures ||--o{ manual_reviews : "is reviewed by"
+  manual_reviews ||--o{ manual_flags : "holds"
+  captures ||--o{ agent_runs : "is analyzed by"
+  skills ||--o{ agent_runs : "guides"
+  agent_runs ||--o{ agent_steps : "records"
   rules ||--o{ critiques : "is critiqued by"
   captures ||--o{ runs : "is checked by"
   runs ||--o{ verdicts : "yields"

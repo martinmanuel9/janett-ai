@@ -1,7 +1,8 @@
 # janett-ai design
 
-Status: accepted, 2026-11-16. Decisions come from a four-round design review
-with Marty.
+Status: accepted, 2026-11-16. Decisions D1–D18 come from a four-round design
+review with Marty. D19–D24 and the amendments to D7 and D11 come from the
+slice 2 review on the same day.
 
 ## Goal
 
@@ -87,6 +88,10 @@ The use cases fall into seven groups:
 - **D7. Lifecycle.** Rules share one lifecycle: `draft → reviewed →
   approved`. Only approved rules run. Approved versions are immutable. Each
   verdict records the rule version that produced it.
+
+  *Amended in slice 2:* inside an agent run, the agent can **trial-run** its
+  own draft rules against the capture. Trial results are labeled provisional,
+  stay in the run's trace, and are never stored as verdicts.
 - **D8. Traceability.** Each rule cites the requirement it checks. Each
   verdict cites its rule and carries the evidence: packet numbers and field
   values.
@@ -105,8 +110,10 @@ The use cases fall into seven groups:
 
 ### Models
 
-- **D11. One provider interface.** Claude is the default. OpenAI and local
-  Ollama are configuration options. janett-ai contains no gpu-gate code. Once
+- **D11. One provider interface.** *Amended in slice 2:* local Ollama with
+  `ornith-1.5:35b` is the default, and `ornith-1.5:9b` is the second choice.
+  Claude stays in the code and appears as a choice only when
+  `ANTHROPIC_API_KEY` is set. OpenAI remains a configuration option. janett-ai contains no gpu-gate code. Once
   agentic-os kernel phase 1 places Ollama's port behind the gate, local calls
   are gated without any change here.
 
@@ -139,6 +146,48 @@ The use cases fall into seven groups:
 
 - **D18.** Python 3.12, `uv`, a `src/janett_ai/` layout, `pytest`, and `ruff`
   for linting and formatting. The core package is built test first.
+
+### Two modes: manual and intelligent
+
+Every use case is shown two ways on the same capture, so a demo can compare a
+person working by hand with the agent.
+
+- **D19. Manual mode.** A person inspects the capture in a packet table,
+  filters it, and flags packets against a requirement with a note. A timer
+  runs from opening the capture to **Submit**. The scorer compares the flags
+  with the planted faults.
+- **D20. Intelligent mode: an agent loop.** `janett_ai.core.agent` holds a
+  small agent loop, with no framework:
+  1. The loop sends the skill's instructions and the allowed tools to the
+     model.
+  2. It runs each tool the model calls and returns the results.
+  3. It repeats until the model calls `finish` or a limit stops it.
+
+  The tools are `list_requirements`, `capture_summary`, `query_packets`,
+  `search_spec`, `propose_rule`, `trial_run`, and `finish`. The agent proposes
+  declarative rules only and never runs code it wrote (D6). A person approves
+  its rules before they produce verdicts (D7).
+- **D21. Skills.** A skill is a `SKILL.md` folder. Its frontmatter holds
+  `name`, `description`, `covers` (requirement IDs), `tools`, and
+  `rule_kinds`; its body holds instructions and example rules. Built-in
+  skills ship under `skills/`, one per use-case group. Edits made in the UI
+  are saved as new versions in SQLite and follow the rule lifecycle; only
+  approved versions run. The app, not the agent, picks the skill that covers
+  the chosen use case. Adding a use-case group means adding a skill, not code.
+- **D22. One scorer for both modes.** Manual flags and agent findings are
+  scored the same way against the planted faults: per requirement, the
+  planted, detected, and falsely flagged packets, with precision, recall, and
+  time taken.
+- **D23. Screens.** The UI has six tabs: **Captures**, **Manual review**,
+  **AI analysis**, **Compare**, **Skills**, and **Rules**. **AI analysis**
+  shows the agent's trace live by polling the API once a second. **Compare**
+  shows both modes for one capture side by side. The slice 1 **Results** tab
+  merges into **AI analysis** and **Compare**.
+- **D24. Agent limits and local first.** Each agent run is capped at 15 steps
+  and 5 minutes and may call only the tools its skill allows. Only
+  `propose_rule` writes to the database, and it writes drafts. Each run's full
+  trace is stored for replay. Ornith's thinking mode is off by default, with a
+  toggle. In the default setup, no data leaves the host.
 
 ## Out of scope for v1
 
