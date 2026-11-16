@@ -65,7 +65,7 @@ def test_findings_view_score_only_when_done():
 
 
 def test_proposed_view_buttons():
-    run = {"proposed": [{"rule_id": "r1", "version": 1, "status": "draft", "kind": "field"}]}
+    run = {"proposed": [{"id": "r1", "version": 1, "status": "draft", "kind": "field"}]}
     text = text_of(agent.proposed_view(run))
     assert "r1" in text and "field" in text and "draft" in text
     assert '"type": "agent-rule-action"' in text

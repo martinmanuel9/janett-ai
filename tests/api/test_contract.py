@@ -1,0 +1,52 @@
+"""Feeds the API's real payloads into the UI helpers, so a key the UI reads but the API doesn't send fails here."""
+
+from janett_ai.core.provider import FakeChatProvider
+from janett_ai.ui import agent, compare, skills
+from janett_ai.ui.manual import score_table
+from tests.agent_turns import happy_turns
+from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
+from tests.ui.test_callbacks import text_of
+
+
+def _finished_run(client):
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    assert run["status"] == "done", run
+    return capture_id, run
+
+
+def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
+    client = make(chat=FakeChatProvider(happy_turns()))
+    _, run = _finished_run(client)
+    assert "AI-uc14-len" in text_of(agent.proposed_view(run))
+    assert "AI-uc14-len" in text_of(agent.findings_view(run))
+    assert text_of(agent.trace_view(run["steps"]))
+    assert agent.status_line(run).startswith("Done")
+    (button,) = [b for b in agent.proposed_view(run).children[1].children[0].children if b.children == "Review"]
+    assert button.id["rule"] == "AI-uc14-len" and button.id["version"] == 1
+
+
+def test_compare_payload_renders_in_the_ui(make):  # noqa: F811
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id, _ = _finished_run(client)
+    client.post("/runs", json={"capture_id": capture_id})
+    flag = {"requirement": "UC1.4", "packets": [1], "note": "n"}
+    client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]})
+    data = client.get(f"/captures/{capture_id}/compare").json()
+    assert "UC1.4" in text_of(compare.comparison_table(data))
+
+
+def test_manual_review_payload_renders_in_the_ui(make):  # noqa: F811
+    client = make()
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    flag = {"requirement": "UC1.4", "packets": [1], "note": "n"}
+    review = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]}).json()
+    assert "UC1.4" in text_of(score_table(review["score"]))
+
+
+def test_skill_payloads_render_in_the_ui(make):  # noqa: F811
+    client = make()
+    rows = skills.table_rows(client.get("/skills").json())
+    assert rows and all(r["covers"] for r in rows)
+    detail = client.get(f"/skills/{rows[0]['name']}/{rows[0]['version']}").json()
+    assert detail["text"] and skills.action_buttons_disabled(detail["status"])

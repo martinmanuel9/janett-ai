@@ -118,7 +118,7 @@ def findings_view(run: dict) -> html.Div:
 
 
 def _rule_button(label: str, action: str, rule: dict, enabled: bool) -> html.Button:
-    ident = {"type": "agent-rule-action", "action": action, "rule": rule["rule_id"], "version": rule["version"]}
+    ident = {"type": "agent-rule-action", "action": action, "rule": rule["id"], "version": rule["version"]}
     return html.Button(label, id=ident, n_clicks=0, disabled=not enabled, style={"marginLeft": "8px"})
 
 
@@ -130,7 +130,7 @@ def proposed_view(run: dict) -> html.Div:
     items = [
         html.Li(
             [
-                html.Span(f"{r['rule_id']} v{r['version']} · {r['kind']} · {r['status']}"),
+                html.Span(f"{r['id']} v{r['version']} · {r['kind']} · {r['status']}"),
                 _rule_button("Review", "review", r, r["status"] == "draft"),
                 _rule_button("Approve", "approve", r, r["status"] == "reviewed"),
             ]
