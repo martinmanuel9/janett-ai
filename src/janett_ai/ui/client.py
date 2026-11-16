@@ -29,8 +29,10 @@ def _message(response: httpx.Response) -> str:
 
 
 class ApiClient:
+    """Calls the API. The 300-second default timeout outlasts an LLM draft or explanation."""
+
     def __init__(
-        self, base_url: str, api_key: str, transport: httpx.BaseTransport | None = None, timeout: float = 120.0
+        self, base_url: str, api_key: str, transport: httpx.BaseTransport | None = None, timeout: float = 300.0
     ):
         self._http = httpx.Client(
             base_url=base_url.rstrip("/"), headers={"X-API-Key": api_key}, transport=transport, timeout=timeout

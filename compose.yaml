@@ -37,7 +37,7 @@ services:
 
   ui:
     <<: *image
-    command: ["gunicorn", "janett_ai.ui.wsgi:server", "-b", "0.0.0.0:8050"]
+    command: ["gunicorn", "janett_ai.ui.wsgi:server", "-b", "0.0.0.0:8050", "--timeout", "300", "--threads", "4"]
     environment:
       JANETT_API_URL: http://api:8000
       JANETT_API_KEY: ${JANETT_API_KEY:?Set JANETT_API_KEY in .env}

@@ -52,3 +52,20 @@ def test_client_network_error_becomes_api_error():
     with pytest.raises(ApiError) as exc:
         make_client(handler).captures()
     assert exc.value.status == 0
+
+
+def test_client_default_timeout_outlasts_llm_calls():
+    client = ApiClient("http://api", "k")
+    assert client._http.timeout.read == 300
+
+
+def test_compose_gives_gunicorn_room_for_llm_calls():
+    import json
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).parents[2] / "compose.yaml").read_text()
+    (line,) = re.findall(r'command: (\["gunicorn".*\])', text)
+    command = json.loads(line)
+    assert command[command.index("--timeout") + 1] == "300"
+    assert command[command.index("--threads") + 1] == "4"
