@@ -292,3 +292,30 @@ def test_schema_and_docs_not_public(make, path):
     client = make()
     assert TestClient(client.app).get(path).status_code != 200
     assert client.get(path).status_code != 200
+
+
+def test_get_run_returns_score(make):
+    client = make()
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    fetched = client.get(f"/runs/{run['id']}").json()
+    assert fetched["score"] == run["score"]
+    assert any(s["requirement"] == "UC1.4" and s["detected"] == 1 for s in fetched["score"])
+
+
+def test_get_run_uploaded_has_no_score(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
+    uploaded = client.post("/captures", files={"file": ("a.pcap", pcap)}).json()
+    run = _run(client, uploaded["id"])
+    assert "score" not in client.get(f"/runs/{run['id']}").json()
+
+
+def test_list_runs_newest_first(make):
+    client = make()
+    assert client.get("/runs").json() == []
+    cap = _generate(client)["id"]
+    first, second = _run(client, cap)["id"], _run(client, cap)["id"]
+    rows = client.get("/runs").json()
+    assert [r["id"] for r in rows] == [second, first]
+    assert set(rows[0]) == {"id", "capture_id", "created"}
+    assert rows[0]["capture_id"] == cap

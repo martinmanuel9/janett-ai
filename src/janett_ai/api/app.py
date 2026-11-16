@@ -82,7 +82,13 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
             {**v.model_dump(mode="json"), "explanation": store.explanation(run["id"], v.rule_id)}
             for v in run["verdicts"]
         ]
-        return {**run, "verdicts": verdicts}
+        view = {**run, "verdicts": verdicts}
+        _, _, planted = get_capture(run["capture_id"])
+        if planted is not None:
+            named = {(v.rule_id, v.rule_version) for v in run["verdicts"]}
+            rules = [r for r in store.rules() if (r.id, r.version) in named]
+            view["score"] = [s.model_dump() for s in score(run["verdicts"], rules, planted)]
+        return view
 
     def export_rows(run_id: int) -> list[dict]:
         run = run_view(get_run(run_id))
@@ -162,18 +168,20 @@ def create_app(store: Store, provider: Provider, api_key: str, manifest: set[str
     @app.post("/runs")
     def create_run(body: RunRequest) -> dict:
         """Evaluates the approved rules over a capture; returns the run, plus `score` when faults were planted."""
-        _, pcap, planted = get_capture(body.capture_id)
+        _, pcap, _ = get_capture(body.capture_id)
         records = [to_record(d) for d in read_pcap(pcap).datagrams]
         rules = store.approved_rules()
         verdicts = evaluate(rules, records)
-        run = run_view(store.run(store.add_run(body.capture_id, verdicts)))
-        if planted is not None:
-            run["score"] = [s.model_dump() for s in score(verdicts, rules, planted)]
-        return run
+        return run_view(store.run(store.add_run(body.capture_id, verdicts)))
+
+    @app.get("/runs")
+    def list_runs() -> list[dict]:
+        """Lists runs, newest first."""
+        return store.runs()
 
     @app.get("/runs/{run_id}")
     def read_run(run_id: int) -> dict:
-        """Returns a run with its verdicts and any cached explanations."""
+        """Returns a run with its verdicts, cached explanations, and a `score` when faults were planted."""
         return run_view(get_run(run_id))
 
     @app.get("/runs/{run_id}/export.json")

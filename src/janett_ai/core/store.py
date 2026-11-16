@@ -279,6 +279,12 @@ class Store:
         verdicts = [Verdict.model_validate({**dict(r), "packets": json.loads(r["packets"])}) for r in rows]
         return {**dict(head), "verdicts": verdicts}
 
+    def runs(self) -> list[dict]:
+        """Lists runs as `{id, capture_id, created}`, newest first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT id, capture_id, created FROM runs ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+
     def set_explanation(self, run_id: int, rule_id: str, text: str) -> None:
         """Stores or replaces the explanation of one rule's verdict in a run."""
         with self._lock, self._conn:
