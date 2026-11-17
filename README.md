@@ -101,8 +101,10 @@ Janett AI still works, and AI drafting cites only the requirement text.
 ## Check a capture
 
 Janett AI checks a capture by hand, with the AI agent, or both, so you can
-compare a person's review with the agent's. Every check runs on a capture with
-planted faults, which are the ground truth for the scores.
+compare a person's review with the agent's. A hello world or a generated
+capture has planted faults, which are the ground truth for the scores. An
+uploaded capture has none, so its checks show findings without recall or
+precision.
 
 ![The Home page, with a hello world card for each use case](docs/screenshots/home.png)
 
@@ -158,7 +160,7 @@ the API stores it.
 ### Read the rules
 
 **Rules** shows each rule as a plain-language sentence, such as "Declared
-length (bytes) must equal Captured length (bytes).", grouped by use case.
+length (bytes) must equal captured length (bytes).", grouped by use case.
 Filter by use case and status, or search by ID, title, or sentence. To see a
 rule as the API stores it, click **Show JSON**.
 
@@ -173,8 +175,10 @@ edits rules through `PUT /rules/{id}/{version}`.
 **Compare** puts manual review, the AI agent, and the approved rules side by
 side for one capture, with a one-sentence summary for each use case. Click
 **Run approved rules** to fill the third column. To read what a number means
-for that use case, hold the pointer over it. **Export JSON** and
-**Export CSV** download the comparison.
+for that use case, hold the pointer over it or open **Why these scores**.
+**Export JSON** and **Export CSV** download the verdicts of the selected
+rules run, the one that **Run approved rules** made or that you picked from
+the earlier runs. They don't export the comparison.
 
 ## Models
 

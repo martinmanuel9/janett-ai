@@ -238,7 +238,7 @@ the feel of a low-code product and to make every step of the method visible.
   starting point. UC2.3 shows "Coming later" until the generator can plant
   its fault.
 - **D33. Readable rules.** Rules read as plain-language sentences generated
-  from templates, for example "Declared length (bytes) must equal Captured
+  from templates, for example "Declared length (bytes) must equal captured
   length (bytes)." Each rule card shows status, author, requirement, and the
   PDUs it applies to. The JSON sits behind **Show JSON**. The **Rules** page
   filters by use case and status and has a search box.
