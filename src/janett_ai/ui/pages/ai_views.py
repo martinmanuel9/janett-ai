@@ -160,11 +160,12 @@ def _finding_label(finding: dict) -> str:
 def disputed_packets(finding: dict, observations: list[dict]) -> int:
     """Counts the packets of `finding` that the observer disputes with at least one verified citation.
 
-    Each packet counts once, by its final observation of the finding's rule, which is the one from the latest round.
+    Each packet counts once, by its final observation of the finding's rule version, which is the one from the latest round.
     """
     final: dict[int, dict] = {}
     for obs in sorted(observations, key=lambda o: o["round"]):
-        if obs["rule_id"] == finding.get("rule_id") and obs["packet"] in (finding.get("packets") or []):
+        same_rule = (obs["rule_id"], obs["rule_version"]) == (finding.get("rule_id"), finding.get("rule_version"))
+        if same_rule and obs["packet"] in (finding.get("packets") or []):
             final[obs["packet"]] = obs
     return sum(
         1

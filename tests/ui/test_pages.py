@@ -1442,3 +1442,11 @@ def test_home_recall_hover_mentions_inconclusive_only_above_zero():
     _, hover = home._recall(_home_client(agent_run={**run, "score": [{**row, "inconclusive": 2}]}), run)
     assert "nconclusive" not in plain
     assert "2 packets" in hover and "inconclusive" in hover
+
+
+def test_disputed_count_ignores_observations_of_another_rule_version():
+    finding = {"requirement": "UC1.4", "rule_id": "AI-x", "rule_version": 2, "packets": [7], "note": "n"}
+    old = _observation(packet=7, rule_version=1)
+    assert ai_views.disputed_packets(finding, [old]) == 0
+    assert ai_views.disputed_packets(finding, [old, _observation(packet=7, rule_version=2)]) == 1
+    assert "Disputed on" not in text_of(ai_views.findings_view(_run(findings=[finding], observations=[old]), 0))
