@@ -31,7 +31,7 @@ from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
 from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
 from janett_ai.core.skills import parse_skill
-from janett_ai.core.spec import index_pdf, search, spec_indexed
+from janett_ai.core.spec import index_pdf, index_rfcs, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
 
 _log = logging.getLogger(__name__)
@@ -144,6 +144,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            index_rfcs(store)  # two small text files; idempotent by sha256
+        except Exception:  # noqa: BLE001 - a bad index must not stop the app
+            _log.exception("could not index the IPv6 RFCs; running without them")
         if spec_pdf is not None:
             indexing.set()
             threading.Thread(target=index_spec, args=(spec_pdf,), name="spec-index", daemon=True).start()
@@ -597,7 +601,13 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         records, non_dis = records_of(capture)
         ctx = AgentContext(
-            store=store, capture_id=body.capture_id, records=records, non_dis=non_dis, requirement=req, skill=skill
+            store=store,
+            capture_id=body.capture_id,
+            records=records,
+            non_dis=non_dis,
+            requirement=req,
+            skill=skill,
+            protocol=capture["protocol"],
         )
         with agent_lock:
             running = store.running_agent_run()
@@ -747,7 +757,7 @@ def create_app(
             raise HTTPException(409, f"{req_id} is already covered by JANETT")
         if req.drafting == "later":
             raise HTTPException(409, f"{req_id} is not drafted yet")
-        excerpts = search(store, f"{req.title} {req.text}", k=_EXCERPTS)
+        excerpts = search(store, f"{req.title} {req.text}", k=_EXCERPTS, corpus=req.protocol)
         try:
             drafts = draft_rules(provider, req, excerpts)
         except DraftError as exc:

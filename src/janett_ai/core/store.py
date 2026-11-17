@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     PRIMARY KEY (run_id, step)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
+CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, corpus UNINDEXED, text);
 """
 )
 
@@ -159,6 +159,7 @@ class Store:
             self._conn.executescript(_SCHEMA)
             self._allow_retired()
             self._add_columns()
+            self._add_spec_corpus()
             self._seed()
             self._seed_skills()
 
@@ -188,6 +189,18 @@ class Store:
         for table, column, ddl in _ADDED_COLUMNS:
             if column not in {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+    def _add_spec_corpus(self) -> None:
+        """Recreates a `spec_pages` table from before the `corpus` column.
+
+        An FTS5 table can't gain a column. Clearing both corpora's hashes makes the DIS PDF and the RFCs index again.
+        """
+        if "corpus" in {row["name"] for row in self._conn.execute("PRAGMA table_info(spec_pages)")}:
+            return
+        with self._conn:
+            self._conn.execute("DROP TABLE spec_pages")
+            self._conn.execute("CREATE VIRTUAL TABLE spec_pages USING fts5(page UNINDEXED, corpus UNINDEXED, text)")
+            self._conn.execute("DELETE FROM meta WHERE key IN ('spec_sha256', 'rfc_sha256')")
 
     def _seed(self) -> None:
         """Adds each seed requirement and seed rule ID that has no row yet.
@@ -251,25 +264,33 @@ class Store:
 
     # Spec pages
 
-    def replace_spec_pages(self, pages: list[tuple[int, str]]) -> None:
-        """Replaces every indexed spec page with `pages`, given as (1-based page number, text)."""
-        with self._lock, self._conn:
-            self._conn.execute("DELETE FROM spec_pages")
-            self._conn.executemany("INSERT INTO spec_pages (page, text) VALUES (?, ?)", pages)
+    def replace_spec_pages(self, pages: list[tuple[int | str, str]], corpus: str = "dis") -> None:
+        """Replaces the indexed pages of one `corpus` with `pages`, given as (page label, text).
 
-    def search_spec(self, match: str, k: int) -> list[tuple[int, str]]:
-        """Returns up to `k` (page, text) rows for an FTS5 `match` expression, best `bm25` rank first."""
+        A DIS page label is a 1-based page number. An IPv6 label is a section such as `"8200 §3"`.
+        """
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM spec_pages WHERE corpus = ?", (corpus,))
+            self._conn.executemany(
+                "INSERT INTO spec_pages (page, corpus, text) VALUES (?, ?, ?)",
+                [(str(page), corpus, text) for page, text in pages],
+            )
+
+    def search_spec(self, match: str, k: int, corpus: str = "dis") -> list[tuple[int | str, str]]:
+        """Returns up to `k` (page label, text) rows of `corpus` for an FTS5 `match` expression, best `bm25` first."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT page, text FROM spec_pages WHERE spec_pages MATCH ? ORDER BY bm25(spec_pages) LIMIT ?",
-                (match, k),
+                "SELECT page, text FROM spec_pages WHERE spec_pages MATCH ? AND corpus = ? "
+                "ORDER BY bm25(spec_pages) LIMIT ?",
+                (match, corpus, k),
             ).fetchall()
-        return [(int(r["page"]), r["text"]) for r in rows]
+        return [(int(r["page"]) if corpus == "dis" else r["page"], r["text"]) for r in rows]
 
-    def spec_page_count(self) -> int:
-        """Returns the number of indexed spec pages."""
+    def spec_page_count(self, corpus: str = "dis") -> int:
+        """Returns the number of indexed pages in `corpus`."""
         with self._lock:
-            return int(self._conn.execute("SELECT count(*) FROM spec_pages").fetchone()[0])
+            row = self._conn.execute("SELECT count(*) FROM spec_pages WHERE corpus = ?", (corpus,)).fetchone()
+        return int(row[0])
 
     # Captures
 

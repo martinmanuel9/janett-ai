@@ -225,6 +225,7 @@ def test_builtin_skills_seeded_approved(store):
     rows = store.skills()
     assert [(r["name"], r["version"], r["status"]) for r in rows] == [
         ("header-identification", 1, "approved"),
+        ("ipv6-header-check", 1, "approved"),
         ("unique-identification", 1, "approved"),
     ]
     assert all("text" not in r for r in rows)
@@ -238,7 +239,7 @@ def test_skill_seed_adds_new_builtin_to_existing_db(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute("DELETE FROM skills WHERE name = 'unique-identification'")
     s = Store(path)
-    assert [r["name"] for r in s.skills()] == ["header-identification", "unique-identification"]
+    assert [r["name"] for r in s.skills()] == ["header-identification", "ipv6-header-check", "unique-identification"]
     s.close()
 
 

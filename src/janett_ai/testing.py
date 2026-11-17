@@ -1,7 +1,7 @@
 """A deterministic chat provider for demos and browser tests. It needs no model.
 
-`ScriptedChat` replays one happy path for any requirement: propose a rule that catches the requirement's hello
-world fault, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
+`ScriptedChat` replays one happy path for any DIS or IPv6 requirement: propose a rule that catches the requirement's
+hello world fault, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
 results from the messages, so one instance can serve many runs.
 """
 
@@ -27,18 +27,28 @@ _EXTRA_TEMPLATES = {
 }
 
 
+# The IP6.2 hello world overflows Hop Limit and Flow Label, so its script uses the Hop Limit seed rule.
+_PREFERRED_SEEDS = {"IP6.2": "SEED6-HOP-LIMIT"}
+
+
 def rule_template(requirement_id: str) -> dict | None:
-    """Returns a draft rule for `requirement_id`, built from its first seed rule, or None when there's none."""
+    """Returns a draft rule for `requirement_id`, built from a seed rule, or None when there's none.
+
+    An IPv6 draft carries `protocol: "ipv6"`, like a `SEED6-` rule.
+    """
     if requirement_id in _EXTRA_TEMPLATES:
         template = _EXTRA_TEMPLATES[requirement_id]
     else:
-        seed = next((r for r in load_seed_rules() if requirement_id in r.cites), None)
+        preferred = _PREFERRED_SEEDS.get(requirement_id)
+        seeds = [r for r in load_seed_rules() if requirement_id in r.cites]
+        seed = next((r for r in seeds if r.id == preferred), seeds[0] if seeds else None)
         if seed is None:
             return None
         template = {
             "title": seed.title,
             "applies_to": seed.applies_to,
             "kind": seed.kind,
+            "protocol": seed.protocol,
             "params": seed.params.model_dump(),
         }
     slug = re.sub(r"[^a-z0-9]+", "", requirement_id.lower())

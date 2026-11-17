@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from janett_ai.core.drafting import finalize_drafts
 from janett_ai.core.provider import ToolSpec
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import Protocol, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft, Verdict, rule_json_schema
@@ -26,6 +26,7 @@ DEFAULT_ROWS = 20
 MAX_SENDERS = 20
 MAX_TRIAL_PACKETS = 50
 NO_SPEC_NOTE = "The DIS standard isn't mounted, so there's nothing to search."
+NO_RFC_NOTE = "The IPv6 RFCs aren't indexed yet, so there's nothing to search."
 _OPS = ("eq", "ne", "lt", "gt", "in")
 
 
@@ -43,6 +44,7 @@ class AgentContext:
     trials: dict[tuple[str, int], Verdict] = field(default_factory=dict)
     findings: list[Finding] | None = None
     summary: str = ""
+    protocol: Protocol = "dis"
 
 
 class ToolError(Exception):
@@ -66,13 +68,14 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "capture_summary": _spec(
         "capture_summary",
-        "Summarize the capture: packet counts, PDU types, senders, exercise IDs, protocol versions, time range.",
+        "Summarize the capture: packet counts, senders, and time range. DIS adds PDU types, exercise IDs, and protocol versions. IPv6 adds next-header counts and the multicast-source count.",
         {},
         [],
     ),
     "query_packets": _spec(
         "query_packets",
-        "Return packet records that match all filters. Each row has an index. Valid fields: " + ", ".join(FIELDS) + ".",
+        "Return packet records that match all filters. Each row has an index. "
+        "The valid fields depend on the capture's protocol; an unknown field returns an error that lists them.",
         {
             "where": {
                 "type": "array",
@@ -94,7 +97,8 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "search_spec": _spec(
         "search_spec",
-        "Search the DIS standard for pages that match the words of the query.",
+        "Search the protocol's specification for passages that match the words of the query: "
+        "the DIS standard for DIS captures, RFC 8200 and RFC 4291 for IPv6 captures.",
         {"query": {"type": "string", "description": "Search words."}},
         ["query"],
     ),
@@ -155,7 +159,9 @@ def _list_requirements(ctx: AgentContext, _args: dict) -> dict:
     others = set(ctx.skill.covers) - {target.id}
     return {
         "target": {"id": target.id, "title": target.title, "text": target.text},
-        "context": [{"id": r.id, "title": r.title, "text": r.text} for r in load_requirements() if r.id in others],
+        "context": [
+            {"id": r.id, "title": r.title, "text": r.text} for r in load_requirements(ctx.protocol) if r.id in others
+        ],
         "note": f"Check {target.id} only. The context requirements are for reference.",
     }
 
@@ -164,15 +170,26 @@ def _capture_summary(ctx: AgentContext, _args: dict) -> dict:
     records = ctx.records
     senders = Counter(r["src"] for r in records)
     stamps = [r["ts_ns"] for r in records if r["ts_ns"] is not None]
+    common = {
+        "senders": [{"src": src, "packets": n} for src, n in senders.most_common(MAX_SENDERS)],
+        "first_ts_ns": min(stamps, default=None),
+        "last_ts_ns": max(stamps, default=None),
+    }
+    if ctx.protocol == "ipv6":
+        return {
+            "ipv6_packets": len(records),
+            "non_ipv6": ctx.non_dis,
+            "next_headers": _counts(records, "next_header"),
+            "multicast_sources": sum(1 for r in records if r["src_is_multicast"] == 1),
+            **common,
+        }
     return {
         "dis_packets": len(records),
         "non_dis": ctx.non_dis,
         "pdu_types": _counts(records, "pdu_type"),
-        "senders": [{"src": src, "packets": n} for src, n in senders.most_common(MAX_SENDERS)],
         "exercise_ids": _counts(records, "exercise_id"),
         "protocol_versions": _counts(records, "protocol_version"),
-        "first_ts_ns": min(stamps, default=None),
-        "last_ts_ns": max(stamps, default=None),
+        **common,
     }
 
 
@@ -197,7 +214,7 @@ def _matches(record: dict, flt: dict) -> bool:
             return actual > value
 
 
-def _parse_filters(raw: Any) -> list[dict]:
+def _parse_filters(raw: Any, fields: dict) -> list[dict]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -205,8 +222,8 @@ def _parse_filters(raw: Any) -> list[dict]:
     for flt in raw:
         if not isinstance(flt, dict) or not {"field", "op", "value"} <= flt.keys():
             raise ToolError("each filter needs field, op, and value")
-        if flt["field"] not in FIELDS:
-            raise ToolError(f"unknown field {flt['field']!r}; valid fields are {list(FIELDS)}")
+        if flt["field"] not in fields:
+            raise ToolError(f"unknown field {flt['field']!r}; valid fields are {list(fields)}")
         if flt["op"] not in _OPS:
             raise ToolError(f"unknown op {flt['op']!r}; valid ops are {list(_OPS)}")
         if flt["op"] == "in" and not isinstance(flt["value"], list):
@@ -217,14 +234,15 @@ def _parse_filters(raw: Any) -> list[dict]:
 
 
 def _query_packets(ctx: AgentContext, args: dict) -> dict:
-    filters = _parse_filters(args.get("where"))
+    known = fields_for(ctx.protocol)
+    filters = _parse_filters(args.get("where"), known)
     fields = args.get("fields")
     if fields is not None:
         if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
             raise ToolError("fields must be a list of field names")
-        unknown = [f for f in fields if f not in FIELDS]
+        unknown = [f for f in fields if f not in known]
         if unknown:
-            raise ToolError(f"unknown fields {unknown}; valid fields are {list(FIELDS)}")
+            raise ToolError(f"unknown fields {unknown}; valid fields are {list(known)}")
     limit = args.get("limit", DEFAULT_ROWS)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_ROWS:
         raise ToolError(f"limit must be an integer from 1 to {MAX_ROWS}")
@@ -232,7 +250,7 @@ def _query_packets(ctx: AgentContext, args: dict) -> dict:
         matched = [r for r in ctx.records if all(_matches(r, f) for f in filters)]
     except TypeError as exc:
         raise ToolError(f"a filter compares values of different types: {exc}") from exc
-    keep = ["index", *[f for f in fields if f != "index"]] if fields else list(FIELDS)
+    keep = ["index", *[f for f in fields if f != "index"]] if fields else list(known)
     return {"matched": len(matched), "rows": [{k: r[k] for k in keep} for r in matched[:limit]]}
 
 
@@ -240,14 +258,21 @@ def _search_spec(ctx: AgentContext, args: dict) -> dict:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ToolError("query must be a non-empty string")
-    if not spec_indexed(ctx.store):
+    corpus = "ipv6" if ctx.protocol == "ipv6" else "dis"
+    excerpts = search(ctx.store, query, 5, corpus)
+    if not excerpts and corpus == "dis" and not spec_indexed(ctx.store):
         return {"excerpts": [], "note": NO_SPEC_NOTE}
-    return {"excerpts": [{"page": e.page, "text": e.text} for e in search(ctx.store, query, 5)]}
+    if not excerpts and corpus == "ipv6" and not ctx.store.spec_page_count("ipv6"):
+        return {"excerpts": [], "note": NO_RFC_NOTE}
+    return {"excerpts": [{"page": e.page, "text": e.text} for e in excerpts]}
 
 
 def _propose_rule(ctx: AgentContext, args: dict) -> dict:
     try:
-        draft = RuleDraft.model_validate(args.get("rule"))
+        rule_args = args.get("rule")
+        if isinstance(rule_args, dict):
+            rule_args = {**rule_args, "protocol": ctx.protocol}  # the run's capture decides the protocol
+        draft = RuleDraft.model_validate(rule_args)
     except ValidationError as exc:
         raise ToolError(f"invalid rule: {exc}") from exc
     if draft.kind not in ctx.skill.rule_kinds:
@@ -267,7 +292,7 @@ def _trial_run(ctx: AgentContext, args: dict) -> dict:
     if rule is None:
         raise ToolError(f"rule {rule_id!r} wasn't proposed in this run; call propose_rule first")
     # The store keeps the draft. A trial needs an approved copy that nothing stores.
-    (verdict,) = evaluate([rule.model_copy(update={"status": "approved"})], ctx.records)
+    (verdict,) = evaluate([rule.model_copy(update={"status": "approved"})], ctx.records, ctx.protocol)
     ctx.trials[(rule.id, rule.version)] = verdict
     return {
         "provisional": True,

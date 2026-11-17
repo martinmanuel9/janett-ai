@@ -184,3 +184,21 @@ def test_draft_schema_constrains_params_with_refs():
 
     refs = set(_refs(drafting._DRAFT_SCHEMA))
     assert {"#/$defs/FieldParams", "#/$defs/CrossFieldParams", "#/$defs/UniquenessParams"} <= refs
+
+
+def test_draft_ipv6_uses_ipv6_fields_and_labels_rfc_sections():
+    hop = {
+        "id": "AI-IP6.2-hop",
+        "title": "Hop limit is 0 to 255",
+        "cites": ["IP6.2"],
+        "applies_to": None,
+        "kind": "field",
+        "protocol": "ipv6",
+        "params": {"field": "hop_limit", "op": "range", "value": [0, 255]},
+    }
+    provider = FakeProvider([{"rules": [hop]}])
+    (rule,) = draft_rules(provider, REQS["IP6.2"], [SpecExcerpt("8200 §3", "Hop Limit 8-bit")])
+    assert rule.protocol == "ipv6"
+    system, user = provider.calls[0][:2]
+    assert "IPv6" in system and "hop_limit" in system and "pdu_type" not in system
+    assert "[8200 §3]" in user

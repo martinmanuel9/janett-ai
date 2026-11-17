@@ -42,3 +42,28 @@ def test_scripted_chat_reads_its_delay(monkeypatch):
     assert ScriptedChat().delay_s == 0.5
     monkeypatch.delenv("JANETT_SCRIPTED_DELAY_S")
     assert ScriptedChat().delay_s == 0
+
+
+def test_scripted_chat_finds_the_ip6_2_hello_world_from_a_failing_trial(ctx6):
+    from janett_ai.core.ipv6.generate import ipv6_hello_world
+    from janett_ai.core.score import score_findings
+
+    *_, planted = ipv6_hello_world("IP6.2")
+    steps = []
+    result = run_agent(ScriptedChat(delay_s=0), ctx6, lambda kind, content: steps.append((kind, content)))
+    assert result.status == "done", result
+    tools = [c for k, c in steps if k == "tool"]
+    assert [c["name"] for c in tools] == ["propose_rule", "trial_run", "finish"]
+    assert [c["result"].get("error") for c in tools] == [None, None, None]
+    assert tools[1]["result"]["outcome"] == "fail"
+    (finding,) = result.findings
+    assert finding.packets == tools[1]["result"]["packets"]
+    (row,) = score_findings(result.findings, planted)
+    assert row.recall == 1.0 and row.false_alarms == 0
+
+
+def test_scripted_ipv6_templates_are_ipv6_rules():
+    template = rule_template("IP6.2")
+    assert template["protocol"] == "ipv6"
+    assert template["params"]["field"] == "hop_limit"
+    assert rule_template("UC1.4").get("protocol", "dis") == "dis"

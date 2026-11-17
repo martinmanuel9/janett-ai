@@ -24,11 +24,13 @@ def _skill(**over) -> dict:
 
 def test_builtin_skills_parse():
     skills = {s.name: s for s in load_builtin_skills()}
-    assert list(skills) == ["header-identification", "unique-identification"]
+    assert list(skills) == ["header-identification", "ipv6-header-check", "unique-identification"]
     assert skills["header-identification"].covers == ["UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC1.5"]
     assert skills["header-identification"].rule_kinds == ["field", "cross_field", "uniqueness"]
     assert skills["unique-identification"].covers == ["UC2.1", "UC2.2"]
     assert skills["unique-identification"].rule_kinds == ["uniqueness", "field"]
+    assert skills["ipv6-header-check"].covers == ["IP6.1", "IP6.2", "IP6.3", "IP6.4", "IP6.5"]
+    assert skills["ipv6-header-check"].rule_kinds == ["field", "cross_field"]
     assert all(s.tools == _ALL_TOOLS for s in skills.values())
 
 
@@ -99,3 +101,20 @@ def test_rejects_unterminated_or_invalid_frontmatter():
         parse_skill("---\n- a list\n---\nbody")
     with pytest.raises(ValueError, match="covers"):
         parse_skill("---\nname: demo\ndescription: d\ncovers: [UC9.9]\ntools: [finish]\nrule_kinds: [field]\n---\nb")
+
+
+def test_ipv6_skill_is_seeded_approved_and_covers_ip6_requirements(tmp_path):
+    from janett_ai.core.store import Store
+
+    store = Store(tmp_path / "t.db")
+    for requirement_id in ("IP6.1", "IP6.2", "IP6.3", "IP6.4", "IP6.5"):
+        skill, version = store.approved_skill_for(requirement_id)
+        assert (skill.name, version) == ("ipv6-header-check", 1)
+    assert store.approved_skill_for("UC1.4")[0].name == "header-identification"
+    store.close()
+
+
+def test_ipv6_skill_teaches_the_derived_fields_and_missing_values():
+    skill = next(s for s in load_builtin_skills() if s.name == "ipv6-header-check")
+    for term in ("src_is_multicast", "final_next_header", "upper_protocol", "never a pass"):
+        assert term in skill.body

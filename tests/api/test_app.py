@@ -624,6 +624,7 @@ def test_list_and_read_skills(make):
     rows = client.get("/skills").json()
     assert [(r["name"], r["version"], r["status"]) for r in rows] == [
         ("header-identification", 1, "approved"),
+        ("ipv6-header-check", 1, "approved"),
         ("unique-identification", 1, "approved"),
     ]
     one = client.get("/skills/header-identification/1").json()
@@ -1212,3 +1213,18 @@ def test_dis_upload_with_udp_on_other_ports_keeps_its_200(tmp_path):
         assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
     finally:
         store.close()
+
+
+def test_ipv6_agent_run_evaluates_trials_as_ipv6(make):
+    from janett_ai.testing import ScriptedChat
+
+    client = make(chat=ScriptedChat(delay_s=0))
+    cap = client.post("/captures/hello-world/IP6.2").json()
+    r = _start_agent(client, cap["id"], requirement_id="IP6.2")
+    assert r.status_code == 202, r.text
+    run = _wait_agent(client, r.json()["id"])
+    assert run["status"] == "done", run
+    (row,) = [s for s in run["score"] if s["requirement"] == "IP6.2"]
+    assert row["recall"] == 1.0
+    (rule,) = [x for x in client.store.rules() if x.author == "llm"]
+    assert rule.protocol == "ipv6"

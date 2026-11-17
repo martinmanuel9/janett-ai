@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from janett_ai.core.provider import Provider, ProviderError
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import Protocol, fields_for
 from janett_ai.core.requirements import Requirement
 from janett_ai.core.rules.model import Rule, RuleDraft, Verdict
 from janett_ai.core.spec import SpecExcerpt
@@ -19,7 +19,7 @@ from janett_ai.core.spec import SpecExcerpt
 MAX_EXPLAIN_RECORDS = 5
 
 DRAFT_SYSTEM = """\
-You draft declarative conformance rules for DIS (IEEE 1278.1) network captures.
+You draft declarative conformance rules for {protocol_name} network captures.
 A rule must be checkable from the header fields of a single datagram, or from
 groupings across records. Do not draft rules that need payload parsing or a
 state machine. Prefer the simplest kind that expresses the requirement.
@@ -39,7 +39,17 @@ Rule kinds, one example each:
 
 `applies_to` is a non-empty list of PDU type numbers, or null for all PDUs. Cite the
 requirement ID in `cites`. Return {{"rules": [...]}} and nothing else.
-"""
+{protocol_note}"""
+
+_PROTOCOL_NAMES = {"dis": "DIS (IEEE 1278.1)", "ipv6": "IPv6 (RFC 8200 and RFC 4291)"}
+_PROTOCOL_NOTES = {
+    "dis": "",
+    "ipv6": (
+        "\nThe examples above use DIS fields. For IPv6, use the record fields listed above and omit `applies_to`.\n"
+        "A field that is None in a record is never a pass, so a rule must not treat a missing value as conforming.\n"
+        "Use the derived fields where they fit: `src_is_multicast`, `final_next_header`, and `upper_protocol`.\n"
+    ),
+}
 
 DRAFT_USER = """\
 Requirement {id}: {title}
@@ -132,11 +142,12 @@ class Critique(BaseModel):
 def _format_excerpts(excerpts: list[SpecExcerpt]) -> str:
     if not excerpts:
         return "(none)"
-    return "\n\n".join(f"[p. {e.page}]\n{e.text}" for e in excerpts)
+    # A DIS page is a number; an RFC section label such as "8200 §3" says what it is.
+    return "\n\n".join(f"[{f'p. {e.page}' if isinstance(e.page, int) else e.page}]\n{e.text}" for e in excerpts)
 
 
-def _format_fields() -> str:
-    return "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in FIELDS.items())
+def _format_fields(protocol: Protocol) -> str:
+    return "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in fields_for(protocol).items())
 
 
 def _parse_rules(response: dict) -> list[RuleDraft]:
@@ -187,7 +198,11 @@ def draft_rules(provider: Provider, requirement: Requirement, excerpts: list[Spe
     """
     if requirement.drafting == "later":
         raise ValueError(f"{requirement.id} is not drafted yet (drafting == 'later')")
-    system = DRAFT_SYSTEM.format(fields=_format_fields())
+    system = DRAFT_SYSTEM.format(
+        protocol_name=_PROTOCOL_NAMES[requirement.protocol],
+        fields=_format_fields(requirement.protocol),
+        protocol_note=_PROTOCOL_NOTES[requirement.protocol],
+    )
     user = DRAFT_USER.format(
         id=requirement.id, title=requirement.title, text=requirement.text, excerpts=_format_excerpts(excerpts)
     )

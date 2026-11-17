@@ -186,17 +186,19 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
         target = result.get("target") or {}
         return f"Read the target requirement: {target.get('id')}, {target.get('title')}"
     if name == "capture_summary":
-        return (
-            f"Looked at the capture: {result.get('dis_packets')} DIS packets "
-            f"from {len(result.get('senders') or [])} senders"
+        label, count = (
+            ("IPv6", result.get("ipv6_packets")) if "ipv6_packets" in result else ("DIS", result.get("dis_packets"))
         )
+        return f"Looked at the capture: {count} {label} packets from {len(result.get('senders') or [])} senders"
     if name == "query_packets":
         return f"Searched the packets: {result.get('matched')} match {_conditions(arguments)}"
     if name == "search_spec":
         if result.get("note") and not result.get("excerpts"):
             return "Tried to search the DIS standard, but it isn't mounted"
         found = len(result.get("excerpts") or [])
-        return f"Searched the DIS standard for “{arguments.get('query', '')}”: {_plural(found, 'excerpt')}"
+        sections = [str(e.get("page")) for e in result.get("excerpts") or [] if isinstance(e.get("page"), str)]
+        source = "the IPv6 RFCs" if sections else "the DIS standard"
+        return f"Searched {source} for “{arguments.get('query', '')}”: {_plural(found, 'excerpt')}"
     if name == "propose_rule":
         title = (arguments.get("rule") or {}).get("title", "")
         return f"Proposed rule {result.get('rule_id')}: {title}"

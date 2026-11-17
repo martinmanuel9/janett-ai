@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for
 from janett_ai.core.provider import ChatProvider, ProviderError
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
 
 MAX_STEPS = 15
@@ -18,7 +18,9 @@ START_MESSAGE = "Start. Check the capture against the target requirement."
 NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
 BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
 
-PREAMBLE = """You are a DIS conformance analyst.
+PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
+
+PREAMBLE = """You are a {protocol} conformance analyst.
 Work only on the target requirement.
 Use the tools, and never guess packet numbers.
 Every finding must name a rule you trial-ran that failed.
@@ -34,9 +36,9 @@ class AgentResult(BaseModel):
 
 def system_prompt(ctx: AgentContext) -> str:
     req = ctx.requirement
-    fields = "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in FIELDS.items())
+    fields = "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in fields_for(ctx.protocol).items())
     return (
-        f"{PREAMBLE}\n\n{ctx.skill.body}\n\n"
+        f"{PREAMBLE.format(protocol=PROTOCOL_NAMES[ctx.protocol])}\n\n{ctx.skill.body}\n\n"
         f"Target requirement {req.id}: {req.title}\n{req.text}\n\n"
         f"Record fields:\n{fields}"
     )

@@ -1,9 +1,11 @@
 import pytest
 
 from janett_ai.core.agent.tools import TOOL_SPECS, call_tool, tools_for
+from janett_ai.core.ipv6.fields import IPV6_FIELDS
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import load_seed_rules
 from janett_ai.core.skills import AGENT_TOOLS, load_builtin_skills
+from janett_ai.core.spec import index_rfcs
 
 SKILL = next(s for s in load_builtin_skills() if s.name == "header-identification")
 REQ = next(r for r in load_requirements() if r.id == "UC1.4")
@@ -147,3 +149,75 @@ def test_unknown_tool_is_error(ctx):
 )
 def test_call_tool_never_raises(ctx, name, args):
     assert "error" in call_tool(ctx, name, args) or name in ("list_requirements", "capture_summary", "query_packets")
+
+
+def test_ipv6_query_packets_rejects_a_dis_field(ctx6):
+    out = call_tool(ctx6, "query_packets", {"where": [{"field": "pdu_type", "op": "eq", "value": 1}]})
+    assert "unknown field" in out["error"] and "hop_limit" in out["error"]
+    out = call_tool(ctx6, "query_packets", {"fields": ["pdu_type"]})
+    assert "hop_limit" in out["error"]
+
+
+def test_ipv6_query_packets_filters_on_ipv6_fields(ctx6):
+    out = call_tool(ctx6, "query_packets", {"where": [{"field": "hop_limit", "op": "gt", "value": 255}]})
+    assert out["matched"] == 1
+    assert set(out["rows"][0]) == set(IPV6_FIELDS)
+
+
+def test_ipv6_capture_summary(ctx6):
+    out = call_tool(ctx6, "capture_summary", {})
+    assert out["ipv6_packets"] == len(ctx6.records)
+    assert "dis_packets" not in out
+    assert sum(out["next_headers"].values()) == len(ctx6.records)
+    assert out["multicast_sources"] == 0
+
+
+def test_ipv6_capture_summary_counts_multicast_sources(ctx6):
+    ctx6.records[0] = {**ctx6.records[0], "src_is_multicast": 1}
+    ctx6.records[1] = {**ctx6.records[1], "src_is_multicast": None}
+    assert call_tool(ctx6, "capture_summary", {})["multicast_sources"] == 1
+
+
+def test_ipv6_propose_rule_stores_the_protocol(ctx6):
+    rule = {
+        "id": "AI-hop",
+        "title": "Hop limit is 0 to 255",
+        "cites": ["IP6.2"],
+        "applies_to": None,
+        "kind": "field",
+        "params": {"field": "hop_limit", "op": "range", "value": [0, 255]},
+    }
+    out = call_tool(ctx6, "propose_rule", {"rule": rule})
+    assert "rule_id" in out, out
+    (stored,) = [r for r in ctx6.store.rules() if r.id == out["rule_id"]]
+    assert stored.protocol == "ipv6"
+    trial = call_tool(ctx6, "trial_run", {"rule_id": out["rule_id"]})
+    assert trial["outcome"] == "fail" and trial["failed"] == 1
+
+
+def test_ipv6_propose_rule_rejects_a_dis_field(ctx6):
+    rule = {
+        "id": "AI-bad",
+        "title": "x",
+        "cites": ["IP6.2"],
+        "applies_to": None,
+        "kind": "field",
+        "params": {"field": "pdu_type", "op": "eq", "value": 1},
+    }
+    assert "unknown field" in call_tool(ctx6, "propose_rule", {"rule": rule})["error"]
+
+
+def test_ipv6_search_spec_uses_the_rfc_corpus(ctx6):
+    index_rfcs(ctx6.store)
+    out = call_tool(ctx6, "search_spec", {"query": "Hop Limit"})
+    assert out["excerpts"] and out["excerpts"][0]["page"].startswith(("8200 §", "4291 §"))
+
+
+def test_ipv6_search_spec_before_the_rfcs_are_indexed(ctx6):
+    out = call_tool(ctx6, "search_spec", {"query": "Hop Limit"})
+    assert out["excerpts"] == [] and "RFC" in out["note"]
+
+
+def test_ipv6_list_requirements_shows_ipv6_context(ctx6):
+    out = call_tool(ctx6, "list_requirements", {})
+    assert [r["id"] for r in out["context"]] == ["IP6.1", "IP6.3", "IP6.4", "IP6.5"]
