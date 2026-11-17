@@ -221,6 +221,20 @@ def test_draft_uses_spec_excerpts(make):
     assert len(client.provider.calls) == 2
 
 
+def test_edit_keeps_an_ipv6_rules_protocol(make):
+    client = make()
+    (rule,) = [r for r in client.get("/rules", params={"protocol": "ipv6"}).json() if r["cites"] == ["IP6.2"]][:1]
+    body = {k: rule[k] for k in ("id", "title", "cites", "applies_to", "kind", "params")}  # no "protocol"
+    r = client.put(f"/rules/{rule['id']}/{rule['version']}", json={**body, "title": "renamed"})
+    assert r.status_code == 200
+    assert (r.json()["protocol"], r.json()["title"]) == ("ipv6", "renamed")
+    r = client.put(f"/rules/{rule['id']}/{rule['version']}", json={**body, "protocol": "dis"})
+    assert r.status_code == 422
+    assert "can't change its protocol" in r.text
+    r = client.put(f"/rules/{rule['id']}/{rule['version']}", json={**body, "kind": "nope"})
+    assert r.status_code == 422
+
+
 def test_approve_twice(make):
     client = make([{"rules": [_rule()]}, CRITIQUE])
     client.post("/requirements/UC1.5/draft")

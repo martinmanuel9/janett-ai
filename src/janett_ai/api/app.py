@@ -11,9 +11,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, UploadFile
+from fastapi import Body, Depends, FastAPI, Form, Header, HTTPException, Query, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Discriminator, Field, Tag
+from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
 from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult, run_agent
@@ -819,12 +820,22 @@ def create_app(
         return change_status(rule_id, version, "retired")
 
     @app.put("/rules/{rule_id}/{version}")
-    def edit_rule(rule_id: str, version: int, body: RuleDraft) -> dict:
-        """Edits a rule; editing an approved or retired rule stores a new draft version. Returns the stored rule."""
+    def edit_rule(rule_id: str, version: int, body: Annotated[dict, Body()]) -> dict:
+        """Edits a rule; editing an approved or retired rule stores a new draft version. Returns the stored rule.
+
+        The body is a `RuleDraft`. A rule keeps its protocol: a body without `protocol` uses the rule's,
+        and a body with another protocol gets a 422.
+        """
         current = next((r for r in store.rules() if r.id == rule_id and r.version == version), None)
         if current is None:
             raise HTTPException(404, f"no rule {rule_id} version {version}")
-        rule = Rule(**body.model_dump(), version=version, status="draft", author=current.author)
+        if body.get("protocol", current.protocol) != current.protocol:
+            raise HTTPException(422, f"{rule_id} is a {current.protocol} rule; an edit can't change its protocol")
+        try:
+            draft = RuleDraft.for_protocol(body, current.protocol)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors(include_url=False)) from exc
+        rule = Rule(**draft.model_dump(), version=version, status="draft", author=current.author)
         return rule_view(store.edit_rule(rule_id, version, rule))
 
     def skill_view(item: dict) -> dict:
