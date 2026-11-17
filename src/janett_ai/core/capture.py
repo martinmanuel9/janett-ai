@@ -82,6 +82,11 @@ def parse_dis_ports(text: str) -> frozenset[int]:
     return frozenset(ports)
 
 
+def looks_like_pcap(data: bytes) -> bool:
+    """Returns True when `data` starts with a classic pcap or pcapng magic number."""
+    return data[:4] in _MAGICS or data[:4] == _PCAPNG_MAGIC
+
+
 def is_dis(datagram: Datagram, ports: frozenset[int] = DEFAULT_DIS_PORTS) -> bool:
     """Returns True when the source port or the destination port of `datagram` is in `ports`.
 

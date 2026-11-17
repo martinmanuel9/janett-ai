@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from janett_ai.core.generate import PlantedFault
+from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.records import Protocol
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
@@ -59,7 +60,10 @@ CREATE TABLE IF NOT EXISTS captures (
     name TEXT NOT NULL,
     pcap BLOB NOT NULL,
     planted TEXT,
-    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    protocol TEXT NOT NULL DEFAULT 'dis',
+    format TEXT NOT NULL DEFAULT 'pcap',
+    labels TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
@@ -75,7 +79,8 @@ CREATE TABLE IF NOT EXISTS verdicts (
     checked INTEGER NOT NULL,
     failed INTEGER NOT NULL,
     packets TEXT NOT NULL,
-    detail TEXT NOT NULL
+    detail TEXT NOT NULL,
+    not_evaluated INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS explanations (
     run_id INTEGER NOT NULL REFERENCES runs (id),
@@ -124,6 +129,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, text);
 """
 )
 
+# Columns that slice 4 added; a database from slice 3 lacks them.
+_ADDED_COLUMNS = (
+    ("captures", "protocol", "TEXT NOT NULL DEFAULT 'dis'"),
+    ("captures", "format", "TEXT NOT NULL DEFAULT 'pcap'"),
+    ("captures", "labels", "TEXT"),
+    ("verdicts", "not_evaluated", "INTEGER NOT NULL DEFAULT 0"),
+)
+
 # Each status's only allowed next status. `retired` is terminal.
 _NEXT_STATUS = {"draft": "reviewed", "reviewed": "approved", "approved": "retired"}
 _FROZEN = ("approved", "retired")
@@ -145,6 +158,7 @@ class Store:
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(_SCHEMA)
             self._allow_retired()
+            self._add_columns()
             self._seed()
             self._seed_skills()
 
@@ -169,9 +183,18 @@ class Store:
         finally:
             self._conn.execute("PRAGMA foreign_keys = ON")
 
+    def _add_columns(self) -> None:
+        """Adds each slice 4 column that an older database lacks."""
+        for table, column, ddl in _ADDED_COLUMNS:
+            if column not in {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
     def _seed(self) -> None:
-        if self._conn.execute("SELECT 1 FROM rules LIMIT 1").fetchone():
-            return
+        """Adds each seed requirement and seed rule ID that has no row yet.
+
+        A rule ID that has any row, even a retired or edited one, is left alone.
+        A database from slice 3 therefore gains the IPv6 seeds and keeps its DIS rules as they are.
+        """
         with self._conn:
             for r in load_requirements():
                 self._conn.execute(
@@ -179,7 +202,8 @@ class Store:
                     (r.id, r.group, r.title, r.text, r.drafting),
                 )
             for rule in load_seed_rules():
-                self._insert_rule(rule.model_copy(update={"status": "approved"}))
+                if self._conn.execute("SELECT 1 FROM rules WHERE id = ?", (rule.id,)).fetchone() is None:
+                    self._insert_rule(rule.model_copy(update={"status": "approved"}))
 
     def _seed_skills(self) -> None:
         """Adds each built-in skill that has no row yet as approved version 1."""
@@ -249,12 +273,27 @@ class Store:
 
     # Captures
 
-    def add_capture(self, name: str, pcap: bytes, planted: list[PlantedFault] | None) -> int:
-        """Stores a capture with its optional planted-fault ground truth and returns its ID."""
+    def add_capture(
+        self,
+        name: str,
+        pcap: bytes,
+        planted: list[PlantedFault] | None,
+        *,
+        protocol: Protocol = "dis",
+        format: str = "pcap",
+        labels: Labels | None = None,
+    ) -> int:
+        """Stores a capture and returns its ID.
+
+        `pcap` holds the uploaded bytes, whether `format` is `"pcap"` or `"csv"`.
+        Ground truth is `planted` faults, `labels` from a CSV, or neither.
+        """
         planted_json = None if planted is None else json.dumps([p.model_dump(mode="json") for p in planted])
+        labels_json = None if labels is None else labels.model_dump_json()
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO captures (name, pcap, planted) VALUES (?, ?, ?)", (name, pcap, planted_json)
+                "INSERT INTO captures (name, pcap, planted, protocol, format, labels) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, pcap, planted_json, protocol, format, labels_json),
             )
         return int(cur.lastrowid)  # type: ignore[arg-type]
 
@@ -266,6 +305,29 @@ class Store:
             raise KeyError(f"no capture {capture_id}")
         return row["name"], bytes(row["pcap"]), _planted(row["planted"])
 
+    def capture_row(self, capture_id: int) -> dict:
+        """Returns a capture as `{name, pcap, planted, protocol, format, labels}`."""
+        return self._capture(capture_id, with_bytes=True)
+
+    def capture_info(self, capture_id: int) -> dict:
+        """Returns `capture_row` without the `pcap` bytes."""
+        return self._capture(capture_id, with_bytes=False)
+
+    def _capture(self, capture_id: int, with_bytes: bool) -> dict:
+        columns = "name, planted, protocol, format, labels" + (", pcap" if with_bytes else "")
+        with self._lock:
+            row = self._conn.execute(f"SELECT {columns} FROM captures WHERE id = ?", (capture_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"no capture {capture_id}")
+        info = {
+            "name": row["name"],
+            "planted": _planted(row["planted"]),
+            "protocol": row["protocol"],
+            "format": row["format"],
+            "labels": _labels(row["labels"]),
+        }
+        return {**info, "pcap": bytes(row["pcap"])} if with_bytes else info
+
     def planted(self, capture_id: int) -> list[PlantedFault] | None:
         """Returns a capture's planted faults without loading its pcap bytes."""
         with self._lock:
@@ -275,13 +337,30 @@ class Store:
         return _planted(row["planted"])
 
     def captures(self) -> list[dict]:
-        """Lists captures without their bytes, oldest first."""
+        """Lists captures without their bytes, oldest first.
+
+        Each item has `id`, `name`, `created`, `size`, `protocol`, `format`, `has_planted`,
+        `labeled`, and `fault_kinds`, the distinct planted fault names in order.
+        """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, name, created, length(pcap) AS size, planted IS NOT NULL AS has_planted "
-                "FROM captures ORDER BY id"
+                "SELECT id, name, created, length(pcap) AS size, planted, protocol, format, "
+                "labels IS NOT NULL AS labeled FROM captures ORDER BY id"
             ).fetchall()
-        return [{**dict(r), "has_planted": bool(r["has_planted"])} for r in rows]
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "created": r["created"],
+                "size": r["size"],
+                "protocol": r["protocol"],
+                "format": r["format"],
+                "has_planted": r["planted"] is not None,
+                "labeled": bool(r["labeled"]),
+                "fault_kinds": list(dict.fromkeys(p.fault for p in _planted(r["planted"]) or [])),
+            }
+            for r in rows
+        ]
 
     # Manual reviews
 
@@ -370,7 +449,7 @@ class Store:
             rows = self._conn.execute(sql + " ORDER BY id, version", args).fetchall()
         return [_to_rule(r) for r in rows]
 
-    def approved_rules(self, protocol: Protocol = "dis") -> list[Rule]:
+    def approved_rules(self, protocol: Protocol) -> list[Rule]:
         """Returns the latest approved version of each `protocol` rule ID that isn't retired.
 
         A rule ID whose latest approved or retired version is retired is left out,
@@ -547,10 +626,21 @@ class Store:
             cur = self._conn.execute("INSERT INTO runs (capture_id) VALUES (?)", (capture_id,))
             run_id = int(cur.lastrowid)  # type: ignore[arg-type]
             self._conn.executemany(
-                "INSERT INTO verdicts (run_id, rule_id, rule_version, outcome, checked, failed, packets, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO verdicts "
+                "(run_id, rule_id, rule_version, outcome, checked, failed, packets, detail, not_evaluated) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    (run_id, v.rule_id, v.rule_version, v.outcome, v.checked, v.failed, json.dumps(v.packets), v.detail)
+                    (
+                        run_id,
+                        v.rule_id,
+                        v.rule_version,
+                        v.outcome,
+                        v.checked,
+                        v.failed,
+                        json.dumps(v.packets),
+                        v.detail,
+                        v.not_evaluated,
+                    )
                     for v in verdicts
                 ],
             )
@@ -563,7 +653,7 @@ class Store:
             if head is None:
                 raise KeyError(f"no run {run_id}")
             rows = self._conn.execute(
-                "SELECT rule_id, rule_version, outcome, checked, failed, packets, detail "
+                "SELECT rule_id, rule_version, outcome, checked, failed, packets, detail, not_evaluated "
                 "FROM verdicts WHERE run_id = ? ORDER BY id",
                 (run_id,),
             ).fetchall()
@@ -615,6 +705,10 @@ class Store:
 
 def _planted(text: str | None) -> list[PlantedFault] | None:
     return None if text is None else [PlantedFault.model_validate(p) for p in json.loads(text)]
+
+
+def _labels(text: str | None) -> Labels | None:
+    return None if text is None else Labels.model_validate_json(text)
 
 
 def _to_rule(row: sqlite3.Row) -> Rule:

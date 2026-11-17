@@ -2,8 +2,9 @@ import pytest
 from pydantic import ValidationError
 
 from janett_ai.core.generate import PlantedFault
+from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
-from janett_ai.core.score import Finding, RequirementScore, score, score_findings
+from janett_ai.core.score import Finding, RequirementScore, score, score_findings, score_labels
 
 
 def verdict(rule_id: str, packets: list[int]) -> Verdict:
@@ -92,3 +93,16 @@ def test_no_ground_truth_returns_none():
 def test_finding_needs_a_packet():
     with pytest.raises(ValidationError):
         Finding(requirement="UC1.2", packets=[])
+
+
+def test_score_labels_counts_only_labeled_packets():
+    labels = Labels(noncompliant=[1, 2, 3], labeled=[0, 1, 2, 3, 4])
+    # 1 and 2 are caught, 4 is a false alarm, and 7 is unlabeled so it counts as neither.
+    assert score_labels({1, 2, 4, 7}, labels) == RequirementScore(
+        requirement="IP6.*", planted=3, detected=2, false_alarms=1, precision=2 / 3, recall=2 / 3
+    )
+
+
+def test_score_labels_with_nothing_flagged():
+    row = score_labels(set(), Labels(noncompliant=[1], labeled=[0, 1]))
+    assert (row.planted, row.detected, row.false_alarms, row.precision, row.recall) == (1, 0, 0, None, 0.0)

@@ -3,6 +3,7 @@ import sqlite3
 import pytest
 
 from janett_ai.core.generate import PlantedFault
+from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
 from janett_ai.core.store import Conflict, Store
@@ -26,7 +27,7 @@ def _count(path, table: str) -> int:
 def test_seeds_on_first_open(tmp_path):
     path = tmp_path / "janett.db"
     s = Store(path)
-    assert len(s.approved_rules()) == 7
+    assert len(s.approved_rules("dis")) == 7
     assert len(s.rules("approved")) == 14
     assert _count(path, "requirements") == 13
     s.close()
@@ -42,7 +43,7 @@ def test_lifecycle(store):
         store.set_status("X-1", 1, "approved")
     assert store.set_status("X-1", 1, "reviewed").status == "reviewed"
     assert store.set_status("X-1", 1, "approved").status == "approved"
-    assert any(r.id == "X-1" for r in store.approved_rules())
+    assert any(r.id == "X-1" for r in store.approved_rules("dis"))
 
 
 def test_add_rule_versions_increment(store):
@@ -146,7 +147,7 @@ def test_search_spec_ranks_by_bm25(store):
 
 def test_retire_approved_rule(store):
     store.set_status("SEED-LENGTH", 1, "retired")
-    assert "SEED-LENGTH" not in {r.id for r in store.approved_rules()}
+    assert "SEED-LENGTH" not in {r.id for r in store.approved_rules("dis")}
     assert [r.status for r in store.rules() if r.id == "SEED-LENGTH"] == ["retired"]
     with pytest.raises(Conflict):
         store.set_status("SEED-LENGTH", 1, "approved")
@@ -169,7 +170,7 @@ def test_retiring_latest_version_does_not_revive_older(store):
     store.set_status(seed.id, edited.version, "reviewed")
     store.set_status(seed.id, edited.version, "approved")
     store.set_status(seed.id, edited.version, "retired")
-    assert seed.id not in {r.id for r in store.approved_rules()}
+    assert seed.id not in {r.id for r in store.approved_rules("dis")}
 
 
 def test_edit_retired_rule_adds_a_draft_version(store):
@@ -197,7 +198,7 @@ def test_old_database_gains_retired_status(tmp_path):
     store = Store(path)
     store.add_critique("SEED-LENGTH", 1, "accept", [])
     store.set_status("SEED-LENGTH", 1, "retired")
-    assert len(store.approved_rules()) == 6
+    assert len(store.approved_rules("dis")) == 6
     assert store.critiques("SEED-LENGTH", 1) == [{"verdict": "accept", "remarks": []}]
 
 
@@ -313,3 +314,111 @@ def test_restart_fails_running_runs(store):
     run = store.agent_run(run_id)
     assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
     assert store.running_agent_run() is None
+
+
+_SLICE_3_TABLES = """
+CREATE TABLE requirements (
+    id TEXT PRIMARY KEY, grp INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, drafting TEXT NOT NULL
+);
+CREATE TABLE rules (
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved', 'retired')),
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (id, version)
+);
+CREATE TABLE captures (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    pcap BLOB NOT NULL,
+    planted TEXT,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    capture_id INTEGER NOT NULL REFERENCES captures (id),
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE verdicts (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs (id),
+    rule_id TEXT NOT NULL,
+    rule_version INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    packets TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+"""
+
+
+def _slice_3_database(path) -> None:
+    dis_seeds = [r for r in load_seed_rules() if r.protocol == "dis"]
+    with sqlite3.connect(path) as conn:
+        conn.executescript(_SLICE_3_TABLES)
+        for rule in dis_seeds:
+            conn.execute("INSERT INTO rules VALUES (?, 1, 'approved', 'seed', ?)", (rule.id, rule.model_dump_json()))
+        conn.execute("INSERT INTO captures (name, pcap, planted) VALUES ('old', x'00', NULL)")
+        conn.execute("INSERT INTO runs (capture_id) VALUES (1)")
+        conn.execute("INSERT INTO verdicts VALUES (1, 1, 'SEED-LENGTH', 1, 'pass', 3, 0, '[]', '')")
+
+
+def test_slice_3_database_migrates_to_dis_pcap_captures(tmp_path):
+    path = tmp_path / "old.db"
+    _slice_3_database(path)
+    store = Store(path)
+    (old,) = store.captures()
+    assert (old["protocol"], old["format"], old["labeled"], old["fault_kinds"]) == ("dis", "pcap", False, [])
+    assert store.capture_row(1)["labels"] is None
+    assert store.run(1)["verdicts"][0].not_evaluated == 0
+    store.close()
+    Store(path).close()  # a second open leaves the migrated columns alone
+
+
+def test_slice_3_database_gains_the_ipv6_seed_rules(tmp_path):
+    path = tmp_path / "old.db"
+    _slice_3_database(path)
+    store = Store(path)
+    assert len(store.approved_rules("dis")) == 7
+    assert {r.id for r in store.approved_rules("ipv6")} >= {"SEED6-PAYLOAD-LENGTH", "SEED6-HOP-LIMIT"}
+
+
+def test_capture_keeps_protocol_format_and_labels(store):
+    labels = Labels(noncompliant=[1], labeled=[0, 1])
+    capture_id = store.add_capture("n.csv", b"a,b", None, protocol="ipv6", format="csv", labels=labels)
+    row = store.capture_row(capture_id)
+    assert (row["protocol"], row["format"], row["labels"]) == ("ipv6", "csv", labels)
+    (item,) = store.captures()
+    assert (item["protocol"], item["format"], item["labeled"], item["has_planted"]) == ("ipv6", "csv", True, False)
+
+
+def test_capture_listing_names_the_planted_faults(store):
+    planted = [
+        PlantedFault(fault="bad_length", requirement="UC1.4", packets=[1]),
+        PlantedFault(fault="wrong_version", requirement="UC1.1", packets=[2]),
+    ]
+    store.add_capture("p", b"x", planted)
+    assert store.captures()[0]["fault_kinds"] == ["bad_length", "wrong_version"]
+
+
+def test_not_evaluated_is_stored_with_a_verdict(store):
+    capture_id = store.add_capture("a", b"x", None)
+    verdict = Verdict(
+        rule_id="SEED-LENGTH",
+        rule_version=1,
+        outcome="not_evaluated",
+        checked=0,
+        failed=0,
+        not_evaluated=4,
+        packets=[],
+        detail="missing",
+    )
+    run = store.run(store.add_run(capture_id, [verdict]))
+    assert run["verdicts"][0] == verdict
+
+
+def test_approved_rules_filters_by_protocol(store):
+    assert {r.protocol for r in store.approved_rules("ipv6")} == {"ipv6"}
+    assert {r.protocol for r in store.approved_rules("dis")} == {"dis"}

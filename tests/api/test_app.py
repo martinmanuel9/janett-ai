@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from janett_ai.api.app import create_app
 from janett_ai.core.generate import FAULTS
 from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderError
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import FIELDS, fields_for
 from janett_ai.core.store import Store
 from tests.agent_turns import call, finish, happy_turns
 
@@ -141,7 +141,7 @@ def test_upload_and_download(make):
 
 def test_upload_pcapng(make):
     r = make().post("/captures", files={"file": ("a.pcapng", b"\x0a\x0d\x0d\x0a" + b"\0" * 40)})
-    assert r.status_code == 400
+    assert r.status_code == 422
     assert "pcapng" in r.text
 
 
@@ -439,8 +439,8 @@ def test_rule_that_raises_gives_error_verdict(make, monkeypatch):
     store = client.store
     real = store.approved_rules
 
-    def with_broken_rule():
-        rules = real()
+    def with_broken_rule(protocol):
+        rules = real(protocol)
         broken = rules[0].model_copy(
             update={"id": "BROKEN", "params": FieldParams.model_construct(field="src", op="range", value=[0, 5])}
         )
@@ -869,7 +869,7 @@ def test_compare_three_sides(make):
     other = next(r for r in data["rows"] if r["requirement"] != "UC1.4")
     assert other["ai"] is None
     assert other["manual"]["planted"] == 0 and other["manual"]["recall"] is None
-    reqs = {r["id"] for r in client.get("/requirements").json() if r["drafting"] == "now"}
+    reqs = {r["id"] for r in client.get("/requirements?protocol=dis").json() if r["drafting"] == "now"}
     assert {r["requirement"] for r in data["rows"]} == reqs
 
 
@@ -937,3 +937,238 @@ def test_requirements_include_fields(make):
     assert rows["UC1.4"]["hello_world"] == "bad_length"
     assert rows["UC1.4"]["fields"][:2] == ["index", "src"]
     assert rows["UC2.3"]["hello_world"] is None
+
+
+# IPv6 captures, labels scoring, and protocol filters
+
+from janett_ai.core.ipv6.generate import notebook_example
+from janett_ai.core.requirements import load_requirements
+
+IPV6_HELLO = [r.id for r in load_requirements("ipv6") if r.hello_world]
+
+
+def _notebook(client, **fields):
+    return client.post(
+        "/captures", files={"file": ("notebook.csv", notebook_example())}, data={"protocol": "ipv6", **fields}
+    )
+
+
+def _approve(client, rule):
+    stored = client.store.add_rule(rule)
+    client.store.set_status(stored.id, stored.version, "reviewed")
+    client.store.set_status(stored.id, stored.version, "approved")
+
+
+def test_upload_notebook_csv_as_ipv6(make):
+    client = make()
+    r = _notebook(client)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["packets"], body["labeled"], body["protocol"]) == (10, True, "ipv6")
+    (item,) = client.get("/captures").json()
+    assert (item["protocol"], item["format"], item["packets"], item["labeled"]) == ("ipv6", "csv", 10, True)
+    assert item["fault_kinds"] == []
+    assert client.get(f"/captures/{body['id']}/pcap").content == notebook_example()
+
+
+def test_upload_ipv6_pcap_without_the_csv_extension(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client, protocol='ipv6', faults=['version_not_6'])['id']}/pcap").content
+    r = client.post("/captures", files={"file": ("trace.pcap", pcap)}, data={"protocol": "ipv6"})
+    assert r.status_code == 200 and r.json()["packets"] == 12 and r.json()["labeled"] is False
+
+
+def test_ipv4_pcap_uploaded_as_ipv6_is_422(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
+    r = client.post("/captures", files={"file": ("dis.pcap", pcap)}, data={"protocol": "ipv6"})
+    assert r.status_code == 422 and "no IPv6 packets" in r.text
+
+
+def test_csv_uploaded_as_dis_is_422(make):
+    r = make().post("/captures", files={"file": ("notebook.csv", notebook_example())})
+    assert r.status_code == 422 and "not a pcap" in r.text
+
+
+def test_header_only_csv_is_422(make):
+    header = notebook_example().splitlines()[0] + b"\n"
+    r = make().post("/captures", files={"file": ("empty.csv", header)}, data={"protocol": "ipv6"})
+    assert r.status_code == 422 and "no IPv6 packets" in r.text
+
+
+def test_bad_csv_gives_the_csv_error(make):
+    r = make().post("/captures", files={"file": ("bad.csv", b"a,b\n1,2\n")}, data={"protocol": "ipv6"})
+    assert r.status_code == 422 and "'version'" in r.text
+
+
+def test_unknown_protocol_is_422(make):
+    assert make().post("/captures", files={"file": ("a.csv", b"x")}, data={"protocol": "tcp"}).status_code == 422
+
+
+def test_generate_ipv6(make):
+    client = make()
+    cap = _generate(client, protocol="ipv6", packets=12, faults=["multicast_source"], seed=3)
+    assert cap["planted"][0]["requirement"] == "IP6.3" and cap["packets"] == 12
+    (item,) = client.get("/captures").json()
+    assert (item["protocol"], item["fault_kinds"], item["has_planted"]) == ("ipv6", ["multicast_source"], True)
+
+
+def test_generate_ipv6_rejects_a_pcap_fault(make):
+    r = make().post("/captures/generate", json={"protocol": "ipv6", "faults": ["field_overflow"]})
+    assert r.status_code == 422 and "field_overflow" in r.text
+
+
+@pytest.mark.parametrize("requirement", IPV6_HELLO)
+def test_ipv6_hello_world_scores_full_recall(make, requirement):
+    client = make()
+    r = client.post(f"/captures/hello-world/{requirement}")
+    assert r.status_code == 200, r.text
+    cap = r.json()
+    assert cap["protocol"] == "ipv6" and cap["name"].startswith("Hello world") and cap["id"]
+    run = _run(client, cap["id"])
+    (row,) = [s for s in run["score"] if s["requirement"] == requirement]
+    assert row["recall"] == 1.0 and row["false_alarms"] == 0
+    assert {v["rule_id"] for v in run["verdicts"]} == {r.id for r in client.store.approved_rules("ipv6")}
+
+
+def test_dis_hello_world_response_has_a_name_and_protocol(make):
+    cap = make().post("/captures/hello-world/UC1.4").json()
+    assert (cap["protocol"], cap["name"].startswith("Hello world")) == ("dis", True)
+
+
+def test_hello_world_for_an_unknown_requirement_is_404(make):
+    assert make().post("/captures/hello-world/IP6.99").status_code == 404
+
+
+def test_notebook_example_hello_world(make):
+    client = make()
+    cap = client.post("/captures/hello-world/notebook-example").json()
+    assert (cap["protocol"], cap["labeled"], cap["packets"], bool(cap["name"])) == ("ipv6", True, 10, True)
+
+
+def test_labeled_capture_scores_one_row(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    run = _run(client, capture_id)
+    (row,) = run["score"]
+    assert (row["requirement"], row["planted"]) == ("IP6.*", 5)
+    assert row["detected"] + row["false_alarms"] >= 1
+    assert client.get(f"/runs/{run['id']}").json()["score"] == run["score"]
+    flag = {"requirement": "IP6.1", "packets": [1, 2, 7]}  # 7 has no label
+    review = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 9, "flags": [flag]}).json()
+    (manual,) = review["score"]
+    assert (manual["requirement"], manual["planted"], manual["detected"], manual["false_alarms"]) == ("IP6.*", 5, 2, 0)
+
+
+def test_compare_on_the_notebook_example(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    flag = {"requirement": "IP6.2", "packets": [2, 6]}
+    client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 40, "flags": [flag]})
+    run = _run(client, capture_id)
+    data = client.get(f"/captures/{capture_id}/compare").json()
+    assert data["has_ground_truth"] is True
+    (row,) = data["rows"]
+    assert row["requirement"] == "IP6.*" and row["title"] == "All IPv6 checks"
+    assert (row["manual"]["planted"], row["manual"]["detected"], row["manual"]["seconds"]) == (5, 2, 40)
+    assert row["rules"]["planted"] == 5 and row["rules"]["run_id"] == run["id"]
+    assert row["ai"] is None
+
+
+def test_compare_on_a_planted_ipv6_capture_lists_ipv6_requirements(make):
+    client = make()
+    capture_id = _generate(client, protocol="ipv6", faults=["version_not_6"])["id"]
+    rows = client.get(f"/captures/{capture_id}/compare").json()["rows"]
+    assert {r["requirement"] for r in rows} == {r.id for r in load_requirements("ipv6") if r.drafting == "now"}
+
+
+def test_manual_review_on_ipv6_checks_requirement_and_packet(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    url = f"/captures/{capture_id}/manual-reviews"
+    dis = client.post(url, json={"seconds": 1, "flags": [{"requirement": "UC1.4", "packets": [1]}]})
+    assert dis.status_code == 422
+    far = client.post(url, json={"seconds": 1, "flags": [{"requirement": "IP6.1", "packets": [99]}]})
+    assert far.status_code == 422 and "IPv6 packet" in far.text
+
+
+def test_ipv6_run_uses_only_ipv6_rules_even_after_a_dis_rule_is_approved(make):
+    client = make()
+    _approve(client, client.store.approved_rules("dis")[0].model_copy(update={"id": "DIS-EXTRA"}))
+    ipv6_id = client.post("/captures/hello-world/IP6.1").json()["id"]
+    dis_id = client.post("/captures/hello-world/UC1.4").json()["id"]
+    ipv6_rules = {r.id for r in client.store.approved_rules("ipv6")}
+    assert {v["rule_id"] for v in _run(client, ipv6_id)["verdicts"]} == ipv6_rules
+    dis_ids = {v["rule_id"] for v in _run(client, dis_id)["verdicts"]}
+    assert "DIS-EXTRA" in dis_ids and not dis_ids & ipv6_rules
+
+
+def test_verdicts_report_not_evaluated(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    verdicts = {v["rule_id"]: v for v in _run(client, capture_id)["verdicts"]}
+    assert verdicts["SEED6-HOP-LIMIT"]["not_evaluated"] == 1  # row 4 has no hop limit
+    assert client.get(f"/runs/{_run(client, capture_id)['id']}").json()["verdicts"][0]["not_evaluated"] >= 0
+
+
+def test_requirements_filter_by_protocol(make):
+    client = make()
+    everything = client.get("/requirements").json()
+    assert {r["protocol"] for r in everything} == {"dis", "ipv6"}
+    assert {r["id"] for r in client.get("/requirements?protocol=ipv6").json()} == {
+        r["id"] for r in everything if r["protocol"] == "ipv6"
+    }
+    assert all(r["protocol"] == "dis" for r in client.get("/requirements?protocol=dis").json())
+    assert client.get("/requirements?protocol=tcp").status_code == 422
+
+
+def test_ipv6_requirements_list_their_approved_rules(make):
+    by_id = {r["id"]: r for r in make().get("/requirements?protocol=ipv6").json()}
+    assert by_id["IP6.4"]["approved_rules"] == ["SEED6-PAYLOAD-LENGTH"]
+
+
+def test_rules_filter_by_protocol(make):
+    client = make()
+    assert {r["protocol"] for r in client.get("/rules?protocol=ipv6").json()} == {"ipv6"}
+    assert {r["protocol"] for r in client.get("/rules?protocol=dis&status=approved").json()} == {"dis"}
+    assert {r["protocol"] for r in client.get("/rules").json()} == {"dis", "ipv6"}
+
+
+def test_packets_use_the_capture_protocol_columns(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    body = client.get(f"/captures/{capture_id}/packets").json()
+    assert body["protocol"] == "ipv6" and body["columns"] == list(fields_for("ipv6"))
+    assert len(body["rows"]) == 10 and set(body["rows"][0]) == set(fields_for("ipv6"))
+    dis = client.get(f"/captures/{_generate(client)['id']}/packets").json()
+    assert dis["protocol"] == "dis" and dis["columns"] == list(fields_for("dis"))
+
+
+def test_agent_run_needs_a_requirement_of_the_capture_protocol(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/IP6.1").json()["id"]
+    r = _start_agent(client, capture_id, requirement_id="UC1.4")
+    assert r.status_code == 422 and "IPv6" in r.text
+    uc = _generate(client)["id"]
+    assert _start_agent(client, uc, requirement_id="IP6.1").status_code == 422
+
+
+def test_pcap_padding_does_not_fail_ip6_4_end_to_end(make):
+    from janett_ai.core.ipv6.packets import Ipv6Packet, write_ipv6_pcap
+
+    client = make()
+    pcap = write_ipv6_pcap(
+        [
+            Ipv6Packet(
+                ts_ns=1,
+                src="2001:db8::1",
+                dst="2001:db8::2",
+                next_header=59,
+                payload=b"ab" + b"\0" * 4,
+                payload_length=2,
+            )
+        ]
+    )
+    capture_id = client.post("/captures", files={"file": ("p.pcap", pcap)}, data={"protocol": "ipv6"}).json()["id"]
+    verdicts = {v["rule_id"]: v for v in _run(client, capture_id)["verdicts"]}
+    assert verdicts["SEED6-PAYLOAD-LENGTH"]["outcome"] == "pass"

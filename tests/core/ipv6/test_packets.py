@@ -13,6 +13,8 @@ from janett_ai.core.ipv6.packets import (
     udp_segment,
     write_ipv6_pcap,
 )
+from janett_ai.core.rules.evaluate import evaluate
+from janett_ai.core.rules.model import load_seed_rules
 
 TS = 1_700_000_000_123_456_789
 SRC = "2001:db8::1"
@@ -113,3 +115,24 @@ def test_vlan_tagged_frame_is_read() -> None:
     records, other = ipv6_records(pcap)
     assert (len(records), other) == (1, 0)
     assert records[0]["src"] == SRC
+
+
+def _padded(extra: int) -> dict:
+    """A frame with a 2-byte payload that declares 2 bytes and carries `extra` more."""
+    return _one(_packet(59, b"ab" + b"\x00" * extra, payload_length=2))
+
+
+def test_ethernet_padding_is_not_counted_in_the_captured_payload() -> None:
+    record = _padded(4)  # 14 + 40 + 6 = 60 bytes, the Ethernet minimum
+    assert (record["payload_length"], record["captured_payload_length"]) == (2, 2)
+    (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-PAYLOAD-LENGTH"]
+    (verdict,) = evaluate([rule], [record], "ipv6")
+    assert verdict.outcome == "pass"
+
+
+def test_extra_bytes_in_a_longer_frame_still_fail_ip6_4() -> None:
+    record = _padded(5)  # 61 bytes is above the minimum, so the extra bytes are not padding
+    assert record["captured_payload_length"] == 7
+    (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-PAYLOAD-LENGTH"]
+    (verdict,) = evaluate([rule], [record], "ipv6")
+    assert verdict.outcome == "fail"

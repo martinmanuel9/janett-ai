@@ -12,6 +12,7 @@ _ETHERTYPE_IPV6 = 0x86DD
 _ETHERTYPE_VLAN = 0x8100
 _BASE_HEADER_LENGTH = 40
 _ETHERNET_HEADER_LENGTH = 14
+_ETHERNET_MINIMUM_FRAME = 60  # without the 4-byte FCS; shorter frames are padded to this
 _EXTENSION_HEADERS = frozenset({0, 43, 44, 60})  # hop-by-hop, routing, fragment, destination options
 _FRAGMENT = 44
 _TCP, _UDP, _ICMPV6 = 6, 17, 58
@@ -126,6 +127,8 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> dict | 
     src = str(ipaddress.IPv6Address(packet[8:24]))
     dst = str(ipaddress.IPv6Address(packet[24:40]))
     payload = packet[_BASE_HEADER_LENGTH:]
+    if len(frame) == _ETHERNET_MINIMUM_FRAME and len(payload) > payload_length:
+        payload = payload[:payload_length]  # drop Ethernet padding
     final_next_header, transport = _walk_extension_headers(next_header, payload)
     complete = orig_len == len(frame)
     record: dict = {

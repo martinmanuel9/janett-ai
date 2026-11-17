@@ -60,3 +60,54 @@ def test_skill_payloads_render_in_the_ui(make):  # noqa: F811
     assert rows and all(skills_views.covers_of(r) for r in rows)
     detail = client.get(f"/skills/{rows[0]['name']}/{rows[0]['version']}").json()
     assert detail["text"] and skills.action_buttons_disabled(detail["status"])
+
+
+def test_capture_listing_keeps_the_keys_the_ui_reads_and_adds_the_slice_4_ones(make):  # noqa: F811
+    client = make()
+    _generate(client, faults=["bad_length"])
+    client.post("/captures/hello-world/notebook-example")
+    dis, ipv6 = client.get("/captures").json()
+    old = {"id", "name", "created", "size", "has_planted"}
+    new = {"protocol", "format", "packets", "labeled", "fault_kinds"}
+    assert old | new <= set(dis) and old | new <= set(ipv6)
+    assert (dis["fault_kinds"], ipv6["fault_kinds"]) == (["bad_length"], [])
+    from janett_ai.ui.pages import captures_views
+
+    text_of(captures_views.captures_view([dis, ipv6]))
+
+
+def test_upload_and_hello_world_responses_keep_their_keys(make):  # noqa: F811
+    client = make()
+    keys = {"id", "name", "protocol", "format", "datagrams", "packets", "skipped_frames", "non_dis", "labeled"}
+    assert keys <= set(_generate(client))
+    assert keys | {"planted"} <= set(client.post("/captures/hello-world/UC1.4").json())
+    assert keys | {"planted"} <= set(client.post("/captures/hello-world/IP6.1").json())
+    assert keys | {"planted"} <= set(client.post("/captures/hello-world/notebook-example").json())
+
+
+def test_requirement_and_rule_payloads_carry_a_protocol(make):  # noqa: F811
+    client = make()
+    old = {"id", "group", "title", "text", "drafting", "fields", "hello_world", "covered_by_janett", "approved_rules"}
+    assert all(old | {"protocol"} <= set(r) for r in client.get("/requirements").json())
+    assert all({"protocol", "critiques"} <= set(r) for r in client.get("/rules").json())
+
+
+def test_packets_payload_keeps_its_keys(make):  # noqa: F811
+    client = make()
+    body = client.get(f"/captures/{_generate(client)['id']}/packets").json()
+    assert {"rows", "non_dis", "truncated", "protocol", "columns"} <= set(body)
+
+
+def test_labeled_compare_payload_keeps_the_row_shape(make):  # noqa: F811
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    client.post("/runs", json={"capture_id": capture_id})
+    (row,) = client.get(f"/captures/{capture_id}/compare").json()["rows"]
+    assert {"requirement", "title", "manual", "ai", "rules"} <= set(row)
+    assert {"planted", "detected", "false_alarms", "precision", "recall", "run_id"} <= set(row["rules"])
+
+
+def test_run_verdicts_carry_not_evaluated(make):  # noqa: F811
+    client = make()
+    run = client.post("/runs", json={"capture_id": _generate(client)["id"]}).json()
+    assert all("not_evaluated" in v for v in run["verdicts"])

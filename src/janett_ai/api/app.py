@@ -9,24 +9,27 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Discriminator, Field, Tag
 
 from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult, run_agent
 from janett_ai.core.agent.tools import AgentContext
-from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, read_pcap
+from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.generate import Scenario, generate, hello_world
+from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
+from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
+from janett_ai.core.ipv6.packets import ipv6_records
 from janett_ai.core.provider import ChatProvider, Provider, ProviderError
-from janett_ai.core.records import capture_records
+from janett_ai.core.records import Protocol, capture_records, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
-from janett_ai.core.score import Finding, score, score_findings
+from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
 from janett_ai.core.skills import parse_skill
 from janett_ai.core.spec import index_pdf, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
@@ -71,6 +74,37 @@ class ManualReviewRequest(BaseModel):
 
 
 SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall")
+PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
+LABELS_TITLE = "All IPv6 checks"
+
+
+class DisScenario(Scenario):
+    protocol: Literal["dis"] = "dis"
+
+
+class Ipv6Scenario(BaseModel):
+    """What `POST /captures/generate` builds for IPv6. The same `seed` gives the same bytes."""
+
+    protocol: Literal["ipv6"]
+    packets: int = Field(12, ge=1, le=MAX_PACKET_ROWS)
+    faults: list[str] = []
+    seed: int = 0
+
+
+def _scenario_protocol(value: Any) -> str:
+    """Picks the scenario model; a body without `protocol` is a DIS scenario, as before slice 4."""
+    protocol = value.get("protocol") if isinstance(value, dict) else getattr(value, "protocol", None)
+    return protocol or "dis"
+
+
+GenerateRequest = Annotated[
+    Annotated[DisScenario, Tag("dis")] | Annotated[Ipv6Scenario, Tag("ipv6")], Discriminator(_scenario_protocol)
+]
+
+
+def _failing_packets(verdicts: list) -> set[int]:
+    """Returns the packets that any verdict flags. An error verdict checked nothing, so it flags nothing."""
+    return {p for v in verdicts if v.outcome != "error" for p in v.packets}
 
 
 def create_app(
@@ -134,9 +168,9 @@ def create_app(
             raise HTTPException(404, f"no requirement {req_id}")
         return requirements[req_id]
 
-    def get_capture(capture_id: int):
+    def get_capture(capture_id: int) -> dict:
         try:
-            return store.capture(capture_id)
+            return store.capture_row(capture_id)
         except KeyError:
             raise HTTPException(404, f"no capture {capture_id}") from None
 
@@ -146,6 +180,22 @@ def create_app(
             return store.planted(capture_id)
         except KeyError:
             raise HTTPException(404, f"no capture {capture_id}") from None
+
+    def get_info(capture_id: int) -> dict:
+        """Returns the capture's name, protocol, format, planted faults, and labels, without its bytes."""
+        try:
+            return store.capture_info(capture_id)
+        except KeyError:
+            raise HTTPException(404, f"no capture {capture_id}") from None
+
+    def findings_score(info: dict, findings: list[Finding]) -> list[RequirementScore] | None:
+        """Scores findings against a capture's ground truth, or returns None when it has none.
+
+        A labeled capture gets one `IP6.*` row over the union of the flagged packets.
+        """
+        if info["labels"] is not None:
+            return [score_labels({p for f in findings for p in f.packets}, info["labels"])]
+        return score_findings(findings, info["planted"])
 
     def get_run(run_id: int) -> dict:
         try:
@@ -162,11 +212,13 @@ def create_app(
             for v in run["verdicts"]
         ]
         view = {**run, "verdicts": verdicts}
-        planted = get_planted(run["capture_id"])
-        if planted is not None:
+        info = get_info(run["capture_id"])
+        if info["planted"] is not None:
             named = {(v.rule_id, v.rule_version) for v in run["verdicts"]}
             rules = [r for r in store.rules() if (r.id, r.version) in named]
-            view["score"] = [s.model_dump() for s in score(run["verdicts"], rules, planted)]
+            view["score"] = [s.model_dump() for s in score(run["verdicts"], rules, info["planted"])]
+        elif info["labels"] is not None:
+            view["score"] = [score_labels(_failing_packets(run["verdicts"]), info["labels"]).model_dump()]
         return view
 
     def export_rows(run_id: int) -> list[dict]:
@@ -187,18 +239,56 @@ def create_app(
             for v in run["verdicts"]
         ]
 
-    def records_of(pcap: bytes) -> tuple[list[dict], int]:
-        return capture_records(read_pcap(pcap), dis_ports)
+    def records_of(capture: dict) -> tuple[list[dict], int]:
+        """Returns a stored capture's records and its count of frames that aren't its protocol's.
 
-    def stored_capture(name: str, pcap: bytes, planted) -> dict:
-        capture = read_pcap(pcap)
-        records, non_dis = capture_records(capture, dis_ports)
-        capture_id = store.add_capture(name, pcap, planted)
+        Raises `PcapError` or `CsvError` when the bytes can't be read.
+        """
+        data = capture["pcap"]
+        if capture["protocol"] == "dis":
+            return capture_records(read_pcap(data), dis_ports)
+        if capture["format"] == "csv":
+            return ipv6_csv_records(data)[0], 0
+        return ipv6_records(data)
+
+    def stored_capture(
+        name: str,
+        data: bytes,
+        planted,
+        protocol: Protocol = "dis",
+        fmt: str = "pcap",
+        labels: Labels | None = None,
+    ) -> dict:
+        """Stores a capture and returns its summary. Raises `HTTPException` 422 for an unreadable or empty upload.
+
+        A CSV's `Compliance_Truth` column becomes `labels`, unless the CSV has no labeled row.
+        """
+        skipped = 0
+        try:
+            if protocol == "dis":
+                capture = read_pcap(data)
+                records, other = capture_records(capture, dis_ports)
+                skipped = capture.skipped_frames
+            elif fmt == "csv":
+                records, parsed = ipv6_csv_records(data)
+                other, labels = 0, labels or (parsed if parsed.labeled else None)
+            else:
+                records, other = ipv6_records(data)
+        except (PcapError, CsvError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if protocol == "ipv6" and not records:
+            raise HTTPException(422, "The upload has no IPv6 packets.")
+        capture_id = store.add_capture(name, data, planted, protocol=protocol, format=fmt, labels=labels)
         return {
             "id": capture_id,
+            "name": name,
+            "protocol": protocol,
+            "format": fmt,
             "datagrams": len(records),
-            "skipped_frames": capture.skipped_frames,
-            "non_dis": non_dis,
+            "packets": len(records),
+            "skipped_frames": skipped,
+            "non_dis": other,
+            "labeled": labels is not None,
         }
 
     @app.get("/health")
@@ -208,38 +298,64 @@ def create_app(
         return {"ok": True, "spec_indexed": indexed, "llm": provider.name}
 
     @app.get("/requirements")
-    def list_requirements() -> list[dict]:
-        """Lists requirements with `covered_by_janett` and the IDs of their approved rules."""
-        approved = store.approved_rules()
+    def list_requirements(protocol: Protocol | None = None) -> list[dict]:
+        """Lists requirements, each with `protocol`, `covered_by_janett`, and the IDs of its approved rules.
+
+        Lists every protocol's requirements unless `protocol` is set.
+        """
+        approved = {p: store.approved_rules(p) for p in PROTOCOL_NAMES}
         return [
             {
                 **r.model_dump(),
                 "covered_by_janett": r.id in manifest,
-                "approved_rules": [rule.id for rule in approved if r.id in rule.cites],
+                "approved_rules": [rule.id for rule in approved[r.protocol] if r.id in rule.cites],
             }
             for r in requirements.values()
+            if protocol is None or r.protocol == protocol
         ]
 
     @app.post("/captures")
-    def upload_capture(file: UploadFile) -> dict:
-        """Stores an uploaded classic pcap and returns `{id, datagrams, skipped_frames, non_dis}`.
+    def upload_capture(file: UploadFile, protocol: Annotated[Protocol, Form()] = "dis") -> dict:
+        """Stores an uploaded capture and returns its summary.
 
-        `datagrams` counts DIS datagrams. `non_dis` counts UDP datagrams on other ports.
+        The summary is `{id, name, protocol, format, datagrams, packets, skipped_frames, non_dis, labeled}`.
+        `packets` counts the records of the capture's protocol, and `datagrams` is the same number.
+        `non_dis` counts the frames of other protocols. A DIS upload is a classic pcap. An IPv6 upload is
+        a classic pcap or, when its name ends in `.csv` or its bytes aren't a pcap, a notebook-format CSV.
+
+        Returns 422 for a file that can't be read as `protocol` and for an IPv6 upload with no IPv6 packets.
         """
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
-        try:
-            return stored_capture(file.filename or "upload.pcap", data, None)
-        except PcapError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        name = file.filename or "upload"
+        if protocol == "ipv6" and (name.lower().endswith(".csv") or not looks_like_pcap(data)):
+            return stored_capture(name, data, None, "ipv6", "csv")
+        return stored_capture(name, data, None, protocol)
 
     @app.post("/captures/generate")
-    def generate_capture(scenario: Scenario) -> dict:
+    def generate_capture(scenario: GenerateRequest) -> dict:
         """Generates a demo capture with planted faults and returns its summary plus `planted`."""
-        pcap, planted = generate(scenario)
-        name = f"generated-seed{scenario.seed}" + "".join(f"-{f}" for f in scenario.faults)
-        return {**stored_capture(name, pcap, planted), "planted": [p.model_dump() for p in planted]}
+        if isinstance(scenario, Ipv6Scenario):
+            try:
+                pcap, planted = generate_ipv6(scenario.packets, scenario.faults, scenario.seed)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            name = f"generated-ipv6-seed{scenario.seed}" + "".join(f"-{f}" for f in scenario.faults)
+            summary = stored_capture(name, pcap, planted, "ipv6")
+        else:
+            pcap, planted = generate(scenario)
+            name = f"generated-seed{scenario.seed}" + "".join(f"-{f}" for f in scenario.faults)
+            summary = stored_capture(name, pcap, planted)
+        return {**summary, "planted": [p.model_dump() for p in planted]}
+
+    @app.post("/captures/hello-world/notebook-example")
+    def notebook_example_capture() -> dict:
+        """Stores the notebook's example CSV with its `Compliance_Truth` labels, like `POST /captures`."""
+        return {
+            **stored_capture("Hello world: notebook example", notebook_example(), None, "ipv6", "csv"),
+            "planted": [],
+        }
 
     @app.post("/captures/hello-world/{requirement_id}")
     def hello_world_capture(requirement_id: str) -> dict:
@@ -247,36 +363,61 @@ def create_app(
         req = requirement(requirement_id)
         if req.hello_world is None:
             raise HTTPException(422, f"{req.id} has no hello world yet.")
-        _, pcap, planted = hello_world(req.id)
         name = f"Hello world: {req.id} {req.title}"
-        return {**stored_capture(name, pcap, planted), "planted": [p.model_dump() for p in planted]}
+        if req.protocol == "ipv6":
+            fmt, data, truth = ipv6_hello_world(req.id)
+            planted = None if isinstance(truth, Labels) else truth
+            labels = truth if isinstance(truth, Labels) else None
+            summary = stored_capture(name, data, planted, "ipv6", fmt, labels)
+        else:
+            _, data, planted = hello_world(req.id)
+            summary = stored_capture(name, data, planted)
+        return {**summary, "planted": [p.model_dump() for p in planted or []]}
 
     @app.get("/captures")
     def list_captures() -> list[dict]:
-        """Lists captures as `{id, name, created, size, has_planted}`."""
-        return store.captures()
+        """Lists captures as `{id, name, created, size, protocol, format, packets, has_planted, labeled, fault_kinds}`.
+
+        `packets` counts the records of the capture's protocol. `fault_kinds` names the planted faults.
+        """
+        items = store.captures()
+        for item in items:
+            try:
+                item["packets"] = len(records_of(store.capture_row(item["id"]))[0])
+            except (PcapError, CsvError):
+                item["packets"] = 0
+        return items
 
     @app.get("/captures/{capture_id}/pcap")
     def download_capture(capture_id: int) -> Response:
-        """Downloads the stored pcap bytes."""
-        name, pcap, _ = get_capture(capture_id)
-        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+        """Downloads the stored bytes: the pcap, or the CSV an IPv6 capture came from."""
+        capture = get_capture(capture_id)
+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in capture["name"])
         return Response(
-            pcap,
-            media_type="application/vnd.tcpdump.pcap",
+            capture["pcap"],
+            media_type="text/csv" if capture["format"] == "csv" else "application/vnd.tcpdump.pcap",
             headers={"Content-Disposition": f'attachment; filename="{safe}"'},
         )
 
     @app.get("/captures/{capture_id}/packets")
     def list_packets(capture_id: int) -> dict:
-        """Lists the capture's DIS records in order, capped at 5000, with `non_dis` and `truncated`."""
-        _, pcap, _ = get_capture(capture_id)
-        records, non_dis = records_of(pcap)
-        return {"rows": records[:MAX_PACKET_ROWS], "non_dis": non_dis, "truncated": len(records) > MAX_PACKET_ROWS}
+        """Lists the capture's records in order, capped at 5000.
+
+        The response has `protocol`, `columns` (the field names of that protocol), `rows`, `non_dis`
+        (frames of other protocols), and `truncated`.
+        """
+        capture = get_capture(capture_id)
+        records, other = records_of(capture)
+        return {
+            "protocol": capture["protocol"],
+            "columns": list(fields_for(capture["protocol"])),
+            "rows": records[:MAX_PACKET_ROWS],
+            "non_dis": other,
+            "truncated": len(records) > MAX_PACKET_ROWS,
+        }
 
     def review_view(review: dict) -> dict:
-        planted = get_planted(review["capture_id"])
-        scored = score_findings(review["flags"], planted)
+        scored = findings_score(get_info(review["capture_id"]), review["flags"])
         return {
             **review,
             "flags": [f.model_dump() for f in review["flags"]],
@@ -287,17 +428,20 @@ def create_app(
     def create_manual_review(capture_id: int, body: ManualReviewRequest) -> dict:
         """Stores a manual review; returns it with a `score`, or null without planted faults.
 
-        Returns 422 for a flag that names an unknown requirement or a packet index
-        that isn't a DIS record of the capture.
+        Returns 422 for a flag that names an unknown requirement, a requirement of another
+        protocol than the capture's, or a packet index that isn't a record of the capture.
         """
-        _, pcap, _ = get_capture(capture_id)
-        indexes = {r["index"] for r in records_of(pcap)[0]}
+        capture = get_capture(capture_id)
+        protocol = PROTOCOL_NAMES[capture["protocol"]]
+        indexes = {r["index"] for r in records_of(capture)[0]}
         for flag in body.flags:
             if flag.requirement not in requirements:
                 raise HTTPException(422, f"no requirement {flag.requirement}")
+            if requirements[flag.requirement].protocol != capture["protocol"]:
+                raise HTTPException(422, f"{flag.requirement} is not a {protocol} requirement")
             unknown = [p for p in flag.packets if p not in indexes]
             if unknown:
-                raise HTTPException(422, f"no DIS packet with index {unknown[0]} in capture {capture_id}")
+                raise HTTPException(422, f"no {protocol} packet with index {unknown[0]} in capture {capture_id}")
         return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, body.flags)))
 
     @app.get("/captures/{capture_id}/manual-reviews")
@@ -319,13 +463,16 @@ def create_app(
     def compare(capture_id: int) -> dict:
         """Compares manual review, AI agent, and approved rules, per requirement.
 
-        Each side is null when it has not run. Its score fields are null when the capture has no planted faults.
+        Each side is null when it has not run. Its score fields are null when the capture has no ground truth.
+        A labeled capture has one row, `IP6.*`, that scores each side's flagged packets across every IPv6 requirement.
+        Other captures have one row per drafted requirement of the capture's protocol.
         """
-        planted = get_planted(capture_id)
+        info = get_info(capture_id)
+        has_truth = info["planted"] is not None or info["labels"] is not None
 
         def side(rows: list[dict] | None, requirement_id: str, **extra) -> dict:
             row = next((r for r in rows or [] if r["requirement"] == requirement_id), None)
-            if planted is None:
+            if not has_truth:
                 counts = dict.fromkeys(SCORE_FIELDS)
             elif row is None:
                 counts = {"planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
@@ -336,40 +483,51 @@ def create_app(
         reviews = store.manual_reviews(capture_id)
         manual_rows = None
         if reviews:
-            scored = score_findings(store.manual_review(reviews[0]["id"])["flags"], planted)
+            scored = findings_score(info, store.manual_review(reviews[0]["id"])["flags"])
             manual_rows = [s.model_dump() for s in scored or []]
         capture_runs = [r for r in store.runs() if r["capture_id"] == capture_id]
         rules_view = run_view(store.run(capture_runs[0]["id"])) if capture_runs else None
         agent_done = [r for r in store.agent_runs(capture_id) if r["status"] == "done"]
+        if info["labels"] is not None:
+            targets = [(LABELS_REQUIREMENT, LABELS_TITLE)]
+        else:
+            targets = [
+                (r.id, r.title) for r in requirements.values() if r.protocol == info["protocol"] and r.drafting == "now"
+            ]
         rows = []
-        for req in requirements.values():
-            if req.drafting != "now":
-                continue
-            ai_run = next((r for r in agent_done if r["requirement_id"] == req.id), None)
+        for target_id, title in targets:
+            # A labeled capture has one row for every requirement, so every finished agent run counts toward it.
+            ai_runs = (
+                agent_done
+                if info["labels"] is not None
+                else [r for r in agent_done if r["requirement_id"] == target_id]
+            )
             ai = None
-            if ai_run is not None:
-                found = score_findings([Finding.model_validate(f) for f in ai_run["findings"] or []], planted)
+            if ai_runs:
+                found = findings_score(info, [Finding.model_validate(f) for r in ai_runs for f in r["findings"] or []])
                 ai = side(
                     [s.model_dump() for s in found or []],
-                    req.id,
-                    seconds=ai_run["seconds"],
-                    run_id=ai_run["id"],
-                    model=ai_run["model"],
+                    target_id,
+                    seconds=sum(r["seconds"] or 0 for r in ai_runs)
+                    if info["labels"] is not None
+                    else ai_runs[0]["seconds"],
+                    run_id=ai_runs[0]["id"],
+                    model=ai_runs[0]["model"],
                 )
             rows.append(
                 {
-                    "requirement": req.id,
-                    "title": req.title,
+                    "requirement": target_id,
+                    "title": title,
                     "manual": None
                     if manual_rows is None
-                    else side(manual_rows, req.id, seconds=reviews[0]["seconds"], review_id=reviews[0]["id"]),
+                    else side(manual_rows, target_id, seconds=reviews[0]["seconds"], review_id=reviews[0]["id"]),
                     "ai": ai,
                     "rules": None
                     if rules_view is None
-                    else side(rules_view.get("score"), req.id, run_id=rules_view["id"]),
+                    else side(rules_view.get("score"), target_id, run_id=rules_view["id"]),
                 }
             )
-        return {"capture_id": capture_id, "has_ground_truth": planted is not None, "rows": rows}
+        return {"capture_id": capture_id, "has_ground_truth": has_truth, "rows": rows}
 
     @app.get("/models")
     def list_models() -> list[dict]:
@@ -412,8 +570,14 @@ def create_app(
         skill covers the requirement or the model is unknown, 409 while
         another agent run is running, and 500 when the run's thread can't start.
         """
-        _, pcap, _ = get_capture(body.capture_id)
+        capture = get_capture(body.capture_id)
         req = requirement(body.requirement_id)
+        if req.protocol != capture["protocol"]:
+            raise HTTPException(
+                422,
+                f"{req.id} is a {PROTOCOL_NAMES[req.protocol]} requirement, "
+                f"but capture {body.capture_id} holds {PROTOCOL_NAMES[capture['protocol']]} traffic.",
+            )
         found = store.approved_skill_for(req.id)
         if found is None:
             raise HTTPException(422, f"No approved skill covers {req.id}.")
@@ -424,7 +588,7 @@ def create_app(
             provider = chat_provider(body.model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        records, non_dis = records_of(pcap)
+        records, non_dis = records_of(capture)
         ctx = AgentContext(
             store=store, capture_id=body.capture_id, records=records, non_dis=non_dis, requirement=req, skill=skill
         )
@@ -465,12 +629,14 @@ def create_app(
         `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
         """
         run = get_agent_run(run_id)
-        planted = get_planted(run["capture_id"])
+        info = get_info(run["capture_id"])
         scored = None
         if run["status"] != "running" and run["findings"] is not None:
-            # A run checks one requirement, so other requirements' planted faults aren't its misses.
-            found = score_findings([Finding.model_validate(f) for f in run["findings"]], planted)
-            scored = None if found is None else [s for s in found if s.requirement == run["requirement_id"]]
+            found = findings_score(info, [Finding.model_validate(f) for f in run["findings"]])
+            if found is not None and info["labels"] is None:
+                # A run checks one requirement, so other requirements' planted faults aren't its misses.
+                found = [s for s in found if s.requirement == run["requirement_id"]]
+            scored = found
         named = {
             (step["content"]["result"]["rule_id"], step["content"]["result"]["version"])
             for step in run["steps"]
@@ -501,10 +667,10 @@ def create_app(
     @app.post("/runs")
     def create_run(body: RunRequest) -> dict:
         """Evaluates the approved rules over a capture; returns the run, plus `score` when faults were planted."""
-        _, pcap, _ = get_capture(body.capture_id)
-        records, _ = records_of(pcap)
-        rules = store.approved_rules()
-        verdicts = evaluate(rules, records)
+        capture = get_capture(body.capture_id)
+        records, _ = records_of(capture)
+        rules = store.approved_rules(capture["protocol"])
+        verdicts = evaluate(rules, records, capture["protocol"])
         return run_view(store.run(store.add_run(body.capture_id, verdicts)))
 
     @app.get("/runs")
@@ -552,9 +718,8 @@ def create_app(
         if cached is not None:
             return {"rule_id": rule_id, "explanation": cached}
         rule = next(r for r in store.rules() if r.id == rule_id and r.version == verdict.rule_version)
-        _, pcap, _ = get_capture(run["capture_id"])
         wanted = set(verdict.packets[:_EXPLAIN_RECORDS])
-        records = [r for r in records_of(pcap)[0] if r["index"] in wanted]
+        records = [r for r in records_of(get_capture(run["capture_id"]))[0] if r["index"] in wanted]
         try:
             text = explain(provider, verdict, rule, requirement(rule.cites[0]), records)
         except ProviderError as exc:
@@ -563,9 +728,9 @@ def create_app(
         return {"rule_id": rule_id, "explanation": text}
 
     @app.get("/rules")
-    def list_rules(status: str | None = None) -> list[dict]:
-        """Lists rule versions, optionally by `status`, each with its critiques."""
-        return [rule_view(r) for r in store.rules(status)]
+    def list_rules(status: str | None = None, protocol: Protocol | None = None) -> list[dict]:
+        """Lists rule versions, optionally by `status` and `protocol`, each with its critiques."""
+        return [rule_view(r) for r in store.rules(status) if protocol is None or r.protocol == protocol]
 
     @app.post("/requirements/{req_id}/draft")
     def draft(req_id: str) -> Any:

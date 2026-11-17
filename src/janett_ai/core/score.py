@@ -3,7 +3,10 @@
 from pydantic import BaseModel, Field
 
 from janett_ai.core.generate import PlantedFault
+from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.rules.model import Rule, Verdict
+
+LABELS_REQUIREMENT = "IP6.*"  # the one row that scores a labeled capture against every IPv6 requirement
 
 
 class RequirementScore(BaseModel):
@@ -54,6 +57,25 @@ def score_findings(findings: list[Finding], planted: list[PlantedFault] | None) 
     for f in findings:
         flagged.setdefault(f.requirement, set()).update(f.packets)
     return _rows(flagged, planted)
+
+
+def score_labels(flagged: set[int], labels: Labels) -> RequirementScore:
+    """Compares flagged packets, across every IPv6 requirement, with a CSV's labels.
+
+    `planted` is the number of noncompliant packets. A flagged packet that has no label
+    counts as neither detected nor a false alarm.
+    """
+    flagged = flagged & set(labels.labeled)
+    wanted = set(labels.noncompliant)
+    detected, false_alarms = len(wanted & flagged), len(flagged - wanted)
+    return RequirementScore(
+        requirement=LABELS_REQUIREMENT,
+        planted=len(wanted),
+        detected=detected,
+        false_alarms=false_alarms,
+        precision=detected / (detected + false_alarms) if detected + false_alarms else None,
+        recall=detected / len(wanted) if wanted else None,
+    )
 
 
 def _rows(flagged: dict[str, set[int]], planted: list[PlantedFault]) -> list[RequirementScore]:
