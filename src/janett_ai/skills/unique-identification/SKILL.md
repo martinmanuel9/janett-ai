@@ -35,6 +35,10 @@ Use the hint for the target requirement.
 {"id": "AI-UC2.1-site", "title": "Site number is not 0", "cites": ["UC2.1"], "applies_to": [1], "kind": "field", "params": {"field": "entity_site", "op": "ne", "value": 0}}
 ```
 
+## Citations
+
+Back each rule with the DIS standard. Call `search_spec` and pick the passage that states the requirement. Pass `citations` to `propose_rule` beside `rule`: each names a passage's `chunk_id`, such as `p42#3`, and a `quote` copied exactly from that passage's text. Code checks every quote. While the DIS standard is indexed, `propose_rule` rejects a rule with no quote that matches, and a finding whose rule cites nothing that checks out is inconclusive.
+
 ## Findings
 
 Every finding must name a rule that you trial-ran and that failed. Cite its requirement and give its failing packets. Do not report a finding without a failing trial run.

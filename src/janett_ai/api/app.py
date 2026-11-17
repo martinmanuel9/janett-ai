@@ -20,6 +20,7 @@ from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult, run_agent
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
+from janett_ai.core.citations import page_label, resolve, rule_citations
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.embeddings import Embedder, embed_corpus
 from janett_ai.core.generate import Scenario, generate, hello_world
@@ -76,7 +77,7 @@ class ManualReviewRequest(BaseModel):
     flags: list[Finding]
 
 
-SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall")
+SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall", "inconclusive")
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 
 
@@ -220,10 +221,13 @@ def create_app(
     def findings_score(info: dict, findings: list[Finding]) -> list[RequirementScore] | None:
         """Scores findings against a capture's ground truth, or returns None when it has none.
 
-        A labeled capture gets one `IP6.*` row over the union of the flagged packets.
+        A labeled capture gets one `IP6.*` row over the union of the flagged packets. Packets that only
+        inconclusive findings flag count as `inconclusive` and nothing else.
         """
         if info["labels"] is not None:
-            return [score_labels({p for f in findings for p in f.packets}, info["labels"])]
+            confirmed = {p for f in findings if f.status == "confirmed" for p in f.packets}
+            unsure = {p for f in findings if f.status == "inconclusive" for p in f.packets}
+            return [score_labels(confirmed, info["labels"], unsure)]
         return score_findings(findings, info["planted"])
 
     def get_run(run_id: int) -> dict:
@@ -233,7 +237,11 @@ def create_app(
             raise HTTPException(404, f"no run {run_id}") from None
 
     def rule_view(rule: Rule) -> dict:
-        return {**rule.model_dump(mode="json"), "critiques": store.critiques(rule.id, rule.version)}
+        return {
+            **rule.model_dump(mode="json"),
+            "critiques": store.critiques(rule.id, rule.version),
+            "resolved_citations": [c.model_dump(mode="json") for c in rule_citations(store, rule)],
+        }
 
     def run_view(run: dict) -> dict:
         verdicts = [
@@ -535,7 +543,14 @@ def create_app(
             if not has_truth:
                 counts = dict.fromkeys(SCORE_FIELDS)
             elif row is None:
-                counts = {"planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
+                counts = {
+                    "planted": 0,
+                    "detected": 0,
+                    "false_alarms": 0,
+                    "precision": None,
+                    "recall": None,
+                    "inconclusive": 0,
+                }
             else:
                 counts = {k: row[k] for k in SCORE_FIELDS}
             return {**counts, **extra}
@@ -662,6 +677,7 @@ def create_app(
             requirement=req,
             skill=skill,
             protocol=capture["protocol"],
+            embedder=embedder,
         )
         with agent_lock:
             running = store.running_agent_run()
@@ -697,7 +713,7 @@ def create_app(
     def read_agent_run(run_id: int) -> dict:
         """Returns an agent run with its steps, a `score` (null while running or without planted faults), and `proposed`.
 
-        `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status.
+        `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status and `resolved_citations`.
         """
         run = get_agent_run(run_id)
         info = get_info(run["capture_id"])
@@ -715,7 +731,14 @@ def create_app(
             and step["content"].get("name") == "propose_rule"
             and "rule_id" in step["content"].get("result", {})
         }
-        proposed = [r.model_dump(mode="json") for r in store.rules() if (r.id, r.version) in named]
+        proposed = [
+            {
+                **r.model_dump(mode="json"),
+                "resolved_citations": [c.model_dump(mode="json") for c in rule_citations(store, r)],
+            }
+            for r in store.rules()
+            if (r.id, r.version) in named
+        ]
         return {**run, "score": None if scored is None else [s.model_dump() for s in scored], "proposed": proposed}
 
     @app.get("/captures/{capture_id}/agent-runs")
@@ -800,8 +823,24 @@ def create_app(
 
     @app.get("/rules")
     def list_rules(status: str | None = None, protocol: Protocol | None = None) -> list[dict]:
-        """Lists rule versions, optionally by `status` and `protocol`, each with its critiques."""
+        """Lists rule versions, optionally by `status` and `protocol`, each with its critiques and `resolved_citations`."""
         return [rule_view(r) for r in store.rules(status) if protocol is None or r.protocol == protocol]
+
+    @app.get("/spec/{corpus}/pages/{page}")
+    def read_spec_page(corpus: Literal["dis", "ipv6"], page: str) -> dict:
+        """Returns one indexed spec page as `{corpus, page, label, text}`, or 404.
+
+        A DIS `page` is a page number. An RFC `page` is a section label, such as `8200 §3`, URL-encoded.
+        """
+        key: int | str = page
+        if corpus == "dis":
+            if not page.isdigit():
+                raise HTTPException(404, f"no DIS page {page}")
+            key = int(page)
+        text = store.spec_page(corpus, key)
+        if text is None:
+            raise HTTPException(404, f"{page_label(corpus, key)} isn't indexed")
+        return {"corpus": corpus, "page": key, "label": page_label(corpus, key), "text": text}
 
     @app.post("/requirements/{req_id}/draft")
     def draft(req_id: str) -> Any:
@@ -855,7 +894,8 @@ def create_app(
         """Edits a rule; editing an approved or retired rule stores a new draft version. Returns the stored rule.
 
         The body is a `RuleDraft`. A rule keeps its protocol: a body without `protocol` uses the rule's,
-        and a body with another protocol gets a 422.
+        and a body with another protocol gets a 422. A rule keeps its citations unless the body sends
+        `citations`. A sent citation whose page, passage, or quote isn't in the indexed text gets a 422.
         """
         current = next((r for r in store.rules() if r.id == rule_id and r.version == version), None)
         if current is None:
@@ -863,10 +903,16 @@ def create_app(
         if body.get("protocol", current.protocol) != current.protocol:
             name = PROTOCOL_NAMES[current.protocol]
             raise HTTPException(422, f"{rule_id} is {_article(name)} {name} rule; an edit can't change its protocol")
+        if "citations" not in body:
+            body = {**body, "citations": [c.model_dump(mode="json") for c in current.citations]}
         try:
             draft = RuleDraft.for_protocol(body, current.protocol)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors(include_url=False)) from exc
+        for citation in draft.citations:
+            checked = resolve(store, citation)
+            if checked.status == "invalid":
+                raise HTTPException(422, checked.reason)
         rule = Rule(**draft.model_dump(), version=version, status="draft", author=current.author)
         return rule_view(store.edit_rule(rule_id, version, rule))
 

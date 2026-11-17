@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
+from janett_ai.core.citations import Citation
 from janett_ai.core.records import FieldInfo, Protocol, fields_for
 from janett_ai.core.requirements import load_requirements
 
@@ -153,6 +154,7 @@ class RuleDraft(BaseModel):
     kind: Literal["field", "cross_field", "uniqueness"]
     protocol: Protocol = "dis"
     params: FieldParams | CrossFieldParams | UniquenessParams
+    citations: list[Citation] = []
 
     @classmethod
     def for_protocol(cls, raw: Any, protocol: Protocol) -> "RuleDraft":
@@ -222,11 +224,15 @@ class Verdict(BaseModel):
 
 
 def rule_json_schema() -> dict:
-    """Returns the JSON Schema of a rule without `status`, `author`, and `version`.
+    """Returns the JSON Schema of a rule without `status`, `author`, `version`, and `citations`.
 
-    Use it in LLM prompts, so the model drafts only the fields it controls.
+    Use it in LLM prompts, so the model drafts only the fields it controls. Citations are checked
+    separately, so the agent passes them beside the rule.
     """
-    return RuleDraft.model_json_schema()
+    schema = RuleDraft.model_json_schema()
+    schema["properties"].pop("citations")
+    schema.get("$defs", {}).pop("Citation", None)
+    return schema
 
 
 def load_seed_rules() -> list[Rule]:

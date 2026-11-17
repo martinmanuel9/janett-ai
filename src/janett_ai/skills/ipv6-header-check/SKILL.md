@@ -14,7 +14,7 @@ rule_kinds: [field, cross_field]
 3. Call `trial_run` on the rule. If it fails on packets that look correct, refine the rule and trial-run it again.
 4. Refine until the target requirement is checked, then call `finish`.
 
-Call `search_spec` to read RFC 8200 or RFC 4291. Each excerpt is labeled with its RFC and section, such as `8200 §3`.
+Call `search_spec` to read RFC 8200 or RFC 4291. Each passage has a `source`, its RFC and section, such as `RFC 8200 §3`.
 
 ## Derived fields
 
@@ -51,6 +51,10 @@ Omit `applies_to`. It applies to PDU types, and IPv6 has none.
 ```json
 {"id": "AI-IP6.5-next-header", "title": "Next header matches the upper-layer protocol", "cites": ["IP6.5"], "applies_to": null, "kind": "cross_field", "protocol": "ipv6", "params": {"left": "final_next_header", "right": "upper_protocol"}}
 ```
+
+## Citations
+
+Back each rule with the IPv6 RFCs. Call `search_spec` and pick the passage that states the requirement. Pass `citations` to `propose_rule` beside `rule`: each names a passage's `chunk_id`, such as `8200 §3#2`, and a `quote` copied exactly from that passage's text. Code checks every quote. While the IPv6 RFCs is indexed, `propose_rule` rejects a rule with no quote that matches, and a finding whose rule cites nothing that checks out is inconclusive.
 
 ## Findings
 

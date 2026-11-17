@@ -57,7 +57,7 @@ def test_query_packets_unknown_field_is_error(ctx):
 
 def test_search_spec_without_spec(ctx):
     out = call_tool(ctx, "search_spec", {"query": "length"})
-    assert out["excerpts"] == []
+    assert out["passages"] == []
     assert "isn't mounted" in out["note"]
 
 
@@ -210,14 +210,39 @@ def test_ipv6_propose_rule_rejects_a_dis_field(ctx6):
 def test_ipv6_search_spec_uses_the_rfc_corpus(ctx6):
     index_rfcs(ctx6.store)
     out = call_tool(ctx6, "search_spec", {"query": "Hop Limit"})
-    assert out["excerpts"] and out["excerpts"][0]["page"].startswith(("8200 §", "4291 §"))
+    first = out["passages"][0]
+    assert set(first) == {"chunk_id", "source", "text"}
+    assert first["source"].startswith(("RFC 8200 §", "RFC 4291 §"))
+    assert first["text"] == ctx6.store.chunk("ipv6", first["chunk_id"]).text
 
 
 def test_ipv6_search_spec_before_the_rfcs_are_indexed(ctx6):
     out = call_tool(ctx6, "search_spec", {"query": "Hop Limit"})
-    assert out["excerpts"] == [] and "RFC" in out["note"]
+    assert out["passages"] == [] and "RFC" in out["note"]
 
 
 def test_ipv6_list_requirements_shows_ipv6_context(ctx6):
     out = call_tool(ctx6, "list_requirements", {})
     assert [r["id"] for r in out["context"]] == ["IP6.1", "IP6.3", "IP6.4", "IP6.5"]
+
+
+def test_search_spec_uses_the_context_embedder(ctx6):
+    from janett_ai.core.embeddings import HashEmbedder, embed_corpus
+
+    index_rfcs(ctx6.store)
+    if not ctx6.store.vectors_available:
+        pytest.skip("sqlite-vec isn't available")
+    embedder = HashEmbedder()
+    embed_corpus(ctx6.store, embedder, "ipv6")
+    calls = []
+
+    class Spy:
+        name, dimension = embedder.name, embedder.dimension
+
+        def embed(self, texts):
+            calls.append(texts)
+            return embedder.embed(texts)
+
+    ctx6.embedder = Spy()
+    assert call_tool(ctx6, "search_spec", {"query": "Hop Limit"})["passages"]
+    assert calls == [["Hop Limit"]]

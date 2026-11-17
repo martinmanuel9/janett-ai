@@ -1,7 +1,7 @@
 """A deterministic chat provider for demos and browser tests. It needs no model.
 
-`ScriptedChat` replays one happy path for any DIS or IPv6 requirement: propose a rule that catches the requirement's
-hello world fault, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
+`ScriptedChat` replays one happy path for any DIS or IPv6 requirement: search the spec, propose a rule that catches the
+requirement's hello world fault and cites the first passage found, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
 results from the messages, so one instance can serve many runs.
 """
 
@@ -62,6 +62,15 @@ def _call(name: str, arguments: dict) -> ChatTurn:
     )
 
 
+def _citations(search: dict) -> list[dict]:
+    """Cites the first sentence of the first passage that `search_spec` returned, or nothing when it found none."""
+    passages = search.get("passages") or []
+    if not passages:
+        return []
+    text = " ".join(passages[0]["text"].split())
+    return [{"chunk_id": passages[0]["chunk_id"], "quote": re.split(r"(?<=[.;:])\s", text, maxsplit=1)[0]}]
+
+
 def _last_result(messages: list[dict], name: str) -> dict:
     for message in reversed(messages):
         if message.get("role") == "tool" and message.get("name") == name:
@@ -70,7 +79,7 @@ def _last_result(messages: list[dict], name: str) -> dict:
 
 
 class ScriptedChat:
-    """Replays propose, trial, and finish for the target requirement. Each turn waits `delay_s` seconds first."""
+    """Replays search, propose, trial, and finish for the target requirement. Each turn waits `delay_s` seconds first."""
 
     name = "scripted:demo"
 
@@ -91,12 +100,15 @@ class ScriptedChat:
         if draft is None:
             return _call("finish", {"findings": [], "summary": f"The scripted demo has no rule for {requirement_id}."})
         if turns == 0:
-            return _call("propose_rule", {"rule": draft})
+            return _call("search_spec", {"query": draft["title"]})
+        if turns == 1:
+            citations = _citations(_last_result(messages, "search_spec"))
+            return _call("propose_rule", {"rule": draft, "citations": citations})
         proposed = _last_result(messages, "propose_rule")
         rule_id = proposed.get("rule_id")
         if rule_id is None:
             return _call("finish", {"findings": [], "summary": "The scripted rule wasn't saved."})
-        if turns == 1:
+        if turns == 2:
             return _call("trial_run", {"rule_id": rule_id})
         trial = _last_result(messages, "trial_run")
         if trial.get("outcome") == "fail":

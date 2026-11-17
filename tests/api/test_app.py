@@ -12,8 +12,9 @@ from janett_ai.core.generate import FAULTS
 from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderError
 from janett_ai.core.records import FIELDS, fields_for
 from janett_ai.core.score import Finding
+from janett_ai.core.spec import index_rfcs
 from janett_ai.core.store import Store
-from tests.agent_turns import call, finish, happy_turns
+from tests.agent_turns import call, finish, happy_turns, index_invented_spec
 
 KEY = {"X-API-Key": "secret"}
 MODELS = [{"id": "fake:m", "label": "Fake", "default": True}]
@@ -289,6 +290,70 @@ def test_edit_approved_makes_new_version(make):
 
 def test_edit_rejects_invalid_rule(make):
     assert make().put("/rules/SEED-LENGTH/1", json=_bad()).status_code == 422
+
+
+def test_put_rule_keeps_citations(make):
+    client = make()
+    (seed,) = [r for r in client.get("/rules").json() if r["id"] == "SEED6-HOP-LIMIT"]
+    body = {k: seed[k] for k in ("id", "title", "cites", "applies_to", "kind", "params")}
+    kept = client.put("/rules/SEED6-HOP-LIMIT/1", json={**body, "title": "renamed"}).json()
+    assert kept["citations"] == seed["citations"] and kept["citations"]
+    assert [c["status"] for c in kept["resolved_citations"]] == ["unverified"]
+    index_rfcs(client.store)
+    quote = "Decremented by 1 by each node that forwards the packet."
+    new = [{"corpus": "ipv6", "page": "8200 §3", "quote": quote}]
+    r = client.put(f"/rules/SEED6-HOP-LIMIT/{kept['version']}", json={**body, "citations": new})
+    assert r.status_code == 200, r.text
+    assert [c["quote"] for c in r.json()["citations"]] == [quote]
+    assert [c["status"] for c in r.json()["resolved_citations"]] == ["verified"]
+    bad = [{"corpus": "ipv6", "page": "8200 §3", "quote": "Not in the RFC."}]
+    r = client.put(f"/rules/SEED6-HOP-LIMIT/{kept['version']}", json={**body, "citations": bad})
+    assert r.status_code == 422
+    assert "Quote not found in RFC 8200 §3" in r.text
+
+
+def test_rules_carry_resolved_citations(make):
+    client = make()
+    index_rfcs(client.store)
+    rules = {r["id"]: r for r in client.get("/rules").json()}
+    (hop,) = rules["SEED6-HOP-LIMIT"]["resolved_citations"]
+    assert (hop["status"], hop["label"]) == ("verified", "RFC 8200 §3")
+    (length,) = rules["SEED-LENGTH"]["resolved_citations"]
+    assert (length["status"], length["reason"]) == ("unverified", "Quote needs the DIS spec")
+
+
+def test_spec_page_endpoint(make):
+    client = make()
+    assert client.get("/spec/ipv6/pages/8200%20%C2%A73").status_code == 404
+    index_rfcs(client.store)
+    body = client.get("/spec/ipv6/pages/8200%20%C2%A73").json()
+    assert (body["corpus"], body["page"], body["label"]) == ("ipv6", "8200 §3", "RFC 8200 §3")
+    assert "Hop Limit" in body["text"]
+    assert client.get("/spec/ipv6/pages/8200%20%C2%A799").status_code == 404
+    assert client.get("/spec/dis/pages/1").status_code == 404
+    assert client.get("/spec/dis/pages/x").status_code == 404
+    assert client.get("/spec/other/pages/1").status_code in (404, 422)
+    client.store.replace_spec_pages([(3, "Invented page text.")], "dis")
+    assert client.get("/spec/dis/pages/3").json() == {
+        "corpus": "dis",
+        "page": 3,
+        "label": "DIS p. 3",
+        "text": "Invented page text.",
+    }
+
+
+def test_agent_run_proposed_rules_carry_resolved_citations(make):
+    client = make(chat=FakeChatProvider(happy_turns()))
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
+    (rule,) = run["proposed"]
+    assert [(c["status"], c["reason"]) for c in rule["resolved_citations"]] == [
+        ("unverified", "Quote needs the DIS spec")
+    ]
+    (finding,) = run["findings"]
+    assert (finding["status"], finding["reason"]) == ("inconclusive", "Quote needs the DIS spec")
+    (row,) = run["score"]
+    assert (row["planted"], row["detected"], row["inconclusive"]) == (0, 0, len(finding["packets"]))
 
 
 def test_export_csv(make):
@@ -752,6 +817,7 @@ def test_models_lists_choices(make):
 
 def test_agent_run_done_and_scored(make):
     client = make(chat=FakeChatProvider(happy_turns()))
+    index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     r = _start_agent(client, capture_id)
     assert r.status_code == 202, r.text
@@ -780,6 +846,7 @@ def test_agent_runs_list_newest_first_with_a_limit(make):
 
 def test_agent_run_scores_only_its_requirement(make):
     client = make(chat=FakeChatProvider(happy_turns()))
+    index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length", "exercise_zero"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "done", run
@@ -894,6 +961,7 @@ def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
 
 def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
     client = make(chat=FakeChatProvider(happy_turns()))
+    index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run_id = _start_agent(client, capture_id).json()["id"]
     monkeypatch.setattr(client.store, "capture", lambda _id: pytest.fail("read_agent_run loaded the pcap"))
@@ -915,6 +983,7 @@ def test_restart_fails_a_running_agent_run(tmp_path):
 
 def test_compare_three_sides(make):
     client = make(chat=FakeChatProvider(happy_turns()))
+    index_invented_spec(client.store)
     capture_id, packets = _planted_flag(client)
     flag = {"requirement": "UC1.4", "packets": packets}
     review = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 140, "flags": [flag]}).json()
@@ -1287,6 +1356,7 @@ def test_ipv6_agent_run_evaluates_trials_as_ipv6(make):
     from janett_ai.testing import ScriptedChat
 
     client = make(chat=ScriptedChat(delay_s=0))
+    index_rfcs(client.store)
     cap = client.post("/captures/hello-world/IP6.2").json()
     r = _start_agent(client, cap["id"], requirement_id="IP6.2")
     assert r.status_code == 202, r.text

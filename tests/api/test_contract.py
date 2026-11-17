@@ -104,7 +104,7 @@ def test_labeled_compare_payload_keeps_the_row_shape(make):  # noqa: F811
     client.post("/runs", json={"capture_id": capture_id})
     (row,) = client.get(f"/captures/{capture_id}/compare").json()["rows"]
     assert {"requirement", "title", "manual", "ai", "rules"} <= set(row)
-    assert {"planted", "detected", "false_alarms", "precision", "recall", "run_id"} <= set(row["rules"])
+    assert {"planted", "detected", "false_alarms", "precision", "recall", "inconclusive", "run_id"} <= set(row["rules"])
 
 
 def test_run_verdicts_carry_not_evaluated(make):  # noqa: F811

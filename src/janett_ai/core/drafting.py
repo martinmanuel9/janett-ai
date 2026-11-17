@@ -157,7 +157,9 @@ def _parse_rules(response: dict, requirement: Requirement) -> list[RuleDraft]:
     drafts: list[RuleDraft] = []
     for i, item in enumerate(items):
         try:
-            # The requirement decides the protocol, never the LLM.
+            # The requirement decides the protocol, never the LLM. Nothing checks citations here, so drop them.
+            if isinstance(item, dict):
+                item = {k: v for k, v in item.items() if k != "citations"}
             drafts.append(RuleDraft.for_protocol(item, requirement.protocol))
         except ValidationError as exc:
             raise ValueError(f"rules[{i}]: {exc}") from exc

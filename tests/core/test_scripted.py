@@ -27,7 +27,7 @@ def test_scripted_chat_finds_each_hello_world_fault(tmp_path, requirement_id):
     assert result.status == "done", result
     (finding,) = result.findings
     assert set(planted[0].packets) <= set(finding.packets)
-    assert [c["result"].get("error") for k, c in steps if k == "tool"] == [None, None, None]
+    assert [c["result"].get("error") for k, c in steps if k == "tool"] == [None, None, None, None]
 
 
 def test_scripted_chat_finishes_without_a_template(tmp_path, ctx):
@@ -47,17 +47,22 @@ def test_scripted_chat_reads_its_delay(monkeypatch):
 def test_scripted_chat_finds_the_ip6_2_hello_world_from_a_failing_trial(ctx6):
     from janett_ai.core.ipv6.generate import ipv6_hello_world
     from janett_ai.core.score import score_findings
+    from janett_ai.core.spec import index_rfcs
 
+    index_rfcs(ctx6.store)
     *_, planted = ipv6_hello_world("IP6.2")
     steps = []
     result = run_agent(ScriptedChat(delay_s=0), ctx6, lambda kind, content: steps.append((kind, content)))
     assert result.status == "done", result
     tools = [c for k, c in steps if k == "tool"]
-    assert [c["name"] for c in tools] == ["propose_rule", "trial_run", "finish"]
-    assert [c["result"].get("error") for c in tools] == [None, None, None]
-    assert tools[1]["result"]["outcome"] == "fail"
+    assert [c["name"] for c in tools] == ["search_spec", "propose_rule", "trial_run", "finish"]
+    assert [c["result"].get("error") for c in tools] == [None, None, None, None]
+    assert tools[2]["result"]["outcome"] == "fail"
     (finding,) = result.findings
-    assert finding.packets == tools[1]["result"]["packets"]
+    assert finding.packets == tools[2]["result"]["packets"]
+    assert finding.status == "confirmed"
+    (citation,) = tools[1]["arguments"]["citations"]
+    assert citation["chunk_id"] in {p["chunk_id"] for p in tools[0]["result"]["passages"]}
     (row,) = score_findings(result.findings, planted)
     assert row.recall == 1.0 and row.false_alarms == 0
 

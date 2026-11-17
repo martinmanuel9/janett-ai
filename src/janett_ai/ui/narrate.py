@@ -176,8 +176,15 @@ def _packets(result: dict) -> list:
 
 
 def _citations(result: dict) -> list[dict]:
-    """Cites each spec excerpt: an IPv6 RFC section, such as "RFC 8200 §3", or a page of the DIS standard."""
-    cited = []
+    """Cites each spec passage by its source, such as "RFC 8200 §3" or "DIS p. 12".
+
+    Runs from before passages returned `excerpts`, cited as an RFC section or a page of the DIS standard.
+    """
+    cited = [
+        {"label": "Source", "value": str(p["source"])}
+        for p in result.get("passages") or []
+        if isinstance(p, dict) and p.get("source")
+    ]
     for excerpt in result.get("excerpts") or []:
         page = excerpt.get("page") if isinstance(excerpt, dict) else None
         if isinstance(page, str):
@@ -227,10 +234,15 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
     if name == "query_packets":
         return f"Searched the packets: {result.get('matched')} match {_conditions(arguments)}"
     if name == "search_spec":
-        if result.get("note") and not result.get("excerpts"):
+        if result.get("note") and not result.get("excerpts") and not result.get("passages"):
             if "RFC" in str(result["note"]):
                 return "Tried to search the IPv6 RFCs, but they aren't indexed yet"
             return "Tried to search the DIS standard, but it isn't mounted"
+        if "passages" in result:
+            passages = [p for p in result["passages"] or [] if isinstance(p, dict)]
+            rfc = any(str(p.get("source", "")).startswith("RFC") for p in passages)
+            source = "the IPv6 RFCs" if rfc else "the DIS standard"
+            return f"Searched {source} for “{arguments.get('query', '')}”: {_plural(len(passages), 'passage')}"
         found = len(result.get("excerpts") or [])
         sections = [str(e.get("page")) for e in result.get("excerpts") or [] if isinstance(e.get("page"), str)]
         source = "the IPv6 RFCs" if sections else "the DIS standard"

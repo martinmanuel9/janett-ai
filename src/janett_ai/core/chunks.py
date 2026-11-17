@@ -29,6 +29,18 @@ def chunk_id_for(page: int | str, passage: int) -> str:
     return f"{page}#{passage}" if isinstance(page, str) else f"p{page}#{passage}"
 
 
+def parse_chunk_id(chunk_id: str) -> tuple[int | str, int] | None:
+    """Returns the (page, passage) that `chunk_id_for` built `chunk_id` from, or None when it isn't a passage ID."""
+    page, sep, passage = chunk_id.rpartition("#")
+    if not sep or not passage.isdigit() or not page:
+        return None
+    if page.startswith("p") and page[1:].isdigit():
+        return int(page[1:]), int(passage)
+    if " §" in page:
+        return page, int(passage)
+    return None
+
+
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:
     while start < end and text[start].isspace():
         start += 1

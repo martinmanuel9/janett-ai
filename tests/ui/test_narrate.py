@@ -646,3 +646,24 @@ def test_compare_summary_for_a_labeled_capture():
     said = narrate.explain_score(_labeled_side(3), "the agent", labeled=True)
     assert said["recall"] == "The agent found 3 of the 4 noncompliant packets."
     assert "planted" not in " ".join(said.values())
+
+
+def test_search_spec_passages_cite_their_source():
+    passages = [
+        {"chunk_id": "8200 §3#2", "source": "RFC 8200 §3", "text": "x"},
+        {"chunk_id": "4291 §2.7#1", "source": "RFC 4291 §2.7", "text": "y"},
+    ]
+    card = narrate.narrate_step(tool(6, "search_spec", {"query": "hop limit"}, {"passages": passages}))
+    assert card["headline"] == "Searched the IPv6 RFCs for “hop limit”: 2 passages"
+    assert {"label": "Source", "value": "RFC 8200 §3"} in card["evidence"]
+    assert {"label": "Source", "value": "RFC 4291 §2.7"} in card["evidence"]
+    dis = narrate.narrate_step(
+        tool(
+            6, "search_spec", {"query": "q"}, {"passages": [{"chunk_id": "p12#1", "source": "DIS p. 12", "text": "x"}]}
+        )
+    )
+    assert dis["headline"] == "Searched the DIS standard for “q”: 1 passage"
+    assert {"label": "Source", "value": "DIS p. 12"} in dis["evidence"]
+    missing = {"passages": [], "note": "The IPv6 RFCs aren't indexed yet, so there's nothing to search."}
+    card = narrate.narrate_step(tool(6, "search_spec", {"query": "q"}, missing))
+    assert card["headline"] == "Tried to search the IPv6 RFCs, but they aren't indexed yet"

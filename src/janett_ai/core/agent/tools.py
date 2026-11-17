@@ -10,15 +10,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from janett_ai.core.citations import UNINDEXED, Citation, cite_chunk, page_label, rule_citations
 from janett_ai.core.drafting import finalize_drafts
+from janett_ai.core.embeddings import Embedder
 from janett_ai.core.provider import ToolSpec
 from janett_ai.core.records import Protocol, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft, Verdict, rule_json_schema
 from janett_ai.core.score import Finding
+from janett_ai.core.search import search_passages
 from janett_ai.core.skills import AGENT_TOOLS, Skill
-from janett_ai.core.spec import search, spec_indexed
 from janett_ai.core.store import Store
 
 MAX_ROWS = 50
@@ -27,12 +29,17 @@ MAX_SENDERS = 20
 MAX_TRIAL_PACKETS = 50
 NO_SPEC_NOTE = "The DIS standard isn't mounted, so there's nothing to search."
 NO_RFC_NOTE = "The IPv6 RFCs aren't indexed yet, so there's nothing to search."
+NO_SOURCE = "The rule cites no source."
+SEARCH_RESULTS = 5
 _OPS = ("eq", "ne", "lt", "gt", "in")
 
 
 @dataclass
 class AgentContext:
-    """The state of one agent run. `findings` stays None until the agent calls `finish`."""
+    """The state of one agent run. `findings` stays None until the agent calls `finish`.
+
+    `embedder` lets `search_spec` match meaning as well as keywords. Without it, search uses keywords only.
+    """
 
     store: Store
     capture_id: int
@@ -45,6 +52,12 @@ class AgentContext:
     findings: list[Finding] | None = None
     summary: str = ""
     protocol: Protocol = "dis"
+    embedder: Embedder | None = None
+
+    @property
+    def corpus(self) -> str:
+        """The specification corpus of the run's protocol."""
+        return "ipv6" if self.protocol == "ipv6" else "dis"
 
 
 class ToolError(Exception):
@@ -97,16 +110,33 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "search_spec": _spec(
         "search_spec",
-        "Search the protocol's specification for passages that match the words of the query: "
-        "the DIS standard for DIS captures, RFC 8200 and RFC 4291 for IPv6 captures.",
+        "Search the protocol's specification for passages that match the query: "
+        "the DIS standard for DIS captures, RFC 8200 and RFC 4291 for IPv6 captures. "
+        "Each passage has a chunk_id to cite in propose_rule, a source label, and its text.",
         {"query": {"type": "string", "description": "Search words."}},
         ["query"],
     ),
     "propose_rule": _spec(
         "propose_rule",
         "Save a draft rule. The rule cites the requirement you are checking. "
-        "Kinds: field, cross_field, uniqueness. Returns rule_id and version.",
-        {"rule": rule_json_schema()},
+        "Kinds: field, cross_field, uniqueness. Returns rule_id and version. "
+        "Back the rule with citations: each names a chunk_id from search_spec and an exact quote from that passage. "
+        "When the specification is indexed, at least one citation must check out.",
+        {
+            "rule": rule_json_schema(),
+            "citations": {
+                "type": "array",
+                "description": "Passages that state the requirement the rule checks.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "chunk_id": {"type": "string", "description": "A chunk_id that search_spec returned."},
+                        "quote": {"type": "string", "description": "Words copied exactly from that passage."},
+                    },
+                    "required": ["chunk_id", "quote"],
+                },
+            },
+        },
         ["rule"],
     ),
     "trial_run": _spec(
@@ -258,18 +288,53 @@ def _search_spec(ctx: AgentContext, args: dict) -> dict:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ToolError("query must be a non-empty string")
-    corpus = "ipv6" if ctx.protocol == "ipv6" else "dis"
-    excerpts = search(ctx.store, query, 5, corpus)
-    if not excerpts and corpus == "dis" and not spec_indexed(ctx.store):
-        return {"excerpts": [], "note": NO_SPEC_NOTE}
-    if not excerpts and corpus == "ipv6" and not ctx.store.spec_page_count("ipv6"):
-        return {"excerpts": [], "note": NO_RFC_NOTE}
-    return {"excerpts": [{"page": e.page, "text": e.text} for e in excerpts]}
+    corpus = ctx.corpus
+    passages = search_passages(ctx.store, ctx.embedder, query, corpus, SEARCH_RESULTS)
+    if not passages and not ctx.store.chunk_count(corpus):
+        return {"passages": [], "note": NO_RFC_NOTE if corpus == "ipv6" else NO_SPEC_NOTE}
+    return {
+        "passages": [{"chunk_id": p.chunk_id, "source": page_label(corpus, p.page), "text": p.text} for p in passages]
+    }
+
+
+def _parse_citations(raw: Any) -> list[dict]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("chunk_id"), str) and isinstance(c.get("quote"), str) for c in raw
+    ):
+        raise ToolError("citations must be a list of {chunk_id, quote} objects with string values")
+    return raw
+
+
+def _checked_citations(ctx: AgentContext, raw: Any) -> list[Citation]:
+    """Checks each cited quote against its passage and returns the citations to store.
+
+    While the corpus has passages, at least one citation must check out, and only those that do are kept.
+    Without passages nothing can be checked, so every well-formed citation is kept as unverified.
+    """
+    corpus = ctx.corpus
+    results = [cite_chunk(ctx.store, corpus, c["chunk_id"], c["quote"]) for c in _parse_citations(raw)]
+    if ctx.store.chunk_count(corpus):
+        if not results:
+            raise ToolError(
+                "The rule needs a citation: cite a chunk_id from search_spec and a quote copied exactly from it."
+            )
+        if not any(r.status == "verified" for r in results):
+            failures = "; ".join(f"{r.chunk_id}: {r.reason}" for r in results)
+            raise ToolError(f"No citation checks out. {failures}")
+    keep = "verified" if ctx.store.chunk_count(corpus) else "unverified"
+    return [Citation(corpus=corpus, page=r.page, quote=r.quote) for r in results if r.status == keep]
 
 
 def _propose_rule(ctx: AgentContext, args: dict) -> dict:
+    raw = args.get("rule")
+    if isinstance(raw, dict):
+        if raw.get("citations"):
+            raise ToolError("Pass citations beside the rule, in the citations argument, not inside the rule.")
+        raw = {k: v for k, v in raw.items() if k != "citations"}
     try:
-        draft = RuleDraft.for_protocol(args.get("rule"), ctx.protocol)  # the run's capture decides the protocol
+        draft = RuleDraft.for_protocol(raw, ctx.protocol)  # the run's capture decides the protocol
     except ValidationError as exc:
         raise ToolError(f"invalid rule: {exc}") from exc
     if draft.kind not in ctx.skill.rule_kinds:
@@ -277,6 +342,7 @@ def _propose_rule(ctx: AgentContext, args: dict) -> dict:
     target = ctx.requirement.id
     if draft.cites and target not in draft.cites:
         raise ToolError(f"This run checks {target}. Propose rules for {target} only.")
+    draft = draft.model_copy(update={"citations": _checked_citations(ctx, args.get("citations"))})
     (rule,) = finalize_drafts([draft], ctx.requirement)
     saved = ctx.store.add_rule(rule)
     ctx.proposed[saved.id] = saved
@@ -322,6 +388,7 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
         verdict = ctx.trials.get((rule.id, rule.version))
         if verdict is None or verdict.outcome != "fail":
             raise ToolError(f"rule {rule.id} has no failing trial; call trial_run first, and report only failures")
+        status, reason = _finding_status(ctx, rule)
         findings.append(
             Finding(
                 requirement=ctx.requirement.id,
@@ -329,10 +396,22 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
                 note=explanation,
                 rule_id=rule.id,
                 rule_version=rule.version,
+                status=status,
+                reason=reason,
             )
         )
     ctx.findings, ctx.summary = findings, summary
     return {"accepted": len(findings)}
+
+
+def _finding_status(ctx: AgentContext, rule: Rule) -> tuple[str, str]:
+    """Confirms a finding when one of its rule's citations checks out. Otherwise it's inconclusive, with a reason."""
+    resolved = rule_citations(ctx.store, rule)
+    if any(r.status == "verified" for r in resolved):
+        return "confirmed", ""
+    if not ctx.store.chunk_count(ctx.corpus):
+        return "inconclusive", UNINDEXED[ctx.corpus]
+    return "inconclusive", resolved[0].reason if resolved else NO_SOURCE
 
 
 _HANDLERS = {

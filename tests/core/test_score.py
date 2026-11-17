@@ -106,3 +106,42 @@ def test_score_labels_counts_only_labeled_packets():
 def test_score_labels_with_nothing_flagged():
     row = score_labels(set(), Labels(noncompliant=[1], labeled=[0, 1]))
     assert (row.planted, row.detected, row.false_alarms, row.precision, row.recall) == (1, 0, 0, None, 0.0)
+
+
+def test_inconclusive_packets_are_neither_found_nor_missed():
+    planted = [PlantedFault(fault="bad_length", requirement="UC1.4", packets=[1, 2])]
+    findings = [
+        Finding(requirement="UC1.4", packets=[1]),
+        Finding(requirement="UC1.4", packets=[2], status="inconclusive", reason="Quote needs the DIS spec"),
+    ]
+    assert score_findings(findings, planted) == [
+        RequirementScore(
+            requirement="UC1.4", planted=1, detected=1, false_alarms=0, precision=1.0, recall=1.0, inconclusive=1
+        )
+    ]
+
+
+def test_a_confirmed_finding_outweighs_an_inconclusive_one_on_the_same_packet():
+    planted = [PlantedFault(fault="bad_length", requirement="UC1.4", packets=[1])]
+    findings = [
+        Finding(requirement="UC1.4", packets=[1], status="inconclusive"),
+        Finding(requirement="UC1.4", packets=[1]),
+    ]
+    (row,) = score_findings(findings, planted)
+    assert (row.planted, row.detected, row.inconclusive) == (1, 1, 0)
+
+
+def test_an_inconclusive_false_alarm_is_not_a_false_alarm():
+    (row,) = score_findings([Finding(requirement="UC1.2", packets=[4], status="inconclusive")], [])
+    assert (row.planted, row.detected, row.false_alarms, row.inconclusive) == (0, 0, 0, 1)
+
+
+def test_score_labels_sets_inconclusive_packets_aside():
+    labels = Labels(noncompliant=[1, 2, 3], labeled=[0, 1, 2, 3, 4])
+    row = score_labels({1}, labels, inconclusive={2, 4, 7})
+    assert (row.planted, row.detected, row.false_alarms, row.inconclusive) == (2, 1, 0, 2)
+
+
+def test_findings_default_to_confirmed():
+    finding = Finding(requirement="UC1.2", packets=[1])
+    assert (finding.status, finding.reason) == ("confirmed", "")
