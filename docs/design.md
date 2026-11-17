@@ -52,7 +52,8 @@ The use cases fall into seven groups:
 
 - **D1. DIS captures first.** The workbench analyzes DIS captures by use-case
   group. IPv6 is a later second target. The notebook contributes its method,
-  not its protocol.
+  not its protocol. *Amended in slice 4:* IPv6 is now the second protocol
+  (D36–D45).
 - **D2. Offline analysis.** In v1, a person uploads a pcap and gets an
   analysis. Listening on UDP comes later.
 - **D3. Generated demo captures.** The app builds DIS scenarios and writes
@@ -252,10 +253,76 @@ the feel of a low-code product and to make every step of the method visible.
 - **D35. The product name.** The product is called "Janett AI", with no
   "DIS conformance" tagline.
 
+### Slice 4: IPv6 as a second protocol
+
+The notebook's own example becomes a set of Janett AI use cases, checked in
+both modes, with a hello world for each.
+
+- **D36. Protocols.** Captures, requirements, and rules each carry a
+  `protocol`, `dis` or `ipv6`, which defaults to `dis`. A rule's fields must
+  belong to its protocol's record fields. A field name that both protocols
+  use, such as `src`, has the same type in both.
+- **D37. IPv6 use cases.** Group 8, "IPv6 header and addresses", holds five
+  use cases from RFC 8200 and RFC 4291:
+  - IP6.1: the version is 6.
+  - IP6.2: field widths. Traffic class is 0–255, flow label is below 2^20,
+    and hop limit is 0–255.
+  - IP6.3: the source address is not multicast.
+  - IP6.4: the payload length equals the payload bytes captured.
+  - IP6.5: the last next-header value matches the upper-layer protocol.
+- **D38. IPv6 records.** One record per IPv6 packet, from a pcap
+  (ethertype `0x86DD`, any upper layer) or a CSV in the notebook's format.
+  A record holds the base header, ports, ICMPv6 type and code, and derived
+  fields: `src_is_multicast`, `final_next_header` after the extension-header
+  chain, and `upper_protocol`. From a pcap, `upper_protocol` is inferred from
+  the payload. When the frame was cut short by the capture's snap length,
+  `captured_payload_length` is empty.
+- **D39. Two input formats.** Generated pcaps plant faults like the DIS
+  generator. An uploaded CSV uses the notebook's columns and aliases. A field
+  width can't overflow on the wire, so IP6.2's hello world is a CSV. The
+  notebook's 10-packet demo ships as a labeled CSV hello world, "Notebook
+  example".
+- **D40. Labels as ground truth.** A CSV's `Compliance_Truth` column is the
+  ground truth: 0 is noncompliant, 1 is compliant, and empty is unlabeled.
+  Labels don't name a use case, so a labeled capture scores at the packet
+  level, under one row, "All IPv6 checks". Unlabeled packets are left out of
+  the score.
+- **D41. Not evaluated.** A record in a rule's scope that lacks a field the
+  rule reads is "not evaluated", never a pass. Verdicts count these records,
+  and a verdict that checked nothing but skipped some has the outcome
+  `not_evaluated`. This applies to DIS and IPv6.
+- **D42. Derived fields, not new operators.** The multicast check reads the
+  derived `src_is_multicast` field with `eq`. The rule language stays as it
+  is.
+- **D43. RFC text ships.** RFC 8200 and RFC 4291 ship in the package, since
+  RFCs may be copied. The agent's `search_spec` searches the corpus that
+  matches the capture's protocol. A new skill, `ipv6-header-check`, covers
+  IP6.1 to IP6.5, and approved seed rules cover each use case.
+- **D44. Protocol switch.** **Home** has a **DIS / IPv6** switch, with IPv6
+  hello-world cards in the same layout. The wizard, **Captures**, **Manual
+  review**, **AI analysis**, **Compare**, and **Rules** show the protocol and
+  filter by it.
+- **D45. Delivery.** Slice 4 runs like slice 3: a plan, subagents in a
+  separate worktree, a preview stack on port 18050 over Tailscale, and a
+  browser walkthrough before merging.
+- **D46. Sectioned packet views.** Packets read as protocol sections, never
+  as one flat row. The grid groups its columns under collapsible section
+  headers. Clicking a packet opens an inspector: a side panel of collapsible
+  sections, each with its decoded fields and its own bytes in hex. DIS
+  sections are Capture, PDU header, and PDU body. The body fully decodes the
+  Entity State PDU (entity ID, force, entity type, marking, location,
+  orientation, and velocity) for display only. IPv6 sections are Capture,
+  IPv6 header, Extension headers, Upper layer, and Derived. The inspector
+  opens from **Manual review** and from packet numbers in **AI analysis**
+  findings and in **Compare**. Like the tables (D34), it never hints at a
+  planted fault.
+
 ## Out of scope for v1
 
 - Live UDP capture.
-- IPv6 analysis.
+- IPv6 checks beyond the base header and source address, such as extension
+  header chains, neighbor discovery, and forwarding behavior.
+- DIS carried over IPv6.
 - Group 5 enumeration checks.
 - Sandboxed check scripts.
 - PDF reports.
