@@ -9,6 +9,7 @@ The views live in `janett_ai.ui.pages.compare_views`.
 
 from dash import Input, Output, State, ctx, dash_table, dcc, html, no_update
 
+from janett_ai.ui.citations import citation_panel, register_citations
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     BUTTON,
@@ -32,6 +33,7 @@ from janett_ai.ui.pages.compare_views import (
     explanation_view,
     results_rows,
     results_summary,
+    row_citations,
     row_packets,
 )
 
@@ -124,7 +126,9 @@ def explain_selected(client: ApiClient, run_id: int, rows: list[dict], selected:
     explanation, alert = row["explanation"], None
     if explain_now:
         explanation, alert = _guarded(lambda: client.explain(run_id, row["rule_id"]))
-    return *explanation_view(row["rule_id"], explanation, True, row.get("capture_id"), row_packets(row)), alert
+    return *explanation_view(
+        row["rule_id"], explanation, True, row.get("capture_id"), row_packets(row), row_citations(row)
+    ), alert
 
 
 # Layout
@@ -257,6 +261,7 @@ def layout(capture_options: list[dict] | None = None, capture_id: int | None = N
             html.Div(id="compare-body"),
             rules_run,
             inspector_panel("compare"),
+            citation_panel("compare-cite"),
         ],
         className="flex flex-col gap-6",
     )
@@ -288,6 +293,7 @@ def page_layout(client: ApiClient, capture: str | None = None, usecase: str | No
 
 def register(app, client: ApiClient) -> None:
     register_inspector(app, client, "compare")
+    register_citations(app, client, "compare-cite")
 
     @app.callback(
         Output("compare-body", "children"),

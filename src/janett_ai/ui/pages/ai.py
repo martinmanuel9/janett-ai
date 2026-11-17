@@ -9,6 +9,7 @@ their props, so the timeline never remounts and an open **Show raw** expander st
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui import agent
+from janett_ai.ui.citations import citation_panel, register_citations
 from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.common import (
     BUTTON,
@@ -256,6 +257,7 @@ def layout(
             dcc.Store(id="ai-capture-protocols", data=options["protocols"]),
             dcc.Interval(id="agent-poll", interval=1000, disabled=not state["running"]),
             inspector_panel("ai"),
+            citation_panel("ai-cite"),
         ],
         className="flex flex-col gap-6",
     )
@@ -280,6 +282,7 @@ _RUN_OUTPUTS = [
 
 def register(app, client: ApiClient) -> None:
     register_inspector(app, client, "ai")
+    register_citations(app, client, "ai-cite")
 
     @app.callback(
         Output("agent-requirement", "options"),

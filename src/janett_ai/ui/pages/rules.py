@@ -5,6 +5,7 @@ The layout renders the rules when the page opens. The filters, the search box, a
 
 from dash import ALL, MATCH, Input, Output, State, ctx, dcc, html, no_update
 
+from janett_ai.ui.citations import citation_panel, register_citations
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import LABEL, _clicked, _guarded, _render
 from janett_ai.ui.pages import rules_views
@@ -149,6 +150,7 @@ def layout(client: ApiClient, **_query) -> html.Div:
             ),
             _filters(requirements or []),
             html.Div(body, id="rules-body"),
+            citation_panel("rules-cite"),
             dcc.Store(id="rules-refresh", data=0),
             # Only what the use-case filter needs, so the page carries no rule fields.
             dcc.Store(
@@ -164,6 +166,8 @@ def layout(client: ApiClient, **_query) -> html.Div:
 
 
 def register(app, client: ApiClient) -> None:
+    register_citations(app, client, "rules-cite")
+
     @app.callback(
         Output("rules-body", "children"),
         Output("alert", "children", allow_duplicate=True),

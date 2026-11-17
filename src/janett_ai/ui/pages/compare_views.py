@@ -3,9 +3,12 @@
 `janett_ai.ui.pages.compare` lays them out and wires the callbacks.
 """
 
+import json
+
 from dash import html
 
 from janett_ai.ui import narrate
+from janett_ai.ui.citations import citation_chips
 from janett_ai.ui.common import CARD, SECTION_HINT, SECTION_TITLE
 from janett_ai.ui.inspector import packet_chips
 from janett_ai.ui.pages.ai_views import empty_note
@@ -360,6 +363,7 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
     A row holds its failing packet numbers as text, such as "1, 4", because a table cell holds only plain values.
     """
     cites = {(r["id"], r["version"]): r["cites"] for r in rules}
+    citations = {(r["id"], r["version"]): r.get("resolved_citations") or [] for r in rules}
     return [
         {
             "capture_id": run["capture_id"],
@@ -372,6 +376,8 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
             "detail": v["detail"],
             "not_evaluated_text": narrate.not_evaluated(v.get("not_evaluated", 0), v["detail"]) or "",
             "explanation": v.get("explanation") or "",
+            # A table cell holds only plain values, so the rule's citations travel as JSON text.
+            "citations": json.dumps(citations.get((v["rule_id"], v["rule_version"]), [])),
         }
         for v in run["verdicts"]
     ]
@@ -438,6 +444,29 @@ def row_packets(row: dict) -> list[int]:
     return [int(p) for p in str(row.get("packets") or "").split(",") if p.strip().isdigit()]
 
 
+def row_citations(row: dict) -> list[dict]:
+    """Reads a results row's rule citations."""
+    try:
+        found = json.loads(row.get("citations") or "[]")
+    except ValueError:
+        return []
+    return found if isinstance(found, list) else []
+
+
+def _rule_citations(rule_id: str | None, citations: list[dict] | None) -> list:
+    if not citations:
+        return []
+    return [
+        html.Div(
+            [
+                html.Span(f"Where {rule_id} comes from", className="text-xs font-medium text-muted"),
+                citation_chips("compare-cite", citations, rule_id or ""),
+            ],
+            className="mt-2 flex flex-wrap items-center gap-2",
+        )
+    ]
+
+
 def _failing_packets(capture_id: int | None, packets: list[int] | None) -> list:
     if capture_id is None or not packets:
         return []
@@ -458,6 +487,7 @@ def explanation_view(
     failing: bool,
     capture_id: int | None = None,
     packets: list[int] | None = None,
+    citations: list[dict] | None = None,
 ) -> tuple[html.Div, bool]:
     """Shows a row's explanation and its failing packets, which open the inspector. Returns `(panel, hide Explain)`.
 
@@ -465,7 +495,7 @@ def explanation_view(
     """
     if not failing:
         return html.P(PICK_FAILING, className="text-sm text-muted"), True
-    chips = _failing_packets(capture_id, packets)
+    chips = [*_failing_packets(capture_id, packets), *_rule_citations(rule_id, citations)]
     if explanation:
         return (
             html.Div(

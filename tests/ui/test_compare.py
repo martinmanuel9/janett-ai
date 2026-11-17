@@ -231,6 +231,7 @@ def test_results_rows_and_score():
             "detail": "bad",
             "not_evaluated_text": "",
             "explanation": "",
+            "citations": "[]",
         }
     ]
     text = text_of(body)

@@ -8,6 +8,7 @@ from datetime import datetime
 from dash import dcc, html
 
 from janett_ai.ui import agent, narrate
+from janett_ai.ui.citations import citation_chips
 from janett_ai.ui.common import (
     BUTTON,
     BUTTON_PRIMARY,
@@ -234,6 +235,16 @@ def why_panel(run: dict | None, requirements: list[dict], selected: int) -> html
     chain = narrate.why_chain(finding, run, requirement, run.get("proposed") or [])
     packets = finding.get("packets") or []
     extras = {"packets": packet_chips("ai", run["capture_id"], packets)} if packets and "capture_id" in run else {}
+    rule = next(
+        (
+            r
+            for r in run.get("proposed") or []
+            if (r["id"], r["version"]) == (finding.get("rule_id"), finding.get("rule_version"))
+        ),
+        None,
+    )
+    if rule and rule.get("resolved_citations"):
+        extras["rule"] = citation_chips("ai-cite", rule["resolved_citations"], f"why-{rule['id']}-{rule['version']}")
     return why_view(chain, extras)
 
 
@@ -279,6 +290,20 @@ def proposed_view(run: dict | None) -> html.Div:
                                     html.Span(f" · {rule['kind']}", className="text-muted"),
                                 ],
                                 className="mt-1 text-sm text-fg",
+                            ),
+                            *(
+                                [
+                                    html.Div(
+                                        citation_chips(
+                                            "ai-cite",
+                                            rule["resolved_citations"],
+                                            f"proposed-{rule['id']}-{rule['version']}",
+                                        ),
+                                        className="mt-2",
+                                    )
+                                ]
+                                if rule.get("resolved_citations")
+                                else []
                             ),
                         ],
                         className="min-w-0",

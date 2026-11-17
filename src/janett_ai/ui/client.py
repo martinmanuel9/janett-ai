@@ -1,5 +1,7 @@
 """A small HTTP client for the Janett AI API. The UI uses it for every read and write."""
 
+from urllib.parse import quote
+
 import httpx
 
 
@@ -107,6 +109,10 @@ class ApiClient:
     def packet(self, capture_id: int, index: int) -> dict:
         """Returns one packet as protocol sections, for the packet inspector."""
         return self._request("GET", f"/captures/{capture_id}/packets/{index}").json()
+
+    def spec_page(self, corpus: str, page: int | str) -> dict:
+        """Returns one spec page or RFC section as `{corpus, page, label, text}`, for the citation panel."""
+        return self._request("GET", f"/spec/{corpus}/pages/{quote(str(page), safe='')}").json()
 
     def submit_review(self, capture_id: int, seconds: int, flags: list[dict]) -> dict:
         body = {"seconds": seconds, "flags": flags}

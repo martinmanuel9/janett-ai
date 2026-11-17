@@ -9,6 +9,7 @@ import json
 from dash import html
 
 from janett_ai.ui import narrate
+from janett_ai.ui.citations import citation_chips
 from janett_ai.ui.common import BUTTON, BUTTON_PRIMARY, CARD
 from janett_ai.ui.pages.ai_views import RULE_STATUS_CLASSES, empty_note
 
@@ -154,6 +155,16 @@ def rule_card(rule: dict) -> html.Div:
                     ),
                 ],
                 className="mt-3 flex flex-wrap items-center gap-1.5",
+            ),
+            *(
+                [
+                    html.Div(
+                        citation_chips("rules-cite", rule["resolved_citations"], f"{rule['id']}-{rule['version']}"),
+                        className="mt-2",
+                    )
+                ]
+                if rule.get("resolved_citations")
+                else []
             ),
             *([html.Div(critiques, className="mt-2 flex flex-col gap-1")] if critiques else []),
             html.Div(id={"type": "rule-json-body", **ident}),
