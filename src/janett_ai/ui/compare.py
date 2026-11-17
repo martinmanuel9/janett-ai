@@ -66,10 +66,27 @@ def render_compare(client: ApiClient, capture_id: int | None):
 # Wiring
 
 
-def layout() -> html.Div:
+def choices(client: ApiClient) -> tuple[list[dict], list]:
+    """Loads the capture choices; returns `(options, alerts)`."""
+    captures, alert = _guarded(client.captures)
+    return [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures or []], [alert] if alert else []
+
+
+def layout(capture_options: list[dict] | None = None) -> html.Div:
+    # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
+    # so options that a callback loads later would lose the remembered capture.
     return html.Div(
         [
-            _field("Capture", dcc.Dropdown(id="compare-capture", options=[], placeholder="Select a capture")),
+            _field(
+                "Capture",
+                dcc.Dropdown(
+                    id="compare-capture",
+                    options=capture_options or [],
+                    placeholder="Select a capture",
+                    persistence=True,
+                    persistence_type="session",
+                ),
+            ),
             dcc.Store(id="compare-refresh", data=0),
             html.Div(id="compare-body"),
             html.H3("Approved rules run"),
@@ -89,19 +106,6 @@ def layout() -> html.Div:
 
 
 def register(app, client: ApiClient) -> None:
-    @app.callback(
-        Output("compare-capture", "options"),
-        Output("alert", "children", allow_duplicate=True),
-        # Fires when the page mounts, so the choices load every time the page opens.
-        Input("compare-capture", "id"),
-        prevent_initial_call="initial_duplicate",
-    )
-    def options(_id):
-        captures, alert = _guarded(client.captures)
-        if alert:
-            return no_update, alert
-        return [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures], no_update
-
     @app.callback(
         Output("compare-body", "children"),
         Output("alert", "children", allow_duplicate=True),

@@ -133,16 +133,52 @@ def start_review(client: ApiClient, capture_id: int | None, now: float):
     return {"capture_id": capture_id, "start": now}, rows, TRUNCATED if data["truncated"] else "", None
 
 
+def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | None):
+    """Reloads the packets of a review in progress after you come back to the page.
+
+    Returns `(rows, truncated_text, alert)`; all `no_update` when no review is in progress or its table is loaded.
+    """
+    if not session or rows:
+        return no_update, no_update, no_update
+    data, alert = _guarded(lambda: client.packets(session["capture_id"]))
+    if alert:
+        return no_update, no_update, alert
+    return [{**r, "id": r["index"]} for r in data["rows"]], TRUNCATED if data["truncated"] else "", no_update
+
+
 # Wiring
 
 
-def layout() -> html.Div:
+def choices(client: ApiClient) -> tuple[list[dict], list[dict], list]:
+    """Loads the capture and requirement choices; returns `(captures, requirements, alerts)`."""
+    captures, capture_alert = _guarded(client.captures)
+    requirements, requirement_alert = _guarded(client.requirements)
+    return (
+        [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures or []],
+        [{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements or [] if r["drafting"] == "now"],
+        [a for a in (capture_alert, requirement_alert) if a],
+    )
+
+
+def layout(capture_options: list[dict] | None = None, requirement_options: list[dict] | None = None) -> html.Div:
+    # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
+    # so options that a callback loads later would lose the remembered capture.
     return html.Div(
         [
-            _field("Capture", dcc.Dropdown(id="manual-capture", options=[], placeholder="Select a capture")),
+            _field(
+                "Capture",
+                dcc.Dropdown(
+                    id="manual-capture",
+                    options=capture_options or [],
+                    placeholder="Select a capture",
+                    persistence=True,
+                    persistence_type="session",
+                ),
+            ),
             html.Button("Start review", id="manual-start", n_clicks=0),
-            dcc.Store(id="manual-start-time"),  # {capture_id, start} of the loaded review
-            dcc.Store(id="manual-flags", data=[]),
+            # Session storage keeps a review in progress when you open another page and come back.
+            dcc.Store(id="manual-start-time", storage_type="session"),  # {capture_id, start} of the loaded review
+            dcc.Store(id="manual-flags", data=[], storage_type="session"),
             html.P(id="manual-truncated", style=_MUTED),
             dash_table.DataTable(
                 id="manual-table",
@@ -156,7 +192,10 @@ def layout() -> html.Div:
                 style_cell=_CELL,
             ),
             _field(
-                "Requirement", dcc.Dropdown(id="manual-requirement", options=[], placeholder="Select a requirement")
+                "Requirement",
+                dcc.Dropdown(
+                    id="manual-requirement", options=requirement_options or [], placeholder="Select a requirement"
+                ),
             ),
             _field("Note", dcc.Input(id="manual-note", type="text", value="", style={"width": "100%"})),
             html.Button("Flag selected", id="manual-flag", n_clicks=0),
@@ -170,27 +209,6 @@ def layout() -> html.Div:
 
 
 def register(app, client: ApiClient) -> None:
-    @app.callback(
-        Output("manual-capture", "options"),
-        Output("manual-requirement", "options"),
-        Output("alert", "children", allow_duplicate=True),
-        # Fires when the page mounts, so the choices load every time the page opens.
-        Input("manual-capture", "id"),
-        prevent_initial_call="initial_duplicate",
-    )
-    def options(_id):
-        captures, alert = _guarded(client.captures)
-        if alert:
-            return no_update, no_update, alert
-        requirements, alert = _guarded(client.requirements)
-        if alert:
-            return no_update, no_update, alert
-        return (
-            [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures],
-            [{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements if r["drafting"] == "now"],
-            no_update,
-        )
-
     @app.callback(
         Output("manual-start-time", "data"),
         Output("manual-table", "data"),
@@ -210,6 +228,18 @@ def register(app, client: ApiClient) -> None:
         if alert:
             return (no_update,) * 6 + (alert,)
         return session, rows, [], text, [], "", None
+
+    @app.callback(
+        Output("manual-table", "data", allow_duplicate=True),
+        Output("manual-truncated", "children", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        # The session store fills itself after the page mounts, so its data is the trigger.
+        Input("manual-start-time", "data"),
+        State("manual-table", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def resume(session, rows):
+        return resume_review(client, session, rows)
 
     @app.callback(
         Output("manual-flags", "data"),

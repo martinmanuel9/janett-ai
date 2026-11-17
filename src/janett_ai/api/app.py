@@ -443,6 +443,11 @@ def create_app(
         except KeyError:
             raise HTTPException(404, f"no agent run {run_id}") from None
 
+    @app.get("/agent-runs")
+    def list_all_agent_runs() -> list[dict]:
+        """Lists every agent run without its steps, newest first."""
+        return store.agent_runs()
+
     @app.get("/agent-runs/{run_id}")
     def read_agent_run(run_id: int) -> dict:
         """Returns an agent run with its steps, a `score` (null while running or without planted faults), and `proposed`.

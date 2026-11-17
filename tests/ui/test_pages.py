@@ -6,7 +6,7 @@ from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import app as ui
 from janett_ai.ui import narrate, shell
 from janett_ai.ui.client import ApiError
-from janett_ai.ui.pages import ai
+from janett_ai.ui.pages import ai, ai_views
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import FakeClient, text_of
@@ -62,13 +62,15 @@ def test_run_page_rejects_a_bad_id():
 
 
 def test_empty_page_before_any_run():
-    client = FakeClient(captures=[], requirements=[REQUIREMENT], models=[{"id": "m", "label": "M", "default": True}])
+    client = FakeClient(
+        captures=[], requirements=[REQUIREMENT], models=[{"id": "m", "label": "M", "default": True}], agent_runs=[]
+    )
     page = ai.layout(client)
     (canvas,) = _find(page, "WorkflowCanvas")
     assert canvas.active == "capture" and canvas.done == []
     (timeline,) = _find(page, "StepTimeline")
     assert timeline.steps == []
-    assert ai.NO_RUN_YET in text_of(page)
+    assert ai_views.NO_RUN_YET in text_of(page)
 
 
 def _run(**over):
@@ -92,35 +94,35 @@ def _run(**over):
 
 
 def test_done_run_without_proposals_shows_a_note_not_an_error():
-    state = ai.run_state(_run(), [REQUIREMENT])
+    state = ai_views.run_state(_run(), [REQUIREMENT])
     assert state["active"] is None
     assert state["done"] == ["capture", "skill", "agent"]
-    assert ai.NO_PROPOSALS in text_of(state["canvas_note"])
+    assert ai_views.NO_PROPOSALS in text_of(state["canvas_note"])
     assert "The agent reported no findings." in text_of(state["findings"])
     assert narrate.NO_GROUND_TRUTH in text_of(state["scores"])
 
 
 def test_scores_only_for_a_done_run():
     score = [{"requirement": "UC1.4", "planted": 2, "detected": 1, "false_alarms": 0, "precision": 1.0, "recall": 0.5}]
-    running = ai.run_state(_run(status="running", score=score), [REQUIREMENT])
-    assert running["running"] and ai.NOT_SCORED in text_of(running["scores"])
+    running = ai_views.run_state(_run(status="running", score=score), [REQUIREMENT])
+    assert running["running"] and ai_views.NOT_SCORED in text_of(running["scores"])
     assert not _find(running["scores"], "NumberTicker")
-    done = ai.run_state(_run(score=score), [REQUIREMENT])
+    done = ai_views.run_state(_run(score=score), [REQUIREMENT])
     tickers = _find(done["scores"], "NumberTicker")
     assert [t.value for t in tickers] == [50, 100, 0]
     assert "The agent found 1 of the 2 planted faults." in text_of(done["scores"])
 
 
 def test_failed_run_keeps_the_agent_active_and_says_why():
-    state = ai.run_state(_run(status="failed", error="Ollama is down"), [REQUIREMENT])
+    state = ai_views.run_state(_run(status="failed", error="Ollama is down"), [REQUIREMENT])
     assert state["active"] == "agent" and not state["running"]
     assert "Ollama is down" in text_of(state["status"])
 
 
 def test_stage_card_shows_the_actor():
-    text = text_of(ai.stage_card("verdicts"))
+    text = text_of(ai_views.stage_card("verdicts"))
     assert "Code decides" in text and narrate.STAGE_DETAILS["verdicts"]["what"] in text
-    assert ai.PICK_STAGE in text_of(ai.stage_card(None))
+    assert ai_views.PICK_STAGE in text_of(ai_views.stage_card(None))
 
 
 def test_ai_page_renders_real_payload(make):  # noqa: F811
@@ -129,7 +131,7 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "done", run
     requirements = client.get("/requirements").json()
-    body = ai.run_view(ai.run_state(run, requirements))
+    body = ai_views.run_view(ai_views.run_state(run, requirements))
     (timeline,) = _find(body, "StepTimeline")
     assert len(timeline.steps) == len(run["steps"])
     (canvas,) = _find(body, "WorkflowCanvas")
@@ -142,5 +144,81 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
 
 def test_status_says_stopping_only_for_the_stopped_run():
     run = _run(id=9, status="running", steps=[])
-    assert "Stopping" in text_of(ai.run_state(run, [REQUIREMENT], stopping=9)["status"])
-    assert "Stopping" not in text_of(ai.run_state(run, [REQUIREMENT], stopping=8)["status"])
+    assert "Stopping" in text_of(ai_views.run_state(run, [REQUIREMENT], stopping=9)["status"])
+    assert "Stopping" not in text_of(ai_views.run_state(run, [REQUIREMENT], stopping=8)["status"])
+
+
+def _page_client(**over):
+    base = {"captures": [], "requirements": [REQUIREMENT], "models": [{"id": "m", "label": "M", "default": True}]}
+    return FakeClient(**{**base, **over})
+
+
+def test_ai_page_opens_the_running_run():
+    runs = [
+        {"id": 5, "status": "running", "requirement_id": "UC1.4", "created": "t"},
+        {"id": 4, "status": "done", "requirement_id": "UC1.4", "created": "t"},
+    ]
+    running = _run(id=5, status="running", steps=[])
+    client = _page_client(agent_runs=runs, agent_run=running)
+    page = ai.layout(client)
+    assert ("agent_run", (5,)) in client.calls
+    (beam,) = _find(page, "BorderBeam")
+    assert beam.active is True
+    (poll,) = [c for c in _find(page, "Interval") if c.id == "agent-poll"]
+    assert poll.disabled is False
+
+
+def test_ai_page_without_a_running_run_starts_empty():
+    client = _page_client(agent_runs=[{"id": 4, "status": "done"}])
+    page = ai.layout(client)
+    assert not [c for c in client.calls if c[0] == "agent_run"]
+    assert ai_views.NO_RUN_YET in text_of(page)
+
+
+def test_start_and_replay_go_to_the_run_url():
+    app = ui.create_dash(_page_client(agent_runs=[]))
+    for name in ("run_agent", "replay"):
+        keys = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == name]
+        assert keys and "ai-url.pathname" in keys[0], name
+    assert ai.run_url(7) == "/runs/7"
+
+
+def test_selections_survive_navigation():
+    from janett_ai.ui import compare, manual
+
+    ids = {}
+    for root in (manual.layout(), compare.layout(), ai.layout(_page_client(agent_runs=[]))):
+        for kind in ("Store", "Dropdown"):
+            for c in _find(root, kind):
+                ids[c.id] = c
+    assert ids["manual-start-time"].storage_type == "session"
+    assert ids["manual-flags"].storage_type == "session"
+    for ident in ("manual-capture", "compare-capture", "agent-capture"):
+        assert ids[ident].persistence is True and ids[ident].persistence_type == "session", ident
+
+
+def test_index_sets_the_theme_before_first_paint():
+    app = ui.create_dash(FakeClient())
+    head = app.index_string.split("</head>")[0]
+    assert 'localStorage.getItem("theme")' in head and "data-theme" in head
+
+
+def test_debug_mode_makes_no_version_check():
+    app = ui.create_dash(FakeClient())
+    app.enable_dev_tools(debug=True)
+    assert app._dev_tools["disable_version_check"] is True
+
+
+def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
+    from janett_ai.ui import compare, manual
+
+    capture = {"id": 1, "name": "demo"}
+    options, alerts = compare.choices(FakeClient(captures=[capture]))
+    assert options == [{"label": "1: demo", "value": 1}] and alerts == []
+    (dropdown,) = [d for d in _find(compare.layout(options), "Dropdown") if d.id == "compare-capture"]
+    assert dropdown.options == options
+    later = {**REQUIREMENT, "id": "UC9", "drafting": "later"}
+    captures, requirements, alerts = manual.choices(FakeClient(captures=[capture], requirements=[REQUIREMENT, later]))
+    assert captures == options and [r["value"] for r in requirements] == ["UC1.4"] and alerts == []
+    _, _, alerts = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
+    assert "down" in text_of(alerts[0])

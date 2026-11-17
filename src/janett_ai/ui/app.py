@@ -329,16 +329,6 @@ def captures_layout(**_query) -> html.Div:
     )
 
 
-def manual_layout(**_query) -> html.Div:
-    return _legacy_page("Manual review", "Inspect the packets yourself and flag the faults you find.", manual.layout())
-
-
-def compare_layout(**_query) -> html.Div:
-    return _legacy_page(
-        "Compare", "Manual review, the AI agent, and the approved rules side by side.", compare.layout()
-    )
-
-
 def skills_layout(**_query) -> html.Div:
     return _legacy_page("Skills", "The reviewed instruction sheets that brief the agent.", skills.layout())
 
@@ -351,8 +341,29 @@ def rules_layout(**_query) -> html.Div:
     )
 
 
+# Applies the stored theme before the first paint, so a light-theme reload doesn't flash dark. Dash's local
+# `dcc.Store` keeps its value as JSON under the store's ID.
+_THEME_SCRIPT = """<script>
+try {
+  if (JSON.parse(localStorage.getItem("theme")) === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+} catch (e) {}
+</script>"""
+
+
+class _Dash(Dash):
+    """Dash with the dev tools' version check off, so debug mode makes no browser call to plotly.com."""
+
+    def enable_dev_tools(self, *args, **kwargs) -> bool:
+        debug = super().enable_dev_tools(*args, **kwargs)
+        self._dev_tools["disable_version_check"] = True
+        return debug
+
+
 def create_dash(client: ApiClient) -> Dash:
-    app = Dash(__name__, use_pages=True, pages_folder="", suppress_callback_exceptions=True, title="Janett AI")
+    app = _Dash(__name__, use_pages=True, pages_folder="", suppress_callback_exceptions=True, title="Janett AI")
+    app.index_string = app.index_string.replace("{%css%}", _THEME_SCRIPT + "\n        {%css%}", 1)
 
     def ai_layout(run_id: str | None = None, **query):
         return ai.layout(client, run_id, **query)
@@ -363,6 +374,23 @@ def create_dash(client: ApiClient) -> Dash:
     dash.register_page(
         "runs", path_template="/runs/<run_id>", name="AI analysis", title="Agent run · Janett AI", layout=ai_layout
     )
+
+    def manual_layout(**_query) -> html.Div:
+        captures, requirements, alerts = manual.choices(client)
+        return _legacy_page(
+            "Manual review",
+            "Inspect the packets yourself and flag the faults you find.",
+            [*alerts, manual.layout(captures, requirements)],
+        )
+
+    def compare_layout(**_query) -> html.Div:
+        captures, alerts = compare.choices(client)
+        return _legacy_page(
+            "Compare",
+            "Manual review, the AI agent, and the approved rules side by side.",
+            [*alerts, compare.layout(captures)],
+        )
+
     for module, name, page_layout in (
         ("captures", "Captures", captures_layout),
         ("manual", "Manual review", manual_layout),

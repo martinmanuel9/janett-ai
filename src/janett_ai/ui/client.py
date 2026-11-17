@@ -123,8 +123,10 @@ class ApiClient:
     def agent_run(self, run_id: int) -> dict:
         return self._request("GET", f"/agent-runs/{run_id}").json()
 
-    def agent_runs(self, capture_id: int) -> list[dict]:
-        return self._request("GET", f"/captures/{capture_id}/agent-runs").json()
+    def agent_runs(self, capture_id: int | None = None) -> list[dict]:
+        """Lists agent runs without their steps, newest first: one capture's runs, or every run."""
+        path = "/agent-runs" if capture_id is None else f"/captures/{capture_id}/agent-runs"
+        return self._request("GET", path).json()
 
     def stop_agent(self, run_id: int) -> dict:
         return self._request("POST", f"/agent-runs/{run_id}/stop").json()

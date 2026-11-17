@@ -107,12 +107,14 @@ def test_agent_client_paths():
     client.start_agent(3, "UC1.1", "m", True)
     client.agent_run(5)
     client.agent_runs(3)
+    client.agent_runs()
     client.stop_agent(5)
     assert [(m, p) for m, p, _ in seen] == [
         ("GET", "/models"),
         ("POST", "/agent-runs"),
         ("GET", "/agent-runs/5"),
         ("GET", "/captures/3/agent-runs"),
+        ("GET", "/agent-runs"),
         ("POST", "/agent-runs/5/stop"),
     ]
     assert json.loads(seen[1][2]) == {"capture_id": 3, "requirement_id": "UC1.1", "model": "m", "think": True}

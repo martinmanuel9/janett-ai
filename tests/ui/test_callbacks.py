@@ -326,7 +326,7 @@ _DYNAMIC_IDS = {"alert-dismiss", "explain-btn", "explain-panel", "results-table"
 def test_every_callback_id_exists_in_some_page_layout():
     import dash
 
-    client = FakeClient(captures=[], requirements=[], models=[])
+    client = FakeClient(captures=[], requirements=[], models=[], agent_runs=[])
     app = ui.create_dash(client)
     ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set(_DYNAMIC_IDS))
     for page in dash.page_registry.values():
@@ -353,7 +353,7 @@ def _page_ids(app) -> tuple[set, list[set]]:
 
 def test_each_callback_reads_from_one_page():
     """A callback whose inputs span two pages, or a page and the shell, would fire where an input is missing."""
-    app = ui.create_dash(FakeClient(captures=[], requirements=[], models=[]))
+    app = ui.create_dash(FakeClient(captures=[], requirements=[], models=[], agent_runs=[]))
     shell_ids, pages = _page_ids(app)
     for key, spec in app.callback_map.items():
         ids = [i["id"] for i in [*spec["inputs"], *spec["state"]]]

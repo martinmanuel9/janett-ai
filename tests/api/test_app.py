@@ -701,6 +701,8 @@ def test_agent_run_done_and_scored(make):
     assert run["seconds"] >= 0
     assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")
     assert [x["id"] for x in client.get(f"/captures/{capture_id}/agent-runs").json()] == [run["id"]]
+    (listed,) = client.get("/agent-runs").json()
+    assert listed["id"] == run["id"] and listed["status"] == "done" and "steps" not in listed
 
 
 def test_agent_run_scores_only_its_requirement(make):

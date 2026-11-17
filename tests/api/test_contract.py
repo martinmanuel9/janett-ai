@@ -3,7 +3,7 @@
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import agent, compare, skills
 from janett_ai.ui.manual import score_table
-from janett_ai.ui.pages import ai
+from janett_ai.ui.pages import ai_views as ai
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import text_of

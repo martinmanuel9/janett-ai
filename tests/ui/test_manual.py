@@ -89,3 +89,17 @@ def test_table_columns_type_integer_fields_numeric():
     types = {c["id"]: c.get("type") for c in manual.table_columns()}
     assert types["exercise_id"] == "numeric"
     assert types["src"] != "numeric"
+
+
+def test_resume_review_reloads_the_packets_of_a_review_in_progress():
+    data = {"rows": [{"index": 0, "pdu_type": 1}], "truncated": False}
+    client = FakeClient(packets=data)
+    rows, text, alert = manual.resume_review(client, {"capture_id": 3, "start": 1.0}, [])
+    assert rows == [{"index": 0, "pdu_type": 1, "id": 0}] and text == "" and alert is manual.no_update
+    assert client.calls == [("packets", (3,))]
+
+
+def test_resume_review_leaves_a_loaded_or_missing_review_alone():
+    assert manual.resume_review(FakeClient(), None, []) == (manual.no_update,) * 3
+    loaded = [{"index": 0}]
+    assert manual.resume_review(FakeClient(), {"capture_id": 3, "start": 1.0}, loaded) == (manual.no_update,) * 3
