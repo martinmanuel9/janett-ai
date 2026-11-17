@@ -49,12 +49,12 @@ def test_fake_provider_string_raises():
 def test_env_default():
     p = provider_from_env()
     assert isinstance(p, OpenAICompatProvider)
-    assert p.name == "ollama:ornith-1.5:35b"
+    assert p.name == "ollama:ornith-1.5:35b-32k"
 
 
 def test_provider_from_env_defaults_to_ornith():
     p = provider_from_env()
-    assert p.name == "ollama:ornith-1.5:35b"
+    assert p.name == "ollama:ornith-1.5:35b-32k"
     assert str(p.client.base_url).startswith("http://host.docker.internal:11434/v1")
 
 
@@ -337,6 +337,18 @@ def test_ollama_missing_model_message():
     assert str(exc.value) == "model ornith-1.5:35b isn't available in Ollama; run: ollama pull ornith-1.5:35b"
 
 
+def test_ollama_missing_variant_says_how_to_create_it():
+    def handler(request):
+        return httpx.Response(404, json={"error": "model 'ornith-1.5:35b-32k' not found"})
+
+    with pytest.raises(ProviderError) as exc:
+        _ollama(handler, model="ornith-1.5:35b-32k").chat("s", [], [], think=False)
+    assert str(exc.value) == (
+        "model ornith-1.5:35b-32k isn't available in Ollama; run: ollama pull ornith-1.5:35b,"
+        " then create ornith-1.5:35b-32k from it with PARAMETER num_ctx 32768 (see Models in the README)"
+    )
+
+
 def test_ollama_server_error_is_provider_error():
     def handler(request):
         return httpx.Response(500, text="kaput")
@@ -460,7 +472,7 @@ def test_anthropic_chat_missing_key_is_lazy(monkeypatch):
 def test_available_models_hides_claude_without_key():
     models = available_models({})
     assert models == [
-        {"id": "ollama:ornith-1.5:35b", "label": "Ornith 1.5 35B (local)", "default": True},
+        {"id": "ollama:ornith-1.5:35b-32k", "label": "Ornith 1.5 35B, 32K context (local)", "default": True},
         {"id": "ollama:ornith-1.5:9b", "label": "Ornith 1.5 9B (local)", "default": False},
         {"id": "ollama:qwen3.6:latest", "label": "Qwen 3.6 36B (local)", "default": False},
     ]
@@ -480,7 +492,7 @@ def test_chat_provider_builds_each_kind():
     assert ollama.host == "http://box:11434"
     claude = chat_provider("anthropic:claude-sonnet-5-5", env)
     assert isinstance(claude, AnthropicChat)
-    assert chat_provider("ollama:ornith-1.5:35b", {}).host == "http://host.docker.internal:11434"
+    assert chat_provider("ollama:ornith-1.5:35b-32k", {}).host == "http://host.docker.internal:11434"
 
 
 def test_chat_provider_rejects_unknown_model():

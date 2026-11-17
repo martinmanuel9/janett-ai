@@ -8,7 +8,7 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 ## Prerequisites
 
 - Docker with Compose v2 or later.
-- A local Ollama server with `ornith-1.5:35b`, or an Anthropic API key, to
+- A local Ollama server with `ornith-1.5:35b-32k`, or an Anthropic API key, to
   draft rules, explain results, and run the AI analysis. The rest of
   Janett AI runs without one.
 
@@ -199,7 +199,7 @@ Set these in the run settings on **AI analysis**:
 | **Critic**           | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks
-`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b` for any
+`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b-32k` for any
 other model. A run stops after 900 seconds.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
@@ -364,12 +364,20 @@ rows with a missing field as not evaluated.
 
 ## Models
 
-The default model is Ornith, which runs on a local Ollama server. Pull it on
-the host before you start the services:
+The default model is `ornith-1.5:35b-32k`, which runs on a local Ollama server.
+It's Ornith 1.5 35B with a 32,768-token context window. Ornith's own Modelfile
+pins 8,192 tokens, which cuts off long agent runs, and Ollama ignores a larger
+window sent with a request. Create the variant on the host before you start the
+services:
 
 ```bash
 ollama pull ornith-1.5:35b
+printf 'FROM ornith-1.5:35b\nPARAMETER num_ctx 32768\n' > Modelfile.ornith-32k
+ollama create ornith-1.5:35b-32k -f Modelfile.ornith-32k
 ```
+
+The variant shares the base model's weights, so it takes no extra disk space.
+It uses more memory while it's loaded.
 
 The `api` container reaches Ollama through two variables:
 

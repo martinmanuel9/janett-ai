@@ -86,8 +86,8 @@ def test_auto_critic_without_an_available_default_is_none(make):
 def test_auto_critic_picks_other_family():
     assert llm.default_critic("ollama:ornith-1.5:35b", {}) == "ollama:qwen3.6:latest"
     assert llm.default_critic("ollama:ornith-1.5:9b", {}) == "ollama:qwen3.6:latest"
-    assert llm.default_critic("ollama:qwen3.6:latest", {}) == "ollama:ornith-1.5:35b"
-    assert llm.default_critic("anthropic:claude-sonnet-5-5", {"ANTHROPIC_API_KEY": "k"}) == "ollama:ornith-1.5:35b"
+    assert llm.default_critic("ollama:qwen3.6:latest", {}) == "ollama:ornith-1.5:35b-32k"
+    assert llm.default_critic("anthropic:claude-sonnet-5-5", {"ANTHROPIC_API_KEY": "k"}) == "ollama:ornith-1.5:35b-32k"
     assert llm.default_critic("scripted:demo", {"JANETT_SCRIPTED_MODEL": "1"}) == "scripted:demo"
     assert llm.default_critic("scripted:demo", {}) is None
 

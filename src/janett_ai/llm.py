@@ -14,7 +14,11 @@ from janett_ai.testing import ScriptedChat
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
 DEFAULT_OLLAMA_HOST = "http://host.docker.internal:11434"
-DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b"
+DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b-32k"
+# Local variants that `ollama pull` can't fetch: each is a base model with a larger context window.
+# Ollama 0.34 ignores a per-request num_ctx, and Ornith 35B's own Modelfile pins 8192 tokens,
+# which cuts off long agent runs.
+_LOCAL_VARIANTS = {"ornith-1.5:35b-32k": ("ornith-1.5:35b", 32768)}
 # Constraints that Anthropic structured outputs reject.
 _UNSUPPORTED_KEYS = {
     "minimum",
@@ -167,10 +171,7 @@ class OllamaChat:
         except httpx.HTTPError as exc:
             raise ProviderError(raw=str(exc), message=f"Can't reach Ollama at {self.host}: {exc}") from exc
         if response.status_code == 404 and "model" in response.text:
-            raise ProviderError(
-                raw=response.text,
-                message=f"model {self.model} isn't available in Ollama; run: ollama pull {self.model}",
-            )
+            raise ProviderError(raw=response.text, message=_missing_model_message(self.model))
         if response.status_code == 500 and any(m in response.text for m in _BAD_TOOL_CALL_ERRORS):
             # Ollama couldn't parse the model's tool call. The loop's nudge asks the model to try again.
             return ChatTurn(text=BAD_TOOL_CALL_TEXT, thinking="", tool_calls=[])
@@ -266,8 +267,18 @@ class AnthropicChat:
         return ChatTurn(text=text, thinking="", tool_calls=calls)
 
 
+def _missing_model_message(model: str) -> str:
+    if model in _LOCAL_VARIANTS:
+        base, num_ctx = _LOCAL_VARIANTS[model]
+        return (
+            f"model {model} isn't available in Ollama; run: ollama pull {base}, then create {model}"
+            f" from it with PARAMETER num_ctx {num_ctx} (see Models in the README)"
+        )
+    return f"model {model} isn't available in Ollama; run: ollama pull {model}"
+
+
 _OLLAMA_MODELS = [
-    ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
+    ("ornith-1.5:35b-32k", "Ornith 1.5 35B, 32K context (local)"),
     ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
     ("qwen3.6:latest", "Qwen 3.6 36B (local)"),
 ]
