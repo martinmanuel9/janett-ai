@@ -3,7 +3,7 @@
 Status: accepted, 2026-11-16. Decisions D1–D18 come from a four-round design
 review with Marty. D19–D24 and the amendments to D7 and D11 come from the
 slice 2 review on the same day. D25–D31 come from the slice 3 review on the
-same day.
+same day, and D32–D35 from Marty's review of the slice 3 prototype.
 
 ## Goal
 
@@ -229,6 +229,25 @@ the feel of a low-code product and to make every step of the method visible.
 - **D31. Browser tests.** A Playwright suite in `tests/e2e`, marked `e2e` and
   left out of the default run, starts the API and UI with a scripted model and
   clicks through the wizard and every screen. It fails on any callback error.
+
+- **D32. A hello world for every use case.** Each use case with a planted
+  fault gets a hello-world scenario: a capture of 10 to 15 packets with
+  exactly one fault, a one-paragraph explanation of the requirement, and a
+  guided path through manual review, the agent, and the comparison. The
+  hello-world library is the centerpiece of **Home** and the wizard's default
+  starting point. UC2.3 shows "Coming later" until the generator can plant
+  its fault.
+- **D33. Readable rules.** Rules read as plain-language sentences generated
+  from templates, for example "Declared length (bytes) must equal Captured
+  length (bytes)." Each rule card shows status, author, requirement, and the
+  PDUs it applies to. The JSON sits behind **Show JSON**. The **Rules** page
+  filters by use case and status and has a search box.
+- **D34. Readable packet tables.** Packet tables use Dash AG Grid, themed to
+  match the app, with readable column names. Each use case lists the fields
+  that matter for it, and the grid shows only those by default, with a
+  **Show all fields** toggle. Tables never hint at where a planted fault is.
+- **D35. The product name.** The product is called "Janett AI", with no
+  "DIS conformance" tagline.
 
 ## Out of scope for v1
 

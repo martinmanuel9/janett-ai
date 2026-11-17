@@ -308,13 +308,187 @@ Actor for each card: model steps and `propose_rule` are "ai"; `trial_run`,
   run, a finished run, and a selected why chain. Put them in the report.
 - [ ] **Step 5: Commit** `feat: add the app shell and the explainable AI analysis page`.
 
-**Checkpoint (controller):** deploy to the Tailscale stack, send Marty the
+**Checkpoint (controller, done 2026-11-16):** deploy to the Tailscale stack, send Marty the
 screenshots and the URL, and wait for approval of the look before Task 4.
 Change requests become a fix round on Tasks 1–3.
 
 ---
 
-### Task 4: Home dashboard
+> **Amended 2026-11-16 after the checkpoint.** Marty reviewed the prototype
+> and asked for three changes: a hello world for every use case,
+> readable tables and rules, and the product name "Janett AI" with no
+> "DIS conformance" tagline (D32–D35). Tasks 4–10 below replace the original
+> Tasks 4–8.
+
+### Task 4: Hello-world scenarios
+
+**Files:**
+- Modify: `src/janett_ai/core/data/requirements.json` and
+  `src/janett_ai/core/requirements.py` (add `fields` and `hello_world`),
+  `src/janett_ai/core/generate.py` (add `hello_world(requirement_id)`),
+  `src/janett_ai/api/app.py`, `src/janett_ai/ui/client.py`
+- Test: `tests/core/test_generate.py`, `tests/core/test_requirements.py`,
+  `tests/api/test_app.py`
+
+**Interfaces:**
+- Produces:
+  - `Requirement` gains `fields: list[str]` and `hello_world: str | None`.
+    - `fields` lists the record fields that matter for the use case, in
+      display order, and always starts with `index` and `src`.
+    - `hello_world` names the generator fault that the hello world plants,
+      or is null (UC2.3).
+    - The values are:
+      - UC1.1: `wrong_version`; fields `pdu_type`, `entity_site`,
+        `entity_app`, `entity_number`, `protocol_version`.
+      - UC1.2: `exercise_zero`; fields `pdu_type`, `exercise_id`.
+      - UC1.3: `family_mismatch`; fields `pdu_type`, `protocol_family`,
+        `expected_family`.
+      - UC1.4: `bad_length`; fields `pdu_type`, `length`, `datagram_length`.
+      - UC1.5: `lvc_inconsistent`; fields `pdu_type`, `entity_site`,
+        `entity_app`, `entity_number`, `status_lvc`, `status_tei`,
+        `status_cei`.
+      - UC2.1: `duplicate_site_app`; fields `pdu_type`, `entity_site`,
+        `entity_app`.
+      - UC2.2: `duplicate_entity`; fields `pdu_type`, `entity_site`,
+        `entity_app`, `entity_number`.
+      - UC2.3: null.
+  - `hello_world(requirement_id: str) -> tuple[Scenario, bytes, list[PlantedFault]]`.
+    It builds the smallest scenario that can plant that requirement's fault:
+    - The fewest entities the fault needs: 3 for `wrong_version`, 2 for
+      `duplicate_entity`, otherwise 2.
+    - `rate_hz` 1, and the fewest `seconds` that give 10 to 15 DIS packets
+      in total.
+    - A fixed `seed`.
+
+    It plants exactly one fault. A requirement without a hello world raises
+    `ValueError`.
+  - `POST /captures/hello-world/{requirement_id}` stores the capture, named
+    `Hello world: {id} {title}`, and returns it like
+    `POST /captures/generate`. Errors are 404 for an unknown requirement and
+    422 for UC2.3 ("UC2.3 has no hello world yet.").
+  - `GET /requirements` includes `fields` and `hello_world`.
+  - `ApiClient.hello_world(requirement_id) -> dict`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - For each of the seven requirements with a hello world, generating it
+    yields 10 to 15 DIS packets and exactly one planted fault for that
+    requirement.
+  - The seed rule for that requirement detects it. Run `evaluate` with the
+    approved seed rules, then `score`: recall is 1.0 for that requirement.
+  - UC2.3 raises an error.
+  - Every name in `fields` is a key of `FIELDS`.
+  - The API route works for UC1.4, returns 422 for UC2.3, and 404 for
+    UC9.9.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run `uv run pytest -q` and confirm everything passes.**
+- [ ] **Step 5: Commit** `feat: add a hello-world scenario for each use case`.
+
+---
+
+### Task 5: Readable rules, readable packet tables, and the product name
+
+**Files:**
+- Modify: `pyproject.toml` (add `dash-ag-grid`), `src/janett_ai/ui/narrate.py`
+  (add `describe_rule`, `FIELD_LABELS`, and `packet_columns`),
+  `src/janett_ai/ui/manual.py` and the rules layout (move both into
+  `pages/`), `src/janett_ai/ui/shell.py`, `frontend/src/styles.css` (AG Grid
+  theme), `README.md`, `docs/design.md`
+- Test: `tests/ui/test_narrate.py`, `tests/ui/test_manual.py`,
+  `tests/ui/test_pages.py`
+
+**Interfaces:**
+- Produces:
+  - `FIELD_LABELS: dict[str, str]`: a readable label for every `FIELDS` key.
+    The labels are:
+    - `index` → "#"
+    - `src` → "Sender"
+    - `pdu_type` → "PDU type"
+    - `protocol_version` → "Protocol version"
+    - `exercise_id` → "Exercise ID"
+    - `protocol_family` → "Protocol family"
+    - `expected_family` → "Expected family"
+    - `length` → "Declared length (bytes)"
+    - `datagram_length` → "Captured length (bytes)"
+    - `status_lvc` → "LVC"
+    - `status_tei` → "TEI"
+    - `status_cei` → "CEI"
+    - `entity_site`, `entity_app`, `entity_number` → "Site", "App", and
+      "Entity"
+
+    Other keys get sentence-case versions of their names.
+  - `packet_columns(fields: list[str], show_all: bool) -> list[dict]`:
+    AG Grid `columnDefs` with `field`, `headerName`, numeric filters on int
+    fields, and monospace cells. It contains only `fields`, unless
+    `show_all` is true.
+  - `describe_rule(rule: dict) -> dict` returns
+    `{"sentence", "applies_to", "kind_label", "status", "author", "cites"}`.
+    Sentences by kind:
+    - `field`: "{Label} must {op phrase} {value}." The op phrases are:
+      - `eq` → "equal"
+      - `ne` → "not equal"
+      - `lt` → "be less than"
+      - `gt` → "be greater than"
+      - `in` → "be one of"
+      - `range` → "be between {lo} and {hi}"
+    - `cross_field`: "{Left label} must equal {right label}."
+    - `uniqueness`: "Each {key labels joined with ' / '} has at most
+      {max_distinct} {distinct label} value(s)." When `max_distinct` is 1,
+      write "has one {distinct label}".
+
+    `applies_to` reads "All PDUs" when it's null, otherwise "Entity State
+    PDUs" for `[1]`. Other types are named from the PDU type registry in
+    `core/dis/pdu_types.py`.
+  - The **Rules** page shows one card per rule, grouped by use case:
+    - Each card shows the sentence, badges for status, author (Seed or AI)
+      and the requirement, and the "applies to" text.
+    - **Show JSON** opens the raw rule.
+    - The existing actions stay: Mark reviewed, Approve, Retire, and Draft
+      with AI.
+    - Filters across the top: use case, status, and a search box over ID,
+      title, and sentence.
+  - The **Manual review** page:
+    - The packet table is a Dash AG Grid themed to match the app (dark and
+      light).
+    - Default columns come from the chosen requirement's `fields`, with a
+      **Show all fields** toggle.
+    - You select rows by clicking them (multi-select with checkboxes).
+    - Flags appear as chips.
+    - Score cards use `explain_score` with `who="you"`.
+    - The table never highlights planted packets.
+    - The requirement is picked first, so the columns can follow it.
+  - Carried from the Task 3 review: a successful **Submit review** clears
+    the session start time and flags.
+  - The product name is "Janett AI" everywhere. Remove "DIS conformance"
+    from the sidebar, the browser title, the README, and the UI. Describe
+    the product as "Janett AI" alone, while the use-case text keeps naming
+    DIS where it's the subject.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `describe_rule` returns the expected sentence for all seven seed rules.
+    For example, SEED-LENGTH gives "Declared length (bytes) must equal
+    Captured length (bytes)."
+  - `packet_columns(["index", "src", "length"], False)` returns three
+    columns with the labels.
+  - The Rules page layout, given a `FakeClient`, contains a sentence and no
+    JSON until **Show JSON** opens.
+  - Manual review columns follow the requirement.
+  - Submit clears the session stores.
+  - No "DIS conformance" string remains in `src/janett_ai/ui`.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.** Check the result in a headless browser:
+  - Rules in both themes.
+  - Manual review for UC1.4 on a hello-world capture, with every packet
+    visible and no horizontal scroll at 1440 px.
+
+  Save the screenshots to the scratchpad and list them in the report.
+- [ ] **Step 4: Run `uv run pytest -q` and `uv run ruff check` and confirm
+  both pass.**
+- [ ] **Step 5: Commit** `feat: readable rules and packet tables, and name the product Janett AI`.
+
+---
+
+### Task 6: Home dashboard
 
 **Files:**
 - Create: `frontend/src/lib/components/BentoGrid.tsx` (with `BentoCard`),
@@ -326,7 +500,10 @@ Change requests become a fix round on Tasks 1–3.
 - Produces:
   - `BentoGrid(children)` and `BentoCard(name, description, href, children, className)`
     from Magic UI `bento-grid`.
-  - The Home page holds:
+  - The Home page centers on a **Hello world** library: one card per use
+    case with its title, a one-line description, and **Try it**. **Try it**
+    calls `client.hello_world(id)` and opens the wizard at the mode step with
+    that capture and use case. UC2.3 shows "Coming later". The page also holds:
     - **New check**: a large `ShimmerButton` linking to `/new`.
     - **Recent captures**: the latest 5, each linking to `/compare?capture=<id>`.
     - **Latest agent runs**: the latest 5, each with its status, requirement,
@@ -334,8 +511,9 @@ Change requests become a fix round on Tasks 1–3.
     - **Skills**: name, version, and status, linking to `/skills`.
     - **How it works**: a small `WorkflowCanvas` with the three actor labels.
   - Data comes from existing client calls. `client.agent_runs` needs a
-    capture id today, so add `GET /agent-runs?limit=5` (API) and
-    `ApiClient.recent_agent_runs(limit)`.
+    capture id today, so extend the existing `GET /agent-runs` route (added in Task 3) with an
+    optional `limit` query parameter, and give `ApiClient.agent_runs()` a
+    `limit` argument.
 
 - [ ] Steps: failing tests for the page content with a `FakeClient` and the
   new API route (newest first, limit honored), implement, run the suite,
@@ -343,7 +521,9 @@ Change requests become a fix round on Tasks 1–3.
 
 ---
 
-### Task 5: New check wizard
+---
+
+### Task 7: New check wizard
 
 **Files:**
 - Create: `frontend/src/lib/components/Stepper.tsx`, `src/janett_ai/ui/pages/new_check.py`
@@ -355,7 +535,8 @@ Change requests become a fix round on Tasks 1–3.
     in Magic UI style. Clicking a done step sets `active`.
   - `/new`, with the steps `capture`, `usecase`, `mode`, `run`, `review`,
     and `compare`:
-    1. **Capture**: pick a capture, or generate one with fault toggles.
+    1. **Capture**: start from a use case's hello world (the default),
+       pick an existing capture, or generate one with fault toggles.
     2. **Use case**: one card per requirement with `drafting == "now"`,
        showing its title, text, and the skill that covers it.
     3. **Mode**: **Manual**, **AI**, or **Both**.
@@ -375,7 +556,9 @@ Change requests become a fix round on Tasks 1–3.
 
 ---
 
-### Task 6: Compare redesign
+---
+
+### Task 8: Compare redesign
 
 **Files:**
 - Modify: `src/janett_ai/ui/compare.py` (becomes `pages/compare.py`)
@@ -391,6 +574,9 @@ Change requests become a fix round on Tasks 1–3.
       and below the table as a short legend.
     - `/compare?capture=<id>` preselects the capture.
   - The approved-rules run section stays, restyled.
+  - Fix the slice 2 "nonexistent object explain-btn" callback error
+    raised when a results row is selected. Remove `explain-btn` from
+    `_DYNAMIC_IDS` in the layout-id test once it's fixed.
 
 - [ ] Steps: failing tests (summary sentences present, tooltip text present,
   query-param preselect), implement, run the suite, commit
@@ -398,25 +584,30 @@ Change requests become a fix round on Tasks 1–3.
 
 ---
 
-### Task 7: Restyle the remaining screens
+---
+
+### Task 9: Restyle Captures and Skills
 
 **Files:**
-- Modify: `src/janett_ai/ui/{manual,skills}.py` and the captures and rules
-  layouts in `app.py`. Move each into `pages/`.
+- Modify: the captures layout (move it into `pages/`), `src/janett_ai/ui/skills.py` (move it into `pages/`)
 - Test: the existing UI tests (behavior unchanged)
 
-- [ ] Restyle **Captures** (cards, toggle chips for faults, a `ShimmerButton`
-  **Generate capture**), **Manual review** (styled table, monospace packet
-  cells, flag chips, explained score cards), **Skills** (an editor card with
-  a monospace textarea and status badges), and **Rules** (rule cards with
-  actor and status badges).
-- [ ] Behavior stays the same: existing tests pass unchanged except for
-  imports. The layout-id test passes.
-- [ ] Commit `feat: restyle captures, manual review, skills, and rules`.
+- [ ] Restyle **Captures**:
+  - Hello-world captures and generated captures appear as cards.
+  - Fault toggles become chips.
+  - **Generate capture** becomes a `ShimmerButton`.
+  - Uploads use a drop zone.
+- [ ] Restyle **Skills**:
+  - The editor sits in a card with a monospace text area.
+  - Status badges match the rule cards.
+  - Each skill shows the use cases it covers as readable chips.
+- [ ] Behavior stays the same. The existing tests pass, and the layout-id
+  test passes.
+- [ ] Commit `feat: restyle captures and skills`.
 
 ---
 
-### Task 8: Browser tests, docs, and Docker
+### Task 10: Browser tests, docs, and Docker
 
 **Files:**
 - Create: `src/janett_ai/testing.py` (`ScriptedChat`, a deterministic
@@ -437,12 +628,17 @@ Change requests become a fix round on Tasks 1–3.
   - Launch Chromium through Playwright. The executable comes from env
     `JANETT_CHROMIUM` when set; on this DGX that's
     `/home/martymanny/.cache/ms-playwright/chromium-1254/chrome-linux-arm64/chrome`.
+- Make the Compose image name configurable,
+  `image: ${JANETT_IMAGE:-janett-ai:latest}`, so a side stack can't retag the
+  live stack's image (ruling R1). Debug runs must set
+  `dev_tools_disable_version_check=True`; `create_dash` already forces it.
+  Scroll score tickers into view before you assert on or screenshot them.
 - Tests:
   - `test_every_page_loads_without_callback_errors`: visit each sidebar link,
     and assert no Dash error indicator and no console errors.
   - `test_wizard_end_to_end`:
-    1. Generate a capture with `bad_length`.
-    2. Choose UC1.4 and Both.
+    1. On Home, choose **Try it** on UC1.4.
+    2. Choose Both.
     3. Flag the planted packet manually.
     4. Run the scripted agent.
     5. Approve its rule.
