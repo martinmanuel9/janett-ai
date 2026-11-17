@@ -103,6 +103,10 @@ class ApiClient:
     def packets(self, capture_id: int) -> dict:
         return self._request("GET", f"/captures/{capture_id}/packets").json()
 
+    def packet(self, capture_id: int, index: int) -> dict:
+        """Returns one packet as protocol sections, for the packet inspector."""
+        return self._request("GET", f"/captures/{capture_id}/packets/{index}").json()
+
     def submit_review(self, capture_id: int, seconds: int, flags: list[dict]) -> dict:
         body = {"seconds": seconds, "flags": flags}
         return self._request("POST", f"/captures/{capture_id}/manual-reviews", json=body).json()

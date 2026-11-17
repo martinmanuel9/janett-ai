@@ -111,3 +111,17 @@ def test_run_verdicts_carry_not_evaluated(make):  # noqa: F811
     client = make()
     run = client.post("/runs", json={"capture_id": _generate(client)["id"]}).json()
     assert all("not_evaluated" in v for v in run["verdicts"])
+
+
+def test_packet_payload_keeps_the_keys_the_inspector_reads(make):  # noqa: F811
+    from janett_ai.ui import inspector
+
+    client = make()
+    for capture in (client.post("/captures/hello-world/UC1.4"), client.post("/captures/hello-world/notebook-example")):
+        body = client.get(f"/captures/{capture.json()['id']}/packets/0").json()
+        assert {"index", "protocol", "sections"} <= set(body)
+        for section in body["sections"]:
+            assert {"key", "title", "fields", "hex"} <= set(section)
+            assert all({"name", "label", "value", "raw"} <= set(f) for f in section["fields"])
+        text = text_of(inspector.packet_view(body))
+        assert all(s["title"] in text for s in body["sections"])

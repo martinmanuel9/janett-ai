@@ -1228,3 +1228,28 @@ def test_ipv6_agent_run_evaluates_trials_as_ipv6(make):
     assert row["recall"] == 1.0
     (rule,) = [x for x in client.store.rules() if x.author == "llm"]
     assert rule.protocol == "ipv6"
+
+
+def test_packet_returns_its_sections(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/UC1.4").json()["id"]
+    r = client.get(f"/captures/{capture_id}/packets/0")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["index"], body["protocol"]) == (0, "dis")
+    assert [s["key"] for s in body["sections"]] == ["capture", "header", "body"]
+
+
+def test_packet_of_a_csv_capture_has_no_bytes(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    body = client.get(f"/captures/{capture_id}/packets/3").json()
+    assert body["protocol"] == "ipv6" and all(s["hex"] is None for s in body["sections"])
+
+
+def test_packet_404s_for_an_unknown_capture_or_index(make):
+    client = make()
+    capture_id = _generate(client)["id"]
+    assert client.get(f"/captures/{capture_id}/packets/999").status_code == 404
+    assert client.get(f"/captures/{capture_id}/packets/-1").status_code == 404
+    assert client.get("/captures/12345/packets/0").status_code == 404

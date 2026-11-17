@@ -5,8 +5,8 @@ import io
 import struct
 from dataclasses import dataclass
 
-from opendis.dis7 import PduSuperclass
-from opendis.stream import DataOutputStream
+from opendis.dis7 import EntityStatePdu, PduSuperclass
+from opendis.stream import DataInputStream, DataOutputStream
 
 HEADER_LEN = 12
 _LENGTH_OFFSET = 8
@@ -41,3 +41,16 @@ def encode(pdu: PduSuperclass) -> bytes:
     data = bytearray(buf.getvalue())
     struct.pack_into(">H", data, _LENGTH_OFFSET, len(data))
     return bytes(data)
+
+
+def decode_entity_state(data: bytes) -> EntityStatePdu | None:
+    """Decodes an Entity State PDU for display, or returns None when `data` doesn't decode as one.
+
+    Display only: no rule reads the result, so conformance checks keep working from the header bytes.
+    """
+    pdu = EntityStatePdu()
+    try:
+        pdu.parse(DataInputStream(io.BytesIO(data)))
+    except (struct.error, EOFError, ValueError, IndexError):  # opendis raises these for short or odd bytes
+        return None
+    return pdu

@@ -9,6 +9,7 @@ import time
 import dash_ag_grid as dag
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from janett_ai.core.sections import GRID_SECTIONS
 from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
@@ -23,6 +24,7 @@ from janett_ai.ui.common import (
     error_alert,
     query_int,
 )
+from janett_ai.ui.inspector import PACKET_COLUMN, PACKET_LINK, inspector_panel, register_inspector
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
 from janett_ai.ui.wizard import record_review, review_mismatch
 
@@ -51,8 +53,40 @@ def requirement_fields(requirements: list[dict], requirement_id: str | None) -> 
 
 
 def grid_columns(requirements: list[dict], requirement_id: str | None, show_all: bool) -> list[dict]:
-    """Builds the packet table's columns for the chosen use case."""
-    return narrate.packet_columns(requirement_fields(requirements, requirement_id), show_all)
+    """Builds the packet table's column groups, one per protocol section, for the chosen use case.
+
+    The use case's fields are the visible columns, and a section with none of them hides. With `show_all`, every
+    section shows all its fields: the use case's fields stay in view when a section folds, and the rest show when it
+    opens. The header section starts open.
+    """
+    req = next((r for r in requirements if r["id"] == requirement_id), None)
+    protocol = (req or {}).get("protocol") or "dis"
+    chosen = requirement_fields(requirements, requirement_id)
+    groups = []
+    for key, title, names in GRID_SECTIONS[protocol]:
+        shown = [name for name in names if name in chosen]
+        columns = narrate.packet_columns(names if show_all else shown, False, protocol)
+        if not columns:
+            continue
+        for column in columns:
+            if column["field"] == PACKET_COLUMN:
+                column.update(cellClass=PACKET_LINK, headerTooltip="Select a packet number to inspect the packet.")
+        if show_all:
+            # A folded section always keeps one column, so its header stays in the grid.
+            keep = set(shown) or {names[0]}
+            for column in columns:
+                if column["field"] not in keep:
+                    column["columnGroupShow"] = "open"
+        groups.append(
+            {
+                "headerName": title,
+                "groupId": key,
+                "openByDefault": key == "header",
+                "marryChildren": True,
+                "children": columns,
+            }
+        )
+    return groups
 
 
 def selected_packets(rows: list[dict] | None) -> list[int]:
@@ -226,7 +260,7 @@ def _grid() -> dag.AgGrid:
     return dag.AgGrid(
         id="manual-grid",
         rowData=[],
-        columnDefs=narrate.packet_columns(DEFAULT_FIELDS, False),
+        columnDefs=grid_columns([], None, False),
         defaultColDef={
             "sortable": True,
             "filter": True,
@@ -329,7 +363,8 @@ def layout(
     )
     packets = _section(
         "Packets",
-        "Select the packets that break the use case: click a row, or use its checkbox.",
+        "Select the packets that break the use case: click a row, or use its checkbox."
+        " Select a packet number to inspect the packet section by section.",
         [
             html.P(id="manual-truncated", className="mb-2 text-xs text-muted"),
             _grid(),
@@ -388,6 +423,7 @@ def layout(
             dcc.Store(id="manual-start-time", storage_type="session"),  # {capture_id, start} of the loaded review
             dcc.Store(id="manual-flags", data=[], storage_type="session"),
             dcc.Store(id="manual-requirements", data=requirements),
+            inspector_panel("manual"),
         ],
         className="flex flex-col gap-6",
     )
@@ -403,6 +439,8 @@ def page_layout(client: ApiClient, capture: str | None = None, usecase: str | No
 
 
 def register(app, client: ApiClient) -> None:
+    register_inspector(app, client, "manual", grid="manual-grid", session_store="manual-start-time")
+
     @app.callback(
         Output("manual-start-time", "data"),
         Output("manual-grid", "rowData"),

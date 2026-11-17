@@ -7,7 +7,7 @@ import itertools
 import json
 
 from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import FIELDS, Protocol, fields_for
 
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
@@ -450,6 +450,11 @@ def _label(field: str) -> str:
 FIELD_LABELS: dict[str, str] = {name: _label(name) for name in FIELDS}
 
 
+def field_label(field: str) -> str:
+    """Returns a record field's readable label, as the packet grid's column header shows it."""
+    return _label(field)
+
+
 def _inline(field: str) -> str:
     """Returns a field's label for the middle of a sentence: lowercase, except acronyms such as PDU and ID."""
     return " ".join(w if w.isupper() else w.lower() for w in _label(field).split(" "))
@@ -465,20 +470,21 @@ _KIND_LABELS = {"field": "Field check", "cross_field": "Two-field check", "uniqu
 _AUTHORS = {"seed": "Seed", "llm": "AI"}
 
 
-def packet_columns(fields: list[str], show_all: bool) -> list[dict]:
+def packet_columns(fields: list[str], show_all: bool, protocol: Protocol = "dis") -> list[dict]:
     """Builds AG Grid column definitions for the packet table.
 
-    The columns are `fields` in order, then, when `show_all` is set, every other record field. Integer fields get a
-    number filter. Every cell is monospace.
+    The columns are `fields` in order, then, when `show_all` is set, every other record field of `protocol`. Integer
+    fields get a number filter. Every cell is monospace.
     """
-    names = [*fields, *(f for f in FIELDS if f not in fields)] if show_all else list(fields)
+    known = fields_for(protocol)
+    names = [*fields, *(f for f in known if f not in fields)] if show_all else list(fields)
     columns = []
     for name in names:
-        numeric = name in FIELDS and FIELDS[name].type == "int"
+        numeric = name in known and known[name].type == "int"
         column = {
             "field": name,
             "headerName": _label(name),
-            "headerTooltip": FIELDS[name].description if name in FIELDS else None,
+            "headerTooltip": known[name].description if name in known else None,
             "filter": "agNumberColumnFilter" if numeric else "agTextColumnFilter",
             "cellClass": "font-mono",
         }

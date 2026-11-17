@@ -18,6 +18,7 @@ from janett_ai.ui.common import (
     actor_badge,
     icon,
 )
+from janett_ai.ui.inspector import packet_chips
 from janett_ui import NumberTicker, StepTimeline, WorkflowCanvas
 
 NO_RUN_YET = "No run yet. Choose a capture, a use case, and a model, then select Run agent."
@@ -190,8 +191,9 @@ def findings_view(run: dict | None, selected: int) -> html.Div:
     return html.Div(cards, className="flex flex-col gap-2")
 
 
-def why_view(chain: list[dict]) -> html.Ol:
-    """Draws the why chain as six linked cards, top to bottom."""
+def why_view(chain: list[dict], extras: dict | None = None) -> html.Ol:
+    """Draws the why chain as six linked cards, top to bottom. `extras` adds a component under a stage's detail."""
+    extras = extras or {}
     items = []
     for number, link in enumerate(chain, start=1):
         last = number == len(chain)
@@ -213,6 +215,7 @@ def why_view(chain: list[dict]) -> html.Ol:
                     className="flex flex-wrap items-start justify-between gap-2",
                 ),
                 html.P(link["detail"], className="mt-1 text-sm text-muted"),
+                *([html.Div(extras[link["stage"]], className="mt-2")] if link["stage"] in extras else []),
             ],
             className=f"why-card why-{link['stage']} mb-3 flex-1 rounded-lg border border-line bg-raised/40 px-3.5 py-3",
         )
@@ -228,7 +231,10 @@ def why_panel(run: dict | None, requirements: list[dict], selected: int) -> html
     requirement = next(
         (r for r in requirements if r.get("id") == finding["requirement"]), {"id": finding["requirement"]}
     )
-    return why_view(narrate.why_chain(finding, run, requirement, run.get("proposed") or []))
+    chain = narrate.why_chain(finding, run, requirement, run.get("proposed") or [])
+    packets = finding.get("packets") or []
+    extras = {"packets": packet_chips("ai", run["capture_id"], packets)} if packets and "capture_id" in run else {}
+    return why_view(chain, extras)
 
 
 def _rule_button(label: str, action: str, rule: dict, enabled: bool, primary: bool) -> html.Button:

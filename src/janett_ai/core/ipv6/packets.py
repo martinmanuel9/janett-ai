@@ -104,15 +104,34 @@ def ipv6_records(pcap: bytes) -> tuple[list[dict], int]:
     records: list[dict] = []
     other = 0
     for frame in iter_frames(pcap):
-        record = _parse_frame(frame.data, len(records), frame.ts_ns, frame.orig_len)
-        if record is None:
+        parsed = _parse_frame(frame.data, len(records), frame.ts_ns, frame.orig_len)
+        if parsed is None:
             other += 1
         else:
-            records.append(record)
+            records.append(parsed[0])
     return records, other
 
 
-def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> dict | None:
+def ipv6_packet(pcap: bytes, index: int) -> tuple[dict, bytes]:
+    """Return the record of the IPv6 packet at `index` and the packet's captured bytes.
+
+    The bytes start at the base header and leave out Ethernet padding. `index` counts IPv6
+    packets only, as record indexes do. Raises `IndexError` when there is no such packet and
+    `PcapError` when the file isn't a readable classic pcap.
+    """
+    position = 0
+    for frame in iter_frames(pcap):
+        parsed = _parse_frame(frame.data, position, frame.ts_ns, frame.orig_len)
+        if parsed is None:
+            continue
+        if position == index:
+            return parsed
+        position += 1
+    raise IndexError(f"no IPv6 packet {index}")
+
+
+def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> tuple[dict, bytes] | None:
+    """Return the record of an IPv6 frame and its bytes from the base header on, else `None`."""
     if len(frame) < _ETHERNET_HEADER_LENGTH:
         return None
     offset = 12
@@ -129,7 +148,7 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> dict | 
     payload = packet[_BASE_HEADER_LENGTH:]
     if len(frame) == _ETHERNET_MINIMUM_FRAME and len(payload) > payload_length:
         payload = payload[:payload_length]  # drop Ethernet padding
-    final_next_header, transport = _walk_extension_headers(next_header, payload)
+    final_next_header, transport, _ = walk_extension_headers(next_header, payload)
     complete = orig_len == len(frame)
     record: dict = {
         "index": index,
@@ -157,22 +176,26 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> dict | 
         record["src_port"], record["dst_port"] = struct.unpack_from(">HH", transport)
     elif final_next_header == _ICMPV6 and len(transport) >= 2:
         record["icmp_type"], record["icmp_code"] = transport[0], transport[1]
-    return record
+    return record, packet[:_BASE_HEADER_LENGTH] + payload
 
 
-def _walk_extension_headers(next_header: int, payload: bytes) -> tuple[int, bytes]:
-    """Return the next-header value after the extension headers and the bytes from there on.
+def walk_extension_headers(next_header: int, payload: bytes) -> tuple[int, bytes, list[tuple[int, int]]]:
+    """Walk the extension headers at the start of `payload`.
 
-    Stops at the last header it can read when the payload ends inside the chain.
+    Return the next-header value after the extension headers, the bytes from there on, and
+    `(header type, length in bytes)` for each extension header in the chain. Stops at the last
+    header it can read when the payload ends inside the chain.
     """
     offset = 0
+    chain: list[tuple[int, int]] = []
     while next_header in _EXTENSION_HEADERS and len(payload) >= offset + 2:
         length = 8 if next_header == _FRAGMENT else (payload[offset + 1] + 1) * 8
         if len(payload) < offset + length:
             break
+        chain.append((next_header, length))
         next_header = payload[offset]
         offset += length
-    return next_header, payload[offset:]
+    return next_header, payload[offset:], chain
 
 
 def _infer_upper_protocol(transport: bytes) -> int | None:

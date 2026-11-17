@@ -23,6 +23,7 @@ from janett_ai.ui.common import (
     error_alert,
     query_int,
 )
+from janett_ai.ui.inspector import inspector_panel, register_inspector
 from janett_ai.ui.pages.compare_views import (
     HIDDEN,
     NO_RUN_SELECTED,
@@ -31,6 +32,7 @@ from janett_ai.ui.pages.compare_views import (
     explanation_view,
     results_rows,
     results_summary,
+    row_packets,
 )
 
 _DROPDOWN = "jn-dropdown"
@@ -121,7 +123,7 @@ def explain_selected(client: ApiClient, run_id: int, rows: list[dict], selected:
     explanation, alert = row["explanation"], None
     if explain_now:
         explanation, alert = _guarded(lambda: client.explain(run_id, row["rule_id"]))
-    return *explanation_view(row["rule_id"], explanation, True), alert
+    return *explanation_view(row["rule_id"], explanation, True, row.get("capture_id"), row_packets(row)), alert
 
 
 # Layout
@@ -253,6 +255,7 @@ def layout(capture_options: list[dict] | None = None, capture_id: int | None = N
             dcc.Store(id="compare-usecase", data=usecase),
             html.Div(id="compare-body"),
             rules_run,
+            inspector_panel("compare"),
         ],
         className="flex flex-col gap-6",
     )
@@ -283,6 +286,8 @@ def page_layout(client: ApiClient, capture: str | None = None, usecase: str | No
 
 
 def register(app, client: ApiClient) -> None:
+    register_inspector(app, client, "compare")
+
     @app.callback(
         Output("compare-body", "children"),
         Output("alert", "children", allow_duplicate=True),

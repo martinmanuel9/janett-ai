@@ -17,6 +17,7 @@ from janett_ai.ui.common import (
     icon,
     query_int,
 )
+from janett_ai.ui.inspector import inspector_panel, register_inspector
 from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
 from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
@@ -247,6 +248,7 @@ def layout(
             dcc.Store(id="ai-selected", data=0),
             dcc.Store(id="ai-requirements", data=options["requirement_rows"]),
             dcc.Interval(id="agent-poll", interval=1000, disabled=not state["running"]),
+            inspector_panel("ai"),
         ],
         className="flex flex-col gap-6",
     )
@@ -270,6 +272,8 @@ _RUN_OUTPUTS = [
 
 
 def register(app, client: ApiClient) -> None:
+    register_inspector(app, client, "ai")
+
     @app.callback(
         Output("agent-history", "options"),
         Output("alert", "children", allow_duplicate=True),

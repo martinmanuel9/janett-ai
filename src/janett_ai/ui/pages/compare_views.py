@@ -7,6 +7,7 @@ from dash import html
 
 from janett_ai.ui import narrate
 from janett_ai.ui.common import CARD, SECTION_HINT, SECTION_TITLE
+from janett_ai.ui.inspector import packet_chips
 from janett_ai.ui.pages.ai_views import empty_note
 from janett_ui import NumberTicker
 
@@ -322,10 +323,15 @@ def compare_view(data: dict, usecase: str | None = None) -> html.Div:
 
 
 def results_rows(run: dict, rules: list[dict]) -> list[dict]:
-    """Builds the results table's rows: one per verdict, with the requirements its rule cites."""
+    """Builds the results table's rows: one per verdict, with the requirements its rule cites.
+
+    A row holds its failing packet numbers as text, such as "1, 4", because a table cell holds only plain values.
+    """
     cites = {(r["id"], r["version"]): r["cites"] for r in rules}
     return [
         {
+            "capture_id": run["capture_id"],
+            "packets": ", ".join(map(str, v.get("packets") or [])),
             "rule_id": v["rule_id"],
             "cites": ", ".join(cites.get((v["rule_id"], v["rule_version"]), [])),
             "outcome": v["outcome"],
@@ -385,23 +391,49 @@ def results_summary(run: dict) -> html.Div:
     return html.Div(parts)
 
 
-def explanation_view(rule_id: str | None, explanation: str | None, failing: bool) -> tuple[html.Div, bool]:
-    """Shows a row's explanation. Returns `(panel, hide the Explain button)`.
+def row_packets(row: dict) -> list[int]:
+    """Reads a results row's failing packet numbers."""
+    return [int(p) for p in str(row.get("packets") or "").split(",") if p.strip().isdigit()]
+
+
+def _failing_packets(capture_id: int | None, packets: list[int] | None) -> list:
+    if capture_id is None or not packets:
+        return []
+    return [
+        html.Div(
+            [
+                html.Span("Failing packets", className="text-xs font-medium text-muted"),
+                packet_chips("compare", capture_id, packets),
+            ],
+            className="mt-2 flex flex-wrap items-center gap-2",
+        )
+    ]
+
+
+def explanation_view(
+    rule_id: str | None,
+    explanation: str | None,
+    failing: bool,
+    capture_id: int | None = None,
+    packets: list[int] | None = None,
+) -> tuple[html.Div, bool]:
+    """Shows a row's explanation and its failing packets, which open the inspector. Returns `(panel, hide Explain)`.
 
     **Explain** shows only for a failing row that has no explanation yet.
     """
     if not failing:
         return html.P(PICK_FAILING, className="text-sm text-muted"), True
+    chips = _failing_packets(capture_id, packets)
     if explanation:
         return (
             html.Div(
                 [
                     html.Div(f"Why {rule_id} failed", className="text-sm font-semibold text-fg"),
                     html.P(explanation, className="mt-1 text-sm text-fg"),
+                    *chips,
                 ]
             ),
             True,
         )
-    return html.P(
-        f"No explanation yet for {rule_id}. Select Explain to ask for one.", className="text-sm text-muted"
-    ), False
+    note = html.P(f"No explanation yet for {rule_id}. Select Explain to ask for one.", className="text-sm text-muted")
+    return html.Div([note, *chips]), False

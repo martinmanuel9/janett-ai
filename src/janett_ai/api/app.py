@@ -30,6 +30,7 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
 from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
+from janett_ai.core.sections import packet_sections
 from janett_ai.core.skills import parse_skill
 from janett_ai.core.spec import index_pdf, index_rfcs, search, spec_indexed
 from janett_ai.core.store import Conflict, Store
@@ -420,6 +421,25 @@ def create_app(
             "rows": records[:MAX_PACKET_ROWS],
             "non_dis": other,
             "truncated": len(records) > MAX_PACKET_ROWS,
+        }
+
+    @app.get("/captures/{capture_id}/packets/{index}")
+    def read_packet(capture_id: int, index: int) -> dict:
+        """Returns one packet as protocol sections, for the packet inspector.
+
+        `index` is the record's `index`, as the packet list shows it. The response has `index`, `protocol`, and
+        `sections`: each has `key`, `title`, `fields` (`name`, `label`, `value`, and `raw`), and `hex`, which is
+        None for a CSV capture and for derived sections. Returns 404 for an unknown capture or packet.
+        """
+        capture = get_capture(capture_id)
+        records, _ = records_of(capture)
+        if not any(r["index"] == index for r in records):
+            raise HTTPException(404, f"no packet {index} in capture {capture_id}")
+        sections = packet_sections(capture["protocol"], capture["format"], capture["pcap"], index)
+        return {
+            "index": index,
+            "protocol": capture["protocol"],
+            "sections": [s.model_dump() for s in sections],
         }
 
     def review_view(review: dict) -> dict:

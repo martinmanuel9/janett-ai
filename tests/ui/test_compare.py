@@ -221,6 +221,8 @@ def test_results_rows_and_score():
     assert alert is no_update and wrap != compare_views.HIDDEN
     assert rows == [
         {
+            "capture_id": 3,
+            "packets": "1",
             "rule_id": "r1",
             "cites": "UC1.1",
             "outcome": "fail",

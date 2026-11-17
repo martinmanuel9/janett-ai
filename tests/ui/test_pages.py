@@ -329,11 +329,15 @@ def test_rules_view_hides_replaced_approved_versions():
 def test_manual_columns_follow_the_use_case():
     from janett_ai.ui.pages import manual
 
-    columns = manual.grid_columns([UC14], "UC1.4", False)
-    assert [c["field"] for c in columns] == UC14["fields"]
-    assert [c["headerName"] for c in columns][-2:] == ["Declared length (bytes)", "Captured length (bytes)"]
-    assert len(manual.grid_columns([UC14], "UC1.4", True)) > len(columns)
-    assert [c["field"] for c in manual.grid_columns([UC14], None, False)] == manual.DEFAULT_FIELDS
+    def leaves(groups):
+        return [c for g in groups for c in g["children"]]
+
+    columns = leaves(manual.grid_columns([UC14], "UC1.4", False))
+    assert sorted(c["field"] for c in columns) == sorted(UC14["fields"])
+    headers = {c["field"]: c["headerName"] for c in columns}
+    assert (headers["length"], headers["datagram_length"]) == ("Declared length (bytes)", "Captured length (bytes)")
+    assert len(leaves(manual.grid_columns([UC14], "UC1.4", True))) > len(columns)
+    assert sorted(c["field"] for c in leaves(manual.grid_columns([UC14], None, False))) == sorted(manual.DEFAULT_FIELDS)
 
 
 def test_manual_page_picks_the_use_case_first_and_uses_ag_grid():
