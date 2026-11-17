@@ -125,5 +125,81 @@
       "entity_number"
     ],
     "hello_world": null
+  },
+  {
+    "id": "IP6.1",
+    "group": 8,
+    "title": "IP version is 6",
+    "text": "The Version field in the first four bits of every IPv6 header holds 6. A packet carried in an IPv6 frame with any other value in this field is malformed, and a receiver discards it.",
+    "drafting": "now",
+    "fields": [
+      "index",
+      "src",
+      "version"
+    ],
+    "hello_world": "version_not_6",
+    "protocol": "ipv6"
+  },
+  {
+    "id": "IP6.2",
+    "group": 8,
+    "title": "Header field widths",
+    "text": "The IPv6 header fields stay within their widths. Traffic Class is an 8-bit value from 0 to 255, Flow Label is a 20-bit value from 0 to 1048575, and Hop Limit is an 8-bit value from 0 to 255. A value outside these ranges cannot be encoded in a valid header.",
+    "drafting": "now",
+    "fields": [
+      "index",
+      "src",
+      "traffic_class",
+      "flow_label",
+      "hop_limit"
+    ],
+    "hello_world": "field_overflow",
+    "protocol": "ipv6"
+  },
+  {
+    "id": "IP6.3",
+    "group": 8,
+    "title": "Source address is not multicast",
+    "text": "The source address of an IPv6 packet identifies a single sender, so it is never a multicast address. A packet whose source address begins with ff00::/8 breaks the addressing architecture, and a receiver drops it.",
+    "drafting": "now",
+    "fields": [
+      "index",
+      "src",
+      "src_is_multicast"
+    ],
+    "hello_world": "multicast_source",
+    "protocol": "ipv6"
+  },
+  {
+    "id": "IP6.4",
+    "group": 8,
+    "title": "Payload length matches the payload",
+    "text": "The Payload Length field gives the number of bytes that follow the 40-byte base header, extension headers included. In a complete capture, the declared length equals the number of payload bytes present. A capture cut short by its snap length cannot show whether the two match.",
+    "drafting": "now",
+    "fields": [
+      "index",
+      "src",
+      "payload_length",
+      "captured_payload_length",
+      "capture_complete"
+    ],
+    "hello_world": "payload_length_mismatch",
+    "protocol": "ipv6"
+  },
+  {
+    "id": "IP6.5",
+    "group": 8,
+    "title": "Next header matches the upper-layer protocol",
+    "text": "After the last extension header, the Next Header value names the upper-layer protocol that the payload carries, such as 6 for TCP, 17 for UDP, or 58 for ICMPv6. A header whose value names a different protocol than the one in the payload sends a receiver to the wrong parser.",
+    "drafting": "now",
+    "fields": [
+      "index",
+      "src",
+      "next_header",
+      "final_next_header",
+      "upper_protocol"
+    ],
+    "hello_world": "next_header_mismatch",
+    "protocol": "ipv6"
   }
 ]

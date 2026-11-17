@@ -190,6 +190,9 @@ def rule_json_schema() -> dict:
 
 
 def load_seed_rules() -> list[Rule]:
-    """Returns the approved seed rules that ship with the package."""
-    raw = resources.files("janett_ai.core.rules").joinpath("seed_rules.json").read_text(encoding="utf-8")
-    return [Rule.model_validate(item) for item in json.loads(raw)]
+    """Returns the approved seed rules that ship with the package, DIS first, then IPv6."""
+    rules: list[Rule] = []
+    for package in ("janett_ai.core.rules", "janett_ai.core.ipv6"):
+        raw = resources.files(package).joinpath("seed_rules.json").read_text(encoding="utf-8")
+        rules.extend(Rule.model_validate(item) for item in json.loads(raw))
+    return rules

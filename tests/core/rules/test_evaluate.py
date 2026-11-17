@@ -37,7 +37,7 @@ def seed(rule_id: str) -> Rule:
 def test_seed_rules_valid():
     rules = load_seed_rules()
     ids = {r.id for r in load_requirements()}
-    assert len(rules) == 7
+    assert len(rules) == 14
     assert all(r.status == "approved" for r in rules)
     assert all(c in ids for r in rules for c in r.cites)
 

@@ -9,13 +9,18 @@ from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import load_seed_rules
 from janett_ai.core.score import score
 
+
+def dis_seeds():
+    return [r for r in load_seed_rules() if r.protocol == "dis"]
+
+
 DETECTABLE = [f for f in FAULTS if f != "lvc_inconsistent"]
 
 
 def run(scenario: Scenario):
     data, planted = generate(scenario)
     records = [to_record(d) for d in read_pcap(data).datagrams]
-    rules = load_seed_rules()
+    rules = dis_seeds()
     return records, planted, evaluate(rules, records), rules
 
 
@@ -94,11 +99,11 @@ def test_mixed_capture_has_no_false_failures():
     records, non_dis = capture_records(read_pcap(_mixed_capture()))
     assert non_dis == 3
     assert len(records) == 4 * 10
-    verdicts = evaluate(load_seed_rules(), records)
+    verdicts = evaluate(dis_seeds(), records)
     assert [v.rule_id for v in verdicts if v.outcome != "pass"] == []
 
 
-HELLO = [r.id for r in load_requirements() if r.hello_world]
+HELLO = [r.id for r in load_requirements("dis") if r.hello_world]
 
 
 @pytest.mark.parametrize("req", HELLO)
@@ -115,7 +120,7 @@ def test_hello_world_plants_one_fault(req):
 def test_hello_world_is_detected_by_seed_rule(req):
     _, data, planted = hello_world(req)
     records, _ = capture_records(read_pcap(data))
-    rules = load_seed_rules()
+    rules = dis_seeds()
     row = {r.requirement: r for r in score(evaluate(rules, records), rules, planted)}[req]
     assert row.planted > 0
     assert row.detected == row.planted

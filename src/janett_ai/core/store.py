@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from janett_ai.core.generate import PlantedFault
+from janett_ai.core.records import Protocol
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
@@ -369,8 +370,8 @@ class Store:
             rows = self._conn.execute(sql + " ORDER BY id, version", args).fetchall()
         return [_to_rule(r) for r in rows]
 
-    def approved_rules(self) -> list[Rule]:
-        """Returns the latest approved version of each rule ID that isn't retired.
+    def approved_rules(self, protocol: Protocol = "dis") -> list[Rule]:
+        """Returns the latest approved version of each `protocol` rule ID that isn't retired.
 
         A rule ID whose latest approved or retired version is retired is left out,
         so retiring it never brings back an older approved version.
@@ -381,7 +382,7 @@ class Store:
                 "AND version = (SELECT max(version) FROM rules WHERE id = r.id AND status IN ('approved', 'retired')) "
                 "ORDER BY id"
             ).fetchall()
-        return [_to_rule(r) for r in rows]
+        return [rule for rule in map(_to_rule, rows) if rule.protocol == protocol]
 
     # Skills
 

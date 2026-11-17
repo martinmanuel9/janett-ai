@@ -205,7 +205,7 @@ def hello_world(requirement_id: str) -> tuple[Scenario, bytes, list[PlantedFault
     Raises:
         ValueError: If the requirement has no hello world.
     """
-    by_id = {r.id: r for r in load_requirements()}
+    by_id = {r.id: r for r in load_requirements("dis")}
     if requirement_id not in by_id:
         raise ValueError(f"unknown requirement {requirement_id!r}")
     fault = by_id[requirement_id].hello_world

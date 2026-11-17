@@ -10,7 +10,7 @@ from janett_ai.core.skills import load_builtin_skills
 from janett_ai.core.store import Store
 from janett_ai.testing import ScriptedChat, rule_template
 
-HELLO = [r.id for r in load_requirements() if r.hello_world is not None]
+HELLO = [r.id for r in load_requirements("dis") if r.hello_world is not None]
 
 
 @pytest.mark.parametrize("requirement_id", HELLO)

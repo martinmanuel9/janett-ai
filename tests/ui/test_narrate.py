@@ -414,7 +414,7 @@ def test_compare_summary_without_ground_truth():
 def _seed_rules() -> dict[str, dict]:
     from janett_ai.core.rules.model import load_seed_rules
 
-    return {r.id: r.model_dump() for r in load_seed_rules()}
+    return {r.id: r.model_dump() for r in load_seed_rules() if r.protocol == "dis"}
 
 
 def test_describe_rule_reads_every_seed_rule():

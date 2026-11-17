@@ -27,12 +27,12 @@ def test_seeds_on_first_open(tmp_path):
     path = tmp_path / "janett.db"
     s = Store(path)
     assert len(s.approved_rules()) == 7
-    assert len(s.rules("approved")) == 7
-    assert _count(path, "requirements") == 8
+    assert len(s.rules("approved")) == 14
+    assert _count(path, "requirements") == 13
     s.close()
     s2 = Store(path)
-    assert len(s2.rules()) == 7
-    assert _count(path, "requirements") == 8
+    assert len(s2.rules()) == 14
+    assert _count(path, "requirements") == 13
 
 
 def test_lifecycle(store):

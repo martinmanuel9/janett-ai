@@ -53,7 +53,8 @@ def test_ipv6_rule_rechecks_types():
 
 
 def test_dis_rule_default_protocol():
-    assert all(r.protocol == "dis" for r in load_seed_rules())
+    assert all(r.protocol == "dis" for r in load_seed_rules()[:7])
+    assert all(r.protocol == "ipv6" for r in load_seed_rules()[7:])
 
 
 def ipv6_rule(params=HOP, kind="field") -> Rule:
