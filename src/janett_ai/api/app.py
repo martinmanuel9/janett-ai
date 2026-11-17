@@ -77,6 +77,13 @@ class ManualReviewRequest(BaseModel):
 
 SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall")
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
+
+
+def _article(name: str) -> str:
+    """Returns the article for a protocol name: "an IPv6", "a DIS"."""
+    return "an" if name[:1] in "AEIOU" else "a"
+
+
 LABELS_TITLE = "All IPv6 checks"
 
 
@@ -475,7 +482,7 @@ def create_app(
             if flag.requirement not in requirements:
                 raise HTTPException(422, f"no requirement {flag.requirement}")
             if requirements[flag.requirement].protocol != capture["protocol"]:
-                raise HTTPException(422, f"{flag.requirement} is not a {protocol} requirement")
+                raise HTTPException(422, f"{flag.requirement} isn't {_article(protocol)} {protocol} requirement")
             unknown = [p for p in flag.packets if p not in indexes]
             if unknown:
                 raise HTTPException(422, f"no {protocol} packet with index {unknown[0]} in capture {capture_id}")
@@ -838,7 +845,8 @@ def create_app(
         if current is None:
             raise HTTPException(404, f"no rule {rule_id} version {version}")
         if body.get("protocol", current.protocol) != current.protocol:
-            raise HTTPException(422, f"{rule_id} is a {current.protocol} rule; an edit can't change its protocol")
+            name = PROTOCOL_NAMES[current.protocol]
+            raise HTTPException(422, f"{rule_id} is {_article(name)} {name} rule; an edit can't change its protocol")
         try:
             draft = RuleDraft.for_protocol(body, current.protocol)
         except ValidationError as exc:

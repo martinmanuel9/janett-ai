@@ -1237,3 +1237,13 @@ def test_rules_use_cases_follow_the_protocol_filter():
     (key,) = [k for k in app.callback_map if "rules-use-case.options" in k]
     assert "rules-use-case.value" in key
     assert [i["id"] for i in app.callback_map[key]["inputs"]] == ["rules-protocol"]
+
+
+def test_home_labeled_recall_says_what_the_labels_cover():
+    from janett_ai.ui.pages import home
+
+    run = {"id": 12, "capture_id": 7, "requirement_id": "IP6.3", "model": "m", "status": "done"}
+    score = [{"requirement": narrate.LABELS_REQUIREMENT, "recall": 0.2, "precision": 1.0}]
+    recall, hint = home._recall(_home_client(agent_run={**run, "score": score}), run)
+    assert recall == narrate.percent(0.2)
+    assert hint.endswith(narrate.labels_scope("IP6.3"))

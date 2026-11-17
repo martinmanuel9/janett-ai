@@ -99,6 +99,18 @@ def test_upper_protocol_is_inferred_from_the_payload() -> None:
     assert unknown["upper_protocol"] is None
 
 
+def test_a_protocol_with_no_known_shape_is_not_evaluated_for_next_header() -> None:
+    # An OSPFv3 hello and an ESP packet: their bytes can look like UDP or ICMPv6 by chance.
+    ospf = struct.pack(">BBHIIHBB", 3, 1, 36, 0x0A000001, 0, 0xBEEF, 0, 0) + bytes(range(20))
+    esp = bytes(range(60))
+    (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-NEXT-HEADER"]
+    for next_header, payload in ((89, ospf), (50, esp)):
+        record = _one(_packet(next_header, payload))
+        assert record["upper_protocol"] is None
+        (verdict,) = evaluate([rule], [record], "ipv6")
+        assert verdict.outcome == "not_evaluated"
+
+
 def test_ipv4_frames_are_counted_not_recorded() -> None:
     pcap, _ = generate(Scenario())
     frames = len(read_pcap(pcap).datagrams)

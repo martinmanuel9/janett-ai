@@ -245,8 +245,12 @@ def _infer_upper_protocol(claimed: int, transport: bytes) -> int | None:
     The claimed protocol wins when its bytes fit it. The first byte of a TCP or UDP header
     is the high byte of a port, so checking another shape first would mistake ordinary
     traffic for ICMPv6. Other shapes are tried, strictest first, only when the claim doesn't fit.
+    A claim of a protocol with no known shape, such as OSPFv3 or ESP, can't be checked, so the
+    result is None and the packet counts as not evaluated.
     """
-    if claimed in _SHAPES and _SHAPES[claimed](transport):
+    if claimed not in _SHAPES:
+        return None
+    if _SHAPES[claimed](transport):
         return claimed
     for protocol, fits in _SHAPES.items():
         if protocol != claimed and fits(transport):

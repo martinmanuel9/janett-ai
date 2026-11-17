@@ -245,7 +245,9 @@ def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
     if row is None or row.get("recall") is None:
         return None, narrate.NO_GROUND_TRUTH
     if narrate.is_labeled(row["requirement"]):
-        return narrate.percent(row["recall"]), "Noncompliant packets the agent found, by the CSV's labels"
+        return narrate.percent(row["recall"]), (
+            "Noncompliant packets the agent found, by the CSV's labels. " + narrate.labels_scope(run["requirement_id"])
+        )
     return narrate.percent(row["recall"]), "Planted faults the agent found"
 
 
