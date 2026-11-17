@@ -2,7 +2,6 @@ from itertools import pairwise
 
 from janett_ai.core.chunks import chunk_id_for, chunk_spans, index_chunks, keyword_chunks, parse_chunk_id
 from janett_ai.core.spec import index_rfcs
-from janett_ai.core.store import Store
 
 
 def test_chunk_spans_split_blank_lines_and_merge_short_blocks():
@@ -50,19 +49,16 @@ def test_parse_chunk_id_accepts_ascii_digits_only():
     assert parse_chunk_id("8200 §3#٣") is None
 
 
-def test_index_rfcs_creates_chunks(tmp_path):
-    store = Store(tmp_path / "t.db")
+def test_index_rfcs_creates_chunks(store):
     index_rfcs(store)
     assert store.chunk_count("ipv6") > 100
     for page in store.spec_pages("ipv6")[:40]:
         text = store.spec_page("ipv6", page)
         for chunk in store.chunks_on_page("ipv6", page):
             assert chunk.text == text[chunk.start : chunk.end]
-    store.close()
 
 
-def test_keyword_chunks(tmp_path):
-    store = Store(tmp_path / "t.db")
+def test_keyword_chunks(store):
     store.replace_spec_pages(
         [(1, "Invented zebra stripes appear on the field."), (2, "Nothing relevant here at all.")], "dis"
     )
@@ -71,4 +67,3 @@ def test_keyword_chunks(tmp_path):
     assert [h.chunk_id for h in hits] == ["p1#1"]
     assert keyword_chunks(store, "?!", "dis", 5) == []
     assert keyword_chunks(store, "zebra", "ipv6", 5) == []
-    store.close()

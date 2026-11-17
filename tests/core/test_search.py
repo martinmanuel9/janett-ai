@@ -6,7 +6,7 @@ from janett_ai.core.chunks import Chunk, keyword_chunks
 from janett_ai.core.embeddings import EmbeddingError, HashEmbedder, OllamaEmbedder, embed_corpus
 from janett_ai.core.provider import FakeProvider
 from janett_ai.core.search import search_passages
-from janett_ai.core.store import Store
+from janett_ai.core.store import EMBED_DIM
 
 TARGET = "The quartz lattice resists drift under load."
 PARAPHRASE = "how steady crystal grids behave"
@@ -14,16 +14,11 @@ PARAPHRASE = "how steady crystal grids behave"
 
 class FakeEmbedder:
     name = "fake"
-    dimension = 3
+    dimension = EMBED_DIM
 
     def embed(self, texts):
-        out = []
-        for t in texts:
-            if t in (TARGET, PARAPHRASE):
-                out.append([1.0, 0.0, 0.0])
-            else:
-                out.append([0.0, 1.0, 0.0])
-        return out
+        pad = [0.0] * (EMBED_DIM - 3)
+        return [([1.0, 0.0, 0.0] if t in (TARGET, PARAPHRASE) else [0.0, 1.0, 0.0]) + pad for t in texts]
 
 
 class FailingEmbedder(FakeEmbedder):
@@ -32,8 +27,8 @@ class FailingEmbedder(FakeEmbedder):
 
 
 @pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path / "t.db")
+def store(make_store):
+    s = make_store()
     s.replace_chunks(
         "ipv6",
         [
@@ -42,8 +37,7 @@ def store(tmp_path):
             Chunk("ipv6", "x#3", "x", 3, 0, 1, "Another invented passage with other words."),
         ],
     )
-    yield s
-    s.close()
+    return s
 
 
 def test_hybrid_finds_a_paraphrase_that_keyword_search_misses(store):
@@ -81,14 +75,13 @@ def test_search_falls_back_when_vectors_are_unavailable(store):
     assert search_passages(store, FakeEmbedder(), "quartz", "ipv6") == keyword_chunks(store, "quartz", "ipv6", 5)
 
 
-def test_app_starts_when_ollama_is_down(tmp_path):
-    store = Store(tmp_path / "app.db")
+def test_app_starts_when_ollama_is_down(make_store):
+    store = make_store()
     embedder = OllamaEmbedder("bge-m3", "http://127.0.0.1:9")
     app = create_app(store, FakeProvider([]), "secret", set(), embedder=embedder)
     with TestClient(app, headers={"X-API-Key": "secret"}) as client:
         assert client.get("/health").status_code == 200
     assert search_passages(store, embedder, "hop limit decremented", "ipv6")
-    store.close()
 
 
 def test_vectors_from_another_embedder_are_not_used(store):

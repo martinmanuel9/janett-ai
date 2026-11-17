@@ -27,7 +27,7 @@ def search_passages(store: "Store", embedder: Embedder | None, query: str, corpu
     if _vector_model(store.get_meta(f"vec:{corpus}")) != embedder.name:
         return keyword[:k]  # mixing vectors from two models ranks nonsense (D55)
     try:
-        nearest = store.nearest_chunks(corpus, embedder.embed([query])[0], CANDIDATES)
+        nearest = store.nearest_chunks(corpus, embedder.embed([query])[0], CANDIDATES, model=embedder.name)
     except (EmbeddingError, sqlite3.Error) as exc:
         _log.warning("vector search failed; using keywords only: %s", exc)
         return keyword[:k]

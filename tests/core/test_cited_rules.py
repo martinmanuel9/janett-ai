@@ -8,17 +8,9 @@ from janett_ai.core.chunks import index_chunks, parse_chunk_id
 from janett_ai.core.citations import Citation, cite_chunk, rule_citations
 from janett_ai.core.rules.model import load_seed_rules, rule_json_schema
 from janett_ai.core.spec import index_pdf, index_rfcs
-from janett_ai.core.store import Store
 
 SPEC_PDF = Path(os.environ.get("JANETT_TEST_SPEC_PDF", "~/repos/janett-ai/standards/12781_2012.pdf")).expanduser()
 _PAGE = "Invented first passage about quartz fields, long enough to stand alone as one block of text here.\n\nSecond invented passage mentions amber lattices, also long enough to be its own passage in this page."
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path / "t.db")
-    yield s
-    s.close()
 
 
 def _seeds(protocol):

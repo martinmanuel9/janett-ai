@@ -5,6 +5,7 @@ from pathlib import Path
 
 from janett_ai.api.app import create_app
 from janett_ai.core.capture import parse_dis_ports
+from janett_ai.core.db import conninfo_from_env
 from janett_ai.core.embeddings import embedder_from_env
 from janett_ai.core.manifest import load_manifest
 from janett_ai.core.store import Store
@@ -19,7 +20,7 @@ try:
 except ValueError as exc:
     raise ValueError(f"JANETT_DIS_PORTS: {exc}") from exc
 
-_store = Store(os.environ.get("JANETT_DB", "/data/janett.db"))
+_store = Store(conninfo_from_env())
 _spec_pdf = os.environ.get("JANETT_SPEC_PDF")
 # The app indexes the spec in the background, so a large PDF can't delay startup.
 _spec_path = Path(_spec_pdf) if _spec_pdf and Path(_spec_pdf).exists() else None

@@ -4,16 +4,8 @@ from pydantic import ValidationError
 from janett_ai.core.chunks import index_chunks
 from janett_ai.core.citations import Citation, cite_chunk, normalize, resolve
 from janett_ai.core.spec import index_rfcs
-from janett_ai.core.store import Store
 
 _PAGE = "Invented first passage about quartz fields, long enough to stand alone as one block of text here.\n\nSecond invented passage mentions amber lattices, also long enough to be its own passage in this page."
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path / "t.db")
-    yield s
-    s.close()
 
 
 def test_resolve_quote_ignoring_whitespace(store):

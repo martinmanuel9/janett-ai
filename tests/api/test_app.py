@@ -6,6 +6,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
 
 from janett_ai.api.app import create_app
 from janett_ai.core.citations import Citation
@@ -14,7 +15,6 @@ from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderErro
 from janett_ai.core.records import FIELDS, fields_for
 from janett_ai.core.score import Finding
 from janett_ai.core.spec import index_rfcs
-from janett_ai.core.store import Store
 from tests.agent_turns import call, finish, happy_turns, index_invented_spec
 
 KEY = {"X-API-Key": "secret"}
@@ -41,12 +41,9 @@ CRITIQUE = {"verdict": "accept", "remarks": ["fine"]}
 
 
 @pytest.fixture
-def make(tmp_path):
-    stores = []
-
+def make(make_store):
     def build(responses=(), manifest=frozenset(), chat=None):
-        store = Store(tmp_path / f"db{len(stores)}")
-        stores.append(store)
+        store = make_store()
         provider = FakeProvider(list(responses))
         fake = chat if chat is not None else FakeChatProvider([])
         app = create_app(
@@ -62,9 +59,7 @@ def make(tmp_path):
         client.store = store
         return client
 
-    yield build
-    for s in stores:
-        s.close()
+    return build
 
 
 def _generate(client, **body):
@@ -159,7 +154,7 @@ def test_capture_listing_never_parses_capture_bytes(make, monkeypatch):
     assert items[hello["id"]]["packets"] == hello["packets"] > 0
 
 
-def test_startup_counts_packets_of_captures_stored_without_a_count(make, tmp_path, caplog):
+def test_startup_counts_packets_of_captures_stored_without_a_count(make, caplog):
     client = make()
     dis = _generate(client, seed=1)
     store = client.store
@@ -415,39 +410,50 @@ def test_explain_provider_error(make):
     assert client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain").status_code == 502
 
 
+def _database_url(make_store, pg_conninfo) -> str:
+    """Returns a `JANETT_DATABASE_URL` for a fresh, migrated schema, as `main.py` reads it."""
+    store = make_store(seed=False)
+    return make_conninfo(pg_conninfo, options=f"-c search_path={store.search_path}")
+
+
 def test_app_refuses_without_key(monkeypatch):
     monkeypatch.delenv("JANETT_API_KEY", raising=False)
-    monkeypatch.setenv("JANETT_DB", ":memory:")
     sys.modules.pop("janett_ai.api.main", None)
     with pytest.raises(RuntimeError):
         importlib.import_module("janett_ai.api.main")
 
 
-def test_main_builds_app_from_env(monkeypatch, tmp_path):
+def test_main_builds_app_from_env(monkeypatch, tmp_path, make_store, pg_conninfo):
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_DATABASE_URL", _database_url(make_store, pg_conninfo))
     monkeypatch.setenv("JANETT_SPEC_PDF", str(tmp_path / "missing.pdf"))
     sys.modules.pop("janett_ai.api.main", None)
     main = importlib.import_module("janett_ai.api.main")
-    assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
-    sys.modules.pop("janett_ai.api.main", None)
+    try:
+        assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
+    finally:
+        main._store.close()
+        sys.modules.pop("janett_ai.api.main", None)
 
 
-def test_main_survives_unreadable_spec(monkeypatch, tmp_path):
+def test_main_survives_unreadable_spec(monkeypatch, tmp_path, make_store, pg_conninfo):
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf")
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_DATABASE_URL", _database_url(make_store, pg_conninfo))
     monkeypatch.setenv("JANETT_SPEC_PDF", str(bad))
     sys.modules.pop("janett_ai.api.main", None)
     main = importlib.import_module("janett_ai.api.main")
-    with TestClient(main.app, headers={"X-API-Key": "k"}) as client:
-        assert client.get("/health").json()["spec_indexed"] is False
-        threads = [t for t in threading.enumerate() if t.name == "spec-index"]
-        for t in threads:
-            t.join(5)
-        assert client.get("/health").json()["spec_indexed"] is False
-    sys.modules.pop("janett_ai.api.main", None)
+    try:
+        with TestClient(main.app, headers={"X-API-Key": "k"}) as client:
+            assert client.get("/health").json()["spec_indexed"] is False
+            threads = [t for t in threading.enumerate() if t.name == "spec-index"]
+            for t in threads:
+                t.join(5)
+            assert client.get("/health").json()["spec_indexed"] is False
+    finally:
+        main._store.close()
+        sys.modules.pop("janett_ai.api.main", None)
 
 
 @pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
@@ -508,22 +514,15 @@ def test_upload_mixed_capture_reports_non_dis_and_passes(make):
     assert [v["rule_id"] for v in run["verdicts"] if v["outcome"] != "pass"] == []
 
 
-def test_dis_ports_are_configurable(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        client = TestClient(
-            create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000})), headers=KEY
-        )
-        pcap = _mixed_pcap(client)
-        body = client.post("/captures", files={"file": ("mixed.pcap", pcap)}).json()
-        assert (body["datagrams"], body["non_dis"]) == (0, 42)
-    finally:
-        store.close()
+def test_dis_ports_are_configurable(store):
+    client = TestClient(create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000})), headers=KEY)
+    pcap = _mixed_pcap(client)
+    body = client.post("/captures", files={"file": ("mixed.pcap", pcap)}).json()
+    assert (body["datagrams"], body["non_dis"]) == (0, 42)
 
 
-def test_main_reads_dis_ports(monkeypatch, tmp_path):
+def test_main_reads_dis_ports(monkeypatch):
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
     monkeypatch.setenv("JANETT_DIS_PORTS", "nope")
     sys.modules.pop("janett_ai.api.main", None)
     with pytest.raises(ValueError, match="JANETT_DIS_PORTS"):
@@ -622,7 +621,7 @@ def _wait_for(predicate, seconds=5.0):
     return False
 
 
-def test_spec_indexes_in_background(tmp_path, monkeypatch):
+def test_spec_indexes_in_background(tmp_path, monkeypatch, store):
     release = threading.Event()
     started = threading.Event()
 
@@ -633,7 +632,6 @@ def test_spec_indexes_in_background(tmp_path, monkeypatch):
         return 1
 
     monkeypatch.setattr("janett_ai.api.app.index_pdf", slow_index)
-    store = Store(tmp_path / "db")
     store.replace_spec_pages([(1, "stale page from an earlier start")])
     app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
     try:
@@ -646,22 +644,17 @@ def test_spec_indexes_in_background(tmp_path, monkeypatch):
             assert _wait_for(lambda: client.get("/health").json()["spec_indexed"] is True)
     finally:
         release.set()
-        store.close()
 
 
-def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, caplog):
+def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, caplog, store):
     def broken_index(store, path):
         raise ValueError("not a pdf")
 
     monkeypatch.setattr("janett_ai.api.app.index_pdf", broken_index)
-    store = Store(tmp_path / "db")
     app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
-    try:
-        with TestClient(app, headers=KEY) as client:
-            assert _wait_for(lambda: "could not index" in caplog.text)
-            assert client.get("/health").json()["spec_indexed"] is False
-    finally:
-        store.close()
+    with TestClient(app, headers=KEY) as client:
+        assert _wait_for(lambda: "could not index" in caplog.text)
+        assert client.get("/health").json()["spec_indexed"] is False
 
 
 class _SdkFailure:
@@ -675,19 +668,15 @@ class _SdkFailure:
         raise ProviderError(raw="overloaded", message="OverloadedError: overloaded")
 
 
-def test_provider_error_message_reaches_502s(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        client = TestClient(create_app(store, _SdkFailure(), "secret", set()), headers=KEY)
-        r = client.post("/requirements/UC1.5/draft")
-        assert r.status_code == 502
-        assert "OverloadedError: overloaded" in r.json()["errors"][0]
-        run = _run(client, _generate(client, faults=["bad_length"])["id"])
-        r = client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain")
-        assert r.status_code == 502
-        assert r.json()["detail"] == "OverloadedError: overloaded"
-    finally:
-        store.close()
+def test_provider_error_message_reaches_502s(store):
+    client = TestClient(create_app(store, _SdkFailure(), "secret", set()), headers=KEY)
+    r = client.post("/requirements/UC1.5/draft")
+    assert r.status_code == 502
+    assert "OverloadedError: overloaded" in r.json()["errors"][0]
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    r = client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain")
+    assert r.status_code == 502
+    assert r.json()["detail"] == "OverloadedError: overloaded"
 
 
 def test_packets_lists_dis_records(make):
@@ -864,9 +853,10 @@ def test_agent_run_done_and_scored(make):
 def test_agent_runs_list_newest_first_with_a_limit(make):
     client = make()
     capture_id = _generate(client, faults=["bad_length"])["id"]
-    ids = [
-        client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False) for _ in range(3)
-    ]
+    ids = []
+    for _ in range(3):
+        ids.append(client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False))
+        client.store.finish_agent_run(ids[-1], "done", [], "", None, 1.0)  # one run runs at a time
     assert [r["id"] for r in client.get("/agent-runs").json()] == ids[::-1]
     assert [r["id"] for r in client.get("/agent-runs?limit=2").json()] == ids[:0:-1]
     assert client.get("/agent-runs?limit=0").status_code == 422
@@ -996,17 +986,16 @@ def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
     assert _wait_agent(client, run_id)["score"][0]["recall"] == 1.0
 
 
-def test_restart_fails_a_running_agent_run(tmp_path):
-    store = Store(tmp_path / "restart.db")
-    try:
-        capture_id = store.add_capture("c", b"x", None)
-        run_id = store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
-        client = TestClient(create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS), headers=KEY)
-        run = client.get(f"/agent-runs/{run_id}").json()
-        assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
-        assert store.running_agent_run() is None
-    finally:
-        store.close()
+def test_restart_fails_a_running_agent_run(make_store):
+    before = make_store()
+    capture_id = before.add_capture("c", b"x", None)
+    run_id = before.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+    before.close()
+    store = make_store(search_path=before.search_path)  # the restarted process opens the same database
+    client = TestClient(create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS), headers=KEY)
+    run = client.get(f"/agent-runs/{run_id}").json()
+    assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
+    assert store.running_agent_run() is None
 
 
 def test_compare_three_sides(make):
@@ -1367,17 +1356,13 @@ def test_dis_upload_of_an_ipv6_pcap_is_422(make):
     assert client.get("/captures").json() and len(client.get("/captures").json()) == 1  # nothing was stored
 
 
-def test_dis_upload_with_udp_on_other_ports_keeps_its_200(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        app = create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000}))
-        client = TestClient(app, headers=KEY)
-        pcap = _mixed_pcap(client)
-        r = client.post("/captures", files={"file": ("mixed.pcap", pcap)})
-        assert r.status_code == 200
-        assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
-    finally:
-        store.close()
+def test_dis_upload_with_udp_on_other_ports_keeps_its_200(store):
+    app = create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000}))
+    client = TestClient(app, headers=KEY)
+    pcap = _mixed_pcap(client)
+    r = client.post("/captures", files={"file": ("mixed.pcap", pcap)})
+    assert r.status_code == 200
+    assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
 
 
 def test_ipv6_agent_run_evaluates_trials_as_ipv6(make):

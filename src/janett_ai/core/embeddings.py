@@ -38,7 +38,7 @@ class HashEmbedder:
 
     name = "hash"
 
-    def __init__(self, dimension: int = 256) -> None:
+    def __init__(self, dimension: int = 1024) -> None:
         self.dimension = dimension
 
     def embed(self, texts: list[str]) -> list[list[float]]:
@@ -107,6 +107,6 @@ def embed_corpus(store: "Store", embedder: Embedder, corpus: str) -> int:
     for i in range(0, len(chunks), BATCH_SIZE):
         batch = chunks[i : i + BATCH_SIZE]
         rows.extend(zip((c.chunk_id for c in batch), embedder.embed([c.text for c in batch]), strict=True))
-    store.replace_vectors(corpus, dim, rows)
+    store.replace_vectors(corpus, dim, rows, model=embedder.name)
     store.set_meta(key, marker)
     return len(rows)

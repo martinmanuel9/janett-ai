@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from janett_ai import llm
 from janett_ai.api.app import create_app
 from janett_ai.core.provider import FakeChatProvider, FakeProvider
-from janett_ai.core.store import Store
 from janett_ai.testing import ScriptedChat
 from tests.agent_turns import finish, index_invented_spec
 
@@ -17,20 +16,15 @@ FAKE_MODELS = [{"id": "fake:m", "label": "Fake", "default": True}, {"id": "fake:
 
 
 @pytest.fixture
-def make(tmp_path):
-    stores = []
-
+def make(make_store):
     def build(chat_provider, models=FAKE_MODELS):
-        store = Store(tmp_path / f"db{len(stores)}")
-        stores.append(store)
+        store = make_store()
         app = create_app(store, FakeProvider([]), "secret", set(), chat_provider=chat_provider, models=lambda: models)
         client = TestClient(app, headers=KEY)
         client.store = store
         return client
 
-    yield build
-    for s in stores:
-        s.close()
+    return build
 
 
 def _capture(client):
