@@ -296,3 +296,161 @@ def test_run_time_limit_stops_the_run(ctx):
         clock=lambda: next(ticks),
     )
     assert (result.status, result.error) == ("stopped", "time limit reached")
+
+
+def test_unicode_digit_chunk_id_from_observer_keeps_findings(ctx, planted):
+    index_invented_spec(ctx.store)
+    odd = [{"chunk_id": "p1#²", "quote": "anything"}]
+    _, steps, result = run(ctx, [*happy_turns(), observe("dispute", citations=odd), decide()], observer_budget=1)
+    assert result.status == "done"
+    assert result.findings[0].packets == planted[0].packets
+    (obs,) = observations(steps)
+    assert obs.assessment == "unsupported"
+    assert [c.status for c in obs.citations] == ["invalid"]
+
+
+def test_observer_crash_is_an_error_observation(ctx, monkeypatch):
+    from janett_ai.core.agent import roles
+
+    index_invented_spec(ctx.store)
+
+    def boom(*_):
+        raise ValueError("bad chunk")
+
+    monkeypatch.setattr(roles, "cite_chunk", boom)
+    _, steps, result = run(ctx, [*happy_turns(), observe("dispute"), decide()], observer_budget=1)
+    assert result.status == "done"
+    assert result.findings[0].rule_id == "AI-uc14-len"
+    (obs,) = observations(steps)
+    assert obs.assessment == "error"
+    assert "ValueError: bad chunk" in obs.explanation
+    assert [d.action for d in decisions(steps)] == ["accept"]
+
+
+def test_critic_crash_leaves_the_observation_without_critique(ctx, monkeypatch):
+    from janett_ai.core.agent import roles
+
+    index_invented_spec(ctx.store)
+    critic = FakeChatProvider(
+        [call("critique", {"stance": "uphold", "reason": "Fine.", "citations": [{"chunk_id": "x", "quote": "y"}]})]
+    )
+    real = roles.cite_chunk
+    seen = []
+
+    def flaky(*args):
+        seen.append(args)
+        if len(seen) > 1:  # the observer's citation checks; the critic's crashes
+            raise ValueError("bad chunk")
+        return real(*args)
+
+    monkeypatch.setattr(roles, "cite_chunk", flaky)
+    _, steps, result = run(ctx, [*happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
+    assert result.status == "done"
+    assert result.findings
+    (obs,) = observations(steps)
+    assert (obs.assessment, obs.critique) == ("agree", None)
+
+
+def test_decision_crash_stops_with_the_error(ctx, monkeypatch):
+    from janett_ai.core.agent import roles
+
+    index_invented_spec(ctx.store)
+
+    def boom(*_):
+        raise RuntimeError("prompt broke")
+
+    monkeypatch.setattr(roles, "_decision_prompt", boom)
+    _, steps, result = run(ctx, [*happy_turns(), observe()], observer_budget=1)
+    assert result.status == "done"
+    assert result.findings[0].rule_id == "AI-uc14-len"
+    (decision,) = decisions(steps)
+    assert (decision.action, decision.final) == ("stop", True)
+    assert "RuntimeError: prompt broke" in decision.reason
+
+
+def test_observer_setup_crash_stops_with_the_error(ctx, monkeypatch):
+    from janett_ai.core.agent import roles
+
+    index_invented_spec(ctx.store)
+
+    def boom(*_):
+        raise RuntimeError("search broke")
+
+    monkeypatch.setattr(roles, "search_passages", boom)
+    _, steps, result = run(ctx, [*happy_turns()], observer_budget=1)
+    assert result.status == "done"
+    assert result.findings[0].rule_id == "AI-uc14-len"
+    assert observations(steps) == []
+    (decision,) = decisions(steps)
+    assert (decision.action, decision.final) == ("stop", True)
+    assert "RuntimeError: search broke" in decision.reason
+
+
+def test_time_limit_during_observer_stops_before_the_next_packet(ctx):
+    index_invented_spec(ctx.store)
+    controller = FakeChatProvider([*happy_turns(), observe(), observe(), decide()])
+    steps = []
+    result = run_roles(
+        controller,
+        None,
+        ctx,
+        RunSettings(observer_budget=2, time_limit_s=250),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        stop_requested=lambda: False,
+        think=False,
+        clock=lambda: 1000 if any(k == "observation" for k, *_ in steps) else 0,
+    )
+    assert (result.status, result.error) == ("stopped", "time limit reached")
+    assert len(observations(steps)) == 1
+    assert len(observer_calls(controller)) == 1
+    assert decisions(steps) == []
+    assert result.findings[0].rule_id == "AI-uc14-len"
+
+
+def test_stop_during_critic_skips_the_revision(ctx):
+    index_invented_spec(ctx.store)
+    stop = []
+
+    class StoppingCritic(FakeChatProvider):
+        def chat(self, *args):
+            stop.append(True)
+            return super().chat(*args)
+
+    critic = StoppingCritic([call("critique", {"stance": "challenge", "reason": "Look again.", "citations": []})])
+    controller = FakeChatProvider([*happy_turns(), observe(), observe("dispute"), decide()])
+    steps = []
+    result = run_roles(
+        controller,
+        critic,
+        ctx,
+        RunSettings(observer_budget=1),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        stop_requested=lambda: bool(stop),
+        think=False,
+    )
+    assert (result.status, result.error) == ("stopped", "stopped by the user")
+    assert len(observer_calls(controller)) == 1
+    (obs,) = observations(steps)
+    assert (obs.assessment, obs.critique.stance) == ("agree", "challenge")
+    assert decisions(steps) == []
+    assert result.findings[0].rule_id == "AI-uc14-len"
+
+
+def test_stop_before_the_critic_skips_it(ctx):
+    index_invented_spec(ctx.store)
+    critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})])
+    controller = FakeChatProvider([*happy_turns(), observe(), decide()])
+    steps = []
+    result = run_roles(
+        controller,
+        critic,
+        ctx,
+        RunSettings(observer_budget=1),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        stop_requested=lambda: len(observer_calls(controller)) > 0,
+        think=False,
+    )
+    assert (result.status, result.error) == ("stopped", "stopped by the user")
+    assert critic.calls == []
+    (obs,) = observations(steps)
+    assert obs.critique is None

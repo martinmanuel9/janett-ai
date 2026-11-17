@@ -9,6 +9,12 @@ if TYPE_CHECKING:
 
 _BLANK_LINES = re.compile(r"\n[ \t]*\n\s*")
 _SENTENCE_END = re.compile(r"(?<=[.;:])\s+")
+_DIGITS = re.compile(r"[0-9]+")
+
+
+def is_number(text: str) -> bool:
+    """Says whether `text` is ASCII digits only. `str.isdigit` also accepts digits like `²` that `int` rejects."""
+    return _DIGITS.fullmatch(text) is not None
 
 
 @dataclass(frozen=True)
@@ -32,9 +38,9 @@ def chunk_id_for(page: int | str, passage: int) -> str:
 def parse_chunk_id(chunk_id: str) -> tuple[int | str, int] | None:
     """Returns the (page, passage) that `chunk_id_for` built `chunk_id` from, or None when it isn't a passage ID."""
     page, sep, passage = chunk_id.rpartition("#")
-    if not sep or not passage.isdigit() or not page:
+    if not sep or not is_number(passage) or not page:
         return None
-    if page.startswith("p") and page[1:].isdigit():
+    if page.startswith("p") and is_number(page[1:]):
         return int(page[1:]), int(passage)
     if " §" in page:
         return page, int(passage)

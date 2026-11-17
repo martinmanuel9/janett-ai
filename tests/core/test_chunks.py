@@ -1,6 +1,6 @@
 from itertools import pairwise
 
-from janett_ai.core.chunks import chunk_id_for, chunk_spans, index_chunks, keyword_chunks
+from janett_ai.core.chunks import chunk_id_for, chunk_spans, index_chunks, keyword_chunks, parse_chunk_id
 from janett_ai.core.spec import index_rfcs
 from janett_ai.core.store import Store
 
@@ -40,6 +40,14 @@ def test_chunk_spans_hard_split_unbroken_text():
 def test_chunk_ids():
     assert chunk_id_for("8200 §3", 2) == "8200 §3#2"
     assert chunk_id_for(42, 3) == "p42#3"
+
+
+def test_parse_chunk_id_accepts_ascii_digits_only():
+    assert parse_chunk_id("p42#3") == (42, 3)
+    assert parse_chunk_id("8200 §3#2") == ("8200 §3", 2)
+    assert parse_chunk_id("p1#²") is None
+    assert parse_chunk_id("p²#1") is None
+    assert parse_chunk_id("8200 §3#٣") is None
 
 
 def test_index_rfcs_creates_chunks(tmp_path):

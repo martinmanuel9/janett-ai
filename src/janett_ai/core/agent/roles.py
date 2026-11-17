@@ -6,6 +6,7 @@ decides what happens next. Observations explain verdicts. They never change a ve
 """
 
 import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -24,10 +25,13 @@ from janett_ai.core.rules.model import Rule, Verdict
 from janett_ai.core.score import Finding
 from janett_ai.core.search import search_passages
 
+_log = logging.getLogger(__name__)
 OBSERVER_PASSAGES = 4
 NO_TRIAL = "No rule was trial-run, so there was nothing to observe."
 NO_DECISION = "The controller gave no valid decision."
 NO_OBSERVATION = "The observer gave no observation."
+OBSERVER_FAILED = "The observer couldn't start:"
+DECISION_FAILED = "The controller's decision failed:"
 STOPPED = "stopped by the user"
 TIME_UP = "time limit reached"
 
@@ -230,15 +234,23 @@ def run_roles(
             packets = pick_packets(ctx.records, list(flagged), settings.observer_budget)
         else:  # rerun_observer reviews the disputed packets again
             packets = sorted({o.packet for o in disputed})
-        observations, halt = _run_observer(
-            controller, critic, ctx, findings, packets, flagged, round_, record, halted, think
-        )
+        try:
+            observations, halt = _run_observer(
+                controller, critic, ctx, findings, packets, flagged, round_, record, halted, think
+            )
+        except Exception as exc:  # noqa: BLE001 - observations never cost the run its findings (D48)
+            stop = Decision(round=round_, action="stop", reason=f"{OBSERVER_FAILED} {_describe(exc)}", final=True)
+            record("decision", stop.model_dump(mode="json"), "controller", round_)
+            return end("done")
         if halt is None:
             halt = halted()
         if halt is not None:
             return end("stopped", halt)
         disputed = [o for o in observations if o.assessment == "dispute"]
-        decision = _decide(controller, ctx, round_, settings.rounds, findings, observations, think)
+        try:
+            decision = _decide(controller, ctx, round_, settings.rounds, findings, observations, think)
+        except Exception as exc:  # noqa: BLE001 - a broken decision ends the run but keeps its findings
+            decision = Decision(round=round_, action="stop", reason=f"{DECISION_FAILED} {_describe(exc)}", final=True)
         record("decision", decision.model_dump(mode="json"), "controller", round_)
         if decision.final:
             break
@@ -274,12 +286,33 @@ def _run_observer(
             halt = halted()
             if halt is not None:
                 return observations, halt
-            obs = _observe(provider, ctx, target, rec, round_, think)
+            try:
+                obs = _observe(provider, ctx, target, rec, round_, think)
+            except Exception as exc:  # noqa: BLE001 - one bad answer costs one observation, not the run
+                obs = _failed_observation(target, rec, round_, exc)
             if critic is not None and obs.assessment != "error" and (obs.assessment == "dispute" or packet in flagged):
-                obs = _criticize(provider, critic, ctx, target, rec, obs, think)
+                obs, halt = _criticize(provider, critic, ctx, target, rec, obs, think, halted)
             record("observation", obs.model_dump(mode="json"), "observer", round_)
             observations.append(obs)
+            if halt is not None:
+                return observations, halt
     return observations, None
+
+
+def _describe(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+
+
+def _failed_observation(target: _Target, rec: dict, round_: int, exc: Exception) -> Observation:
+    return Observation(
+        round=round_,
+        packet=rec["index"],
+        rule_id=target.rule.id,
+        rule_version=target.rule.version,
+        outcome=_outcome(target, rec),
+        assessment="error",
+        explanation=f"{NO_OBSERVATION} {_describe(exc)}",
+    )
 
 
 def _targets(ctx: AgentContext, findings: list[Finding]) -> list[_Target]:
@@ -384,28 +417,48 @@ def _criticize(
     rec: dict,
     obs: Observation,
     think: bool,
-) -> Observation:
-    """Asks the critic about `obs`. A challenge gets one revision from the observer, which keeps `obs` as `initial`."""
+    halted: Callable[[], str | None],
+) -> tuple[Observation, str | None]:
+    """Asks the critic about `obs`. A challenge gets one revision from the observer, which keeps `obs` as `initial`.
+
+    Returns the observation and why the run halted, if it did. A halt skips the critic call or the revision.
+    An unexpected error leaves `obs` standing without a critique.
+    """
+    halt = halted()
+    if halt is not None:
+        return obs, halt
     answer = _summary(obs)
-    system = CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
-    prompt = f"{_packet_prompt(ctx, target, rec)}\n\nThe observer's answer:\n{answer}"
-    reply = _ask(critic, system, prompt, CRITIQUE, _critique_problem, think)
-    if isinstance(reply, str):
-        return obs  # without a usable critique the observation stands as it is
-    raw = reply.get("citations") or []
-    critique = Critique(
-        stance=reply["stance"],
-        reason=reply["reason"],
-        citations=[cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw],
-    )
+    try:
+        system = CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+        prompt = f"{_packet_prompt(ctx, target, rec)}\n\nThe observer's answer:\n{answer}"
+        reply = _ask(critic, system, prompt, CRITIQUE, _critique_problem, think)
+        if isinstance(reply, str):
+            return obs, None  # without a usable critique the observation stands as it is
+        raw = reply.get("citations") or []
+        critique = Critique(
+            stance=reply["stance"],
+            reason=reply["reason"],
+            citations=[cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw],
+        )
+    except Exception:  # noqa: BLE001 - a broken critique leaves the observation as it is
+        _log.exception("the critic failed on packet %s", obs.packet)
+        return obs, None
+    challenged = obs.model_copy(update={"critique": critique})
     if critique.stance == "uphold":
-        return obs.model_copy(update={"critique": critique})
+        return challenged, None
+    halt = halted()
+    if halt is not None:
+        return challenged, halt
     extra = (
         f"\n\nYour first answer:\n{answer}\n\nA critic challenged it: {critique.reason}\n"
         "Review the packet again and call `observe`."
     )
-    revised = _observe(provider, ctx, target, rec, obs.round, think, extra)
-    return revised.model_copy(update={"initial": obs.model_dump(mode="json"), "critique": critique})
+    try:
+        revised = _observe(provider, ctx, target, rec, obs.round, think, extra)
+    except Exception:  # noqa: BLE001 - a broken revision keeps the first answer with its critique
+        _log.exception("the observer's revision failed on packet %s", obs.packet)
+        return challenged, None
+    return revised.model_copy(update={"initial": obs.model_dump(mode="json"), "critique": critique}), None
 
 
 def _summary(obs: Observation) -> str:

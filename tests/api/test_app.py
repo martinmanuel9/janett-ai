@@ -348,6 +348,7 @@ def test_spec_page_endpoint(make):
     assert client.get("/spec/ipv6/pages/8200%20%C2%A799").status_code == 404
     assert client.get("/spec/dis/pages/1").status_code == 404
     assert client.get("/spec/dis/pages/x").status_code == 404
+    assert client.get("/spec/dis/pages/%C2%B2").status_code == 404
     assert client.get("/spec/other/pages/1").status_code in (404, 422)
     client.store.replace_spec_pages([(3, "Invented page text.")], "dis")
     assert client.get("/spec/dis/pages/3").json() == {

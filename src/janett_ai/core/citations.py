@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, model_validator
 
-from janett_ai.core.chunks import Chunk, chunk_id_for, parse_chunk_id
+from janett_ai.core.chunks import Chunk, chunk_id_for, is_number, parse_chunk_id
 
 if TYPE_CHECKING:  # the store imports rules, and rules import Citation
     from janett_ai.core.rules.model import Rule
@@ -112,7 +112,7 @@ def resolve(store: "Store", citation: Citation) -> ResolvedCitation:
     A corpus that isn't indexed gives `unverified`. A missing page, passage, or quote gives `invalid`.
     """
     corpus, page = citation.corpus, citation.page
-    if corpus == "dis" and isinstance(page, str) and page.isdigit():
+    if corpus == "dis" and isinstance(page, str) and is_number(page):
         page = int(page)
     label = page_label(corpus, page)
     if store.spec_page_count(corpus) == 0:

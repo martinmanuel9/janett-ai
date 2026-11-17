@@ -21,6 +21,7 @@ from janett_ai.core.agent.loop import AgentResult
 from janett_ai.core.agent.roles import RunSettings, run_roles
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
+from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.embeddings import Embedder, embed_corpus
@@ -893,7 +894,7 @@ def create_app(
         """
         key: int | str = page
         if corpus == "dis":
-            if not page.isdigit():
+            if not is_number(page):
                 raise HTTPException(404, f"no DIS page {page}")
             key = int(page)
         text = store.spec_page(corpus, key)
