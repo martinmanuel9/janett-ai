@@ -559,18 +559,29 @@ def test_ipv6_field_labels_read_well_mid_sentence():
 
 
 def test_not_evaluated_phrase_names_the_missing_field():
-    assert narrate.not_evaluated("3 not evaluated: captured_payload_length is missing") == (
+    assert narrate.not_evaluated(3, "3 not evaluated: captured_payload_length is missing") == (
         "3 not evaluated (missing captured payload length)"
     )
-    assert narrate.not_evaluated("2 checked, none failed; 1 not evaluated: hop_limit is missing") == (
+    assert narrate.not_evaluated(1, "2 checked, none failed; 1 not evaluated: hop_limit is missing") == (
         "1 not evaluated (missing hop limit)"
     )
     two = "4 not evaluated: final_next_header, upper_protocol are missing"
     assert (
-        narrate.not_evaluated(two) == "4 not evaluated (missing next header after extensions and upper-layer protocol)"
+        narrate.not_evaluated(4, two)
+        == "4 not evaluated (missing next header after extensions and upper-layer protocol)"
     )
-    assert narrate.not_evaluated("2 checked, none failed") is None
-    assert narrate.not_evaluated(None) is None
+    assert narrate.not_evaluated(0, "2 checked, none failed") is None
+    assert narrate.not_evaluated(0, None) is None
+
+
+def test_not_evaluated_phrase_comes_from_the_count_not_the_detail():
+    # The count wins; a detail whose wording changed still gives the count.
+    assert narrate.not_evaluated(2, "2 checked, none failed") == "2 not evaluated"
+    assert narrate.not_evaluated(5, "3 not evaluated: hop_limit is missing") == "5 not evaluated (missing hop limit)"
+    assert narrate.not_evaluated(0, "3 not evaluated: hop_limit is missing") is None
+    # An agent step recorded before trial runs reported the count reads it from the detail.
+    assert narrate.not_evaluated(None, "1 not evaluated: hop_limit is missing") == "1 not evaluated (missing hop limit)"
+    assert narrate.not_evaluated(None, None) is None
 
 
 def test_a_trial_that_evaluated_nothing_never_reads_as_a_pass():
@@ -578,6 +589,7 @@ def test_a_trial_that_evaluated_nothing_never_reads_as_a_pass():
         "outcome": "not_evaluated",
         "checked": 0,
         "failed": 0,
+        "not_evaluated": 3,
         "packets": [],
         "detail": "3 not evaluated: hop_limit is missing",
     }

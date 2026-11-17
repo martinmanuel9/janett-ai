@@ -370,7 +370,7 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
             "checked": v["checked"],
             "failed": v["failed"],
             "detail": v["detail"],
-            "not_evaluated": narrate.not_evaluated(v["detail"]) or "",
+            "not_evaluated_text": narrate.not_evaluated(v.get("not_evaluated", 0), v["detail"]) or "",
             "explanation": v.get("explanation") or "",
         }
         for v in run["verdicts"]

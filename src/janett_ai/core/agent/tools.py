@@ -296,6 +296,7 @@ def _trial_run(ctx: AgentContext, args: dict) -> dict:
         "outcome": verdict.outcome,
         "checked": verdict.checked,
         "failed": verdict.failed,
+        "not_evaluated": verdict.not_evaluated,
         "packets": verdict.packets[:MAX_TRIAL_PACKETS],
         "detail": verdict.detail,
     }

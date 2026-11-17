@@ -137,7 +137,7 @@ def test_labeled_compare_and_run_payloads_render_in_the_ui(make):  # noqa: F811
     assert narrate.LABELS_TITLE in text and narrate.LABELS_NOTE in text
     stored = client.get(f"/runs/{run['id']}").json()
     rows = compare_views.results_rows(stored, client.get("/rules").json())
-    assert len(rows) == len(stored["verdicts"]) and all("not_evaluated" in r for r in rows)
+    assert len(rows) == len(stored["verdicts"]) and all("not_evaluated_text" in r for r in rows)
     assert narrate.LABELS_TITLE in text_of(compare_views.results_summary(stored))
 
 
@@ -152,4 +152,4 @@ def test_a_not_evaluated_verdict_detail_reads_as_a_phrase():
     complete = {**record, "index": 0, "hop_limit": 64}
     for records in ([{**record, "index": 0}], [complete, {**record, "index": 1}]):
         (verdict,) = evaluate([rule], records, protocol="ipv6")
-        assert narrate.not_evaluated(verdict.detail) == "1 not evaluated (missing hop limit)"
+        assert narrate.not_evaluated(verdict.not_evaluated, verdict.detail) == "1 not evaluated (missing hop limit)"

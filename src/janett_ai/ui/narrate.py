@@ -226,7 +226,7 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
     if name == "trial_run":
         rule_id = arguments.get("rule_id")
         checked, failed = result.get("checked"), result.get("failed")
-        skipped = not_evaluated(result.get("detail"))
+        skipped = not_evaluated(result.get("not_evaluated"), result.get("detail"))
         if result.get("outcome") == "not_evaluated":
             return f"Tested {rule_id}: it checked no packet; {skipped}"
         if result.get("outcome") == "pass":
@@ -471,18 +471,24 @@ def compare_summary(row: dict) -> str:
 _NOT_EVALUATED = re.compile(r"(\d+) not evaluated: (.+?) (?:is|are) missing")
 
 
-def not_evaluated(detail: str | None) -> str | None:
-    """Reads a verdict's detail into "3 not evaluated (missing hop limit)", or None when it skipped nothing.
+def not_evaluated(count: int | None, detail: str | None) -> str | None:
+    """Phrases a verdict's not-evaluated count as "3 not evaluated (missing hop limit)", or None for 0.
 
-    The detail is the evaluator's, such as "3 not evaluated: hop_limit is missing". A unit in a label, such as
-    "(bytes)", drops, so the parentheses don't nest.
+    `count` is the verdict's `not_evaluated`. The detail, such as "3 not evaluated: hop_limit is missing",
+    adds only the field names; without them the phrase is "3 not evaluated". A `count` of None, from an agent
+    step recorded before trial runs reported it, falls back to the count in the detail. A unit in a label,
+    such as "(bytes)", drops, so the parentheses don't nest.
     """
     match = _NOT_EVALUATED.search(detail or "")
-    if match is None:
+    if count is None:
+        count = int(match.group(1)) if match else 0
+    if not count:
         return None
+    if match is None:
+        return f"{count} not evaluated"
     labels = [re.sub(r" \([^)]*\)$", "", _inline(f.strip())) for f in match.group(2).split(",")]
     joined = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
-    return f"{match.group(1)} not evaluated (missing {joined})"
+    return f"{count} not evaluated (missing {joined})"
 
 
 # Readable rules and packet columns

@@ -229,7 +229,7 @@ def test_results_rows_and_score():
             "checked": 5,
             "failed": 2,
             "detail": "bad",
-            "not_evaluated": "",
+            "not_evaluated_text": "",
             "explanation": "",
         }
     ]
@@ -373,7 +373,7 @@ def test_a_verdict_that_evaluated_nothing_says_why_and_never_looks_passed():
         "score": None,
     }
     _, rows, _, _ = compare.render_results(FakeClient(get_run=run, rules=[]), 1)
-    assert rows[0]["not_evaluated"] == "3 not evaluated (missing captured payload length)"
+    assert rows[0]["not_evaluated_text"] == "3 not evaluated (missing captured payload length)"
     assert rows[0]["outcome"] == "not evaluated"
     styles = text_of(compare.layout())
     assert "{outcome} = pass" not in styles
