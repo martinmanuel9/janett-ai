@@ -4,6 +4,7 @@ import dash
 from dash import Input, Output, State, dcc, html
 
 from janett_ai.ui.common import icon
+from janett_ai.ui.pages import new_check
 
 # Sidebar links, in order.
 NAV: list[tuple[str, str]] = [
@@ -123,12 +124,14 @@ def layout() -> html.Div:
         [
             dcc.Location(id="url"),
             dcc.Store(id="theme", storage_type="local"),
+            # The New check wizard's state. Session storage keeps it across pages and reloads.
+            dcc.Store(id="wizard", storage_type="session"),
             _sidebar(),
             html.Div(
                 [
                     _header(),
                     html.Main(
-                        [html.Div(id="alert"), dash.page_container],
+                        [new_check.banner(), html.Div(id="alert"), dash.page_container],
                         className="mx-auto w-full max-w-7xl px-6 py-8",
                     ),
                 ],
@@ -175,3 +178,4 @@ def register(app) -> None:
         prevent_initial_call=True,
     )
     app.clientside_callback(_APPLY, Output("theme-toggle", "title"), Input("theme", "data"))
+    new_check.register_banner(app)

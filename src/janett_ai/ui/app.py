@@ -21,19 +21,11 @@ from janett_ai.ui.common import (
     _guarded,
     _render,
     error_alert,
+    query_int,
 )
-from janett_ai.ui.pages import ai, home, manual, new, rules
+from janett_ai.ui.pages import ai, home, manual, new_check, rules
 
-FAULTS = [
-    "wrong_version",
-    "version_flip",
-    "exercise_zero",
-    "family_mismatch",
-    "bad_length",
-    "lvc_inconsistent",
-    "duplicate_site_app",
-    "duplicate_entity",
-]
+FAULTS = list(new_check.FAULTS)
 
 
 # Callback bodies
@@ -117,16 +109,15 @@ def captures_view(client: ApiClient) -> html.Div:
 
 
 def _explanation_panel(rule_id: str | None, explanation: str | None, failing: bool) -> html.Div:
+    """Shows a row's explanation. **Explain** is always in the panel, hidden when unused, because the callback
+    that shows explanations reads it: a missing input is a browser error."""
+    ask = failing and not explanation
+    button = html.Button("Explain", id="explain-btn", n_clicks=0, hidden=not ask)
     if not failing:
-        return html.P("Select a failing row to see its explanation.", style=_MUTED)
+        return html.Div([html.P("Select a failing row to see its explanation.", style=_MUTED), button])
     if explanation:
-        return html.Div([html.Div(f"Explanation for {rule_id}"), html.P(explanation)])
-    return html.Div(
-        [
-            html.P(f"No explanation yet for {rule_id}.", style=_MUTED),
-            html.Button("Explain", id="explain-btn", n_clicks=0),
-        ]
-    )
+        return html.Div([html.Div(f"Explanation for {rule_id}"), html.P(explanation), button])
+    return html.Div([html.P(f"No explanation yet for {rule_id}.", style=_MUTED), button])
 
 
 def results_view(client: ApiClient, run_id: int) -> html.Div:
@@ -264,21 +255,24 @@ def create_dash(client: ApiClient) -> Dash:
     dash.register_page(
         "home", path="/", name="Home", title="Janett AI", layout=lambda **query: home.layout(client, **query)
     )
-    # The new-check wizard's placeholder: it shows the chosen capture and use case.
     dash.register_page(
-        "new", path="/new", name="New check", title="New check · Janett AI", layout=lambda **q: new.layout(client, **q)
+        "new",
+        path="/new",
+        name="New check",
+        title="New check · Janett AI",
+        layout=lambda **q: new_check.layout(client, **q),
     )
     dash.register_page("ai", path="/ai", name="AI analysis", title="AI analysis · Janett AI", layout=ai_layout)
     dash.register_page(
         "runs", path_template="/runs/<run_id>", name="AI analysis", title="Agent run · Janett AI", layout=ai_layout
     )
 
-    def compare_layout(**_query) -> html.Div:
+    def compare_layout(capture: str | None = None, **_query) -> html.Div:
         captures, alerts = compare.choices(client)
         return _legacy_page(
             "Compare",
             "Manual review, the AI agent, and the approved rules side by side.",
-            [*alerts, compare.layout(captures)],
+            [*alerts, compare.layout(captures, query_int(capture))],
         )
 
     for module, name, page_layout in (
@@ -293,6 +287,7 @@ def create_dash(client: ApiClient) -> Dash:
 
     shell.register(app)
     home.register(app, client)
+    new_check.register(app, client)
     manual.register(app, client)
     rules.register(app, client)
     ai.register(app, client)

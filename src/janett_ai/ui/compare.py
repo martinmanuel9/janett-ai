@@ -76,9 +76,10 @@ def choices(client: ApiClient) -> tuple[list[dict], list]:
     return [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures or []], [alert] if alert else []
 
 
-def layout(capture_options: list[dict] | None = None) -> html.Div:
+def layout(capture_options: list[dict] | None = None, capture_id: int | None = None) -> html.Div:
     # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
-    # so options that a callback loads later would lose the remembered capture.
+    # so options that a callback loads later would lose the remembered capture. A `capture_id` from the query
+    # string differs from the persisted original, so it wins over the remembered choice.
     return html.Div(
         [
             _field(
@@ -86,6 +87,7 @@ def layout(capture_options: list[dict] | None = None) -> html.Div:
                 dcc.Dropdown(
                     id="compare-capture",
                     options=capture_options or [],
+                    value=capture_id if any(o["value"] == capture_id for o in capture_options or []) else None,
                     placeholder="Select a capture",
                     persistence=True,
                     persistence_type="session",

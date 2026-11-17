@@ -74,6 +74,13 @@ def test_components_import(ui):
         ui.NumberTicker(id="n2", value=None),
         ui.BorderBeam(id="b", className="p-4", children="Controls", active=True),
         ui.ShimmerButton(id="s", className="w-40", children="Run agent", n_clicks=0, disabled=False),
+        ui.Stepper(
+            id="st",
+            className="mt-4",
+            steps=[{"id": "capture", "label": "Capture"}, {"id": "mode", "label": "Mode"}],
+            active="mode",
+            done=["capture"],
+        ),
         ui.BentoGrid(
             id="g",
             className="md:grid-cols-3",
@@ -92,6 +99,7 @@ def test_components_import(ui):
         "NumberTicker",
         "BorderBeam",
         "ShimmerButton",
+        "Stepper",
         "BentoGrid",
     ]
     assert all(c._namespace == "janett_ui" for c in built)

@@ -4,7 +4,8 @@ import BentoGrid from "./components/BentoGrid";
 import BorderBeam from "./components/BorderBeam";
 import NumberTicker from "./components/NumberTicker";
 import ShimmerButton from "./components/ShimmerButton";
+import Stepper from "./components/Stepper";
 import StepTimeline from "./components/StepTimeline";
 import WorkflowCanvas from "./components/WorkflowCanvas";
 
-export { BentoCard, BentoGrid, BorderBeam, NumberTicker, ShimmerButton, StepTimeline, WorkflowCanvas };
+export { BentoCard, BentoGrid, BorderBeam, NumberTicker, ShimmerButton, Stepper, StepTimeline, WorkflowCanvas };

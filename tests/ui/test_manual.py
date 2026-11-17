@@ -47,10 +47,10 @@ def test_score_view_without_ground_truth():
 def test_submit_rounds_seconds():
     client = FakeClient(submit_review={"id": 1, "score": None})
     flags = [{"requirement": "UC1.1", "packets": [1], "note": ""}]
-    body, alert, session, cleared = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
+    body, alert, session, cleared, review_id = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
     assert alert is None
-    # A successful submit clears the session start time and the flags.
-    assert session is None and cleared == []
+    # A successful submit clears the session start time and the flags, and names the review for the wizard.
+    assert session is None and cleared == [] and review_id == 1
     assert client.calls == [("submit_review", (3, 42, flags))]
     assert "no planted faults" in text_of(body) and manual.SUBMITTED in text_of(body)
 
@@ -61,8 +61,8 @@ def test_submitted_note_says_how_to_start_again():
 
 def test_submit_error_becomes_alert():
     client = FakeClient(submit_review=ApiError(404, "capture not found"))
-    _, alert, session, flags = manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
-    assert session is manual.no_update and flags is manual.no_update
+    _, alert, session, flags, review_id = manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
+    assert session is manual.no_update and flags is manual.no_update and review_id is None
     assert "capture not found" in json.dumps(alert.to_plotly_json(), default=lambda o: o.to_plotly_json())
 
 

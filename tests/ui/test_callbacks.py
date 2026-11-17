@@ -363,3 +363,20 @@ def test_no_output_is_claimed_by_two_callbacks():
     app = ui.create_dash(FakeClient())
     outputs = Counter(o for key in app.callback_map for o in key.strip(".").split("..."))
     assert [o for o, n in outputs.items() if n > 1] == []
+
+
+def test_explanation_panel_always_holds_the_explain_button():
+    """The explanation callback reads `explain-btn`, so every panel has it; it shows only when it can help."""
+    for args, shown in (((None, None, False), False), (("r", "why", True), False), (("r", None, True), True)):
+        (button,) = [
+            c for c in _walk_components(ui._explanation_panel(*args)) if getattr(c, "id", None) == "explain-btn"
+        ]
+        assert button.hidden is (not shown), args
+
+
+def _walk_components(node):
+    yield node
+    children = getattr(node, "children", None)
+    for child in children if isinstance(children, list | tuple) else [children]:
+        if hasattr(child, "to_plotly_json"):
+            yield from _walk_components(child)

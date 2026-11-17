@@ -15,8 +15,10 @@ from janett_ai.ui.common import (
     _guarded,
     error_alert,
     icon,
+    query_int,
 )
 from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
+from janett_ai.ui.pages.new_check import record_run
 from janett_ui import BorderBeam, ShimmerButton
 
 _DROPDOWN = "jn-dropdown"
@@ -31,7 +33,11 @@ def _labeled(label: str, control) -> html.Div:
     return html.Div([html.Label(label, className=LABEL), control], className="min-w-0")
 
 
-def _controls(options: dict, run: dict | None, history: list[dict], running: bool) -> BorderBeam:
+def _controls(
+    options: dict, run: dict | None, history: list[dict], running: bool, preselect: dict | None = None
+) -> BorderBeam:
+    """Builds the controls. Without a run, `preselect` (`{capture_id, requirement_id}`) chooses the dropdowns."""
+    picked = {"capture_id": run["capture_id"], "requirement_id": run["requirement_id"]} if run else preselect or {}
     think = dcc.Checklist(
         id="agent-think",
         options=[{"label": " Show thinking", "value": "think"}],
@@ -66,7 +72,7 @@ def _controls(options: dict, run: dict | None, history: list[dict], running: boo
                         dcc.Dropdown(
                             id="agent-capture",
                             options=options["captures"],
-                            value=run["capture_id"] if run else None,
+                            value=picked.get("capture_id"),
                             placeholder="Select a capture",
                             className=_DROPDOWN,
                             persistence=True,
@@ -78,7 +84,7 @@ def _controls(options: dict, run: dict | None, history: list[dict], running: boo
                         dcc.Dropdown(
                             id="agent-requirement",
                             options=options["requirements"],
-                            value=run["requirement_id"] if run else None,
+                            value=picked.get("requirement_id"),
                             placeholder="Select a use case",
                             className=_DROPDOWN,
                         ),
@@ -137,18 +143,29 @@ def _options(client: ApiClient) -> tuple[dict, list]:
     }, errors
 
 
-def layout(client: ApiClient, run_id: str | None = None, **_query) -> html.Div:
+def _live_run(client: ApiClient) -> tuple[dict | None, list]:
+    """Returns the run that is still running, if any, and the alerts of the calls that failed."""
+    runs, alert = _guarded(client.agent_runs)
+    live = next((r for r in runs or [] if r.get("status") == "running"), None)
+    run = None
+    if live is not None:
+        run, alert = _guarded(lambda: client.agent_run(live["id"]))
+    return run, [alert] if alert is not None else []
+
+
+def layout(
+    client: ApiClient, run_id: str | None = None, capture: str | None = None, usecase: str | None = None, **_query
+) -> html.Div:
     """Builds the page. With `run_id`, the page opens that run; a missing run shows a friendly panel.
 
-    Without `run_id`, the page opens the run that is still running, if any, so the sidebar link leads back to it.
+    With `capture` or `usecase` from the query string, as the New check wizard sends, the page preselects them.
+    Otherwise, without `run_id`, it opens the run that is still running, if any, so the sidebar link leads back.
     """
     run, found = None, []
+    preselect = {"capture_id": query_int(capture), "requirement_id": usecase}
     if run_id is None:
-        runs, alert = _guarded(client.agent_runs)
-        live = next((r for r in runs or [] if r.get("status") == "running"), None)
-        if live is not None:
-            run, alert = _guarded(lambda: client.agent_run(live["id"]))
-        found += [alert] if alert is not None else []
+        if not (capture or usecase):
+            run, found = _live_run(client)
     elif not str(run_id).isdigit():
         return missing_run(str(run_id))
     else:
@@ -159,6 +176,10 @@ def layout(client: ApiClient, run_id: str | None = None, **_query) -> html.Div:
                 return missing_run(str(run_id))
             return html.Div(error_alert(exc.message))
     options, errors = _options(client)
+    if not any(o["value"] == preselect["capture_id"] for o in options["captures"]):
+        preselect["capture_id"] = None
+    if not any(o["value"] == preselect["requirement_id"] for o in options["requirements"]):
+        preselect["requirement_id"] = None
     errors = found + errors
     history = []
     if run is not None:
@@ -188,7 +209,7 @@ def layout(client: ApiClient, run_id: str | None = None, **_query) -> html.Div:
             dcc.Location(id="ai-url", refresh="callback-nav"),
             *errors,
             header,
-            _controls(options, run, history, state["running"]),
+            _controls(options, run, history, state["running"], preselect),
             run_view(state),
             dcc.Store(id="agent-run-id", data=run["id"] if run else None),
             dcc.Store(id="agent-tick", data=0),
@@ -235,18 +256,23 @@ def register(app, client: ApiClient) -> None:
     @app.callback(
         Output("ai-url", "pathname"),
         Output("alert", "children", allow_duplicate=True),
+        Output("wizard", "data", allow_duplicate=True),
         Input("agent-run", "n_clicks"),
         State("agent-capture", "value"),
         State("agent-requirement", "value"),
         State("agent-model", "value"),
         State("agent-think", "value"),
+        State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def run_agent(clicks, capture_id, requirement_id, model, think):
+    def run_agent(clicks, capture_id, requirement_id, model, think, wizard):
         if not clicks:
-            return no_update, no_update
+            return no_update, no_update, no_update
         run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think))
-        return (no_update, alert) if alert else (run_url(run_id), None)
+        if alert:
+            return no_update, alert, no_update
+        # A guided check records the run, so the banner's Next step turns on.
+        return run_url(run_id), None, record_run(wizard, capture_id, requirement_id, run_id)
 
     @app.callback(
         Output("ai-url", "pathname", allow_duplicate=True),

@@ -43,6 +43,11 @@ def _field(label: str, control) -> html.Div:
     return html.Div([html.Label(label), control], style={"margin": "8px 0"})
 
 
+def query_int(value: str | None) -> int | None:
+    """Reads a whole number from a query string value, or None when it isn't one."""
+    return int(value) if value is not None and str(value).isdigit() else None
+
+
 def _clicked() -> bool:
     """True when the triggering button was really clicked, not just created."""
     return bool(ctx.triggered and ctx.triggered[0]["value"])

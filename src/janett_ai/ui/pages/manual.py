@@ -21,8 +21,10 @@ from janett_ai.ui.common import (
     _clicked,
     _guarded,
     error_alert,
+    query_int,
 )
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
+from janett_ai.ui.pages.new_check import record_review
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
 NO_SELECTION = "Select one or more packets first."
@@ -85,18 +87,19 @@ def score_view(score: list[dict] | None) -> html.Div:
 def submit(client: ApiClient, session: dict | None, flags: list[dict], now: float):
     """Posts the flags to the session's capture with the elapsed seconds.
 
-    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags)`. A
+    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags, review
+    ID)`. A
     successful submit clears the session and the flags, so the next review starts fresh, and the view says so. On an error, the score
     view is empty and the session and flags are `no_update`.
     """
     if not session:
-        return html.Div(), error_alert(START_FIRST), no_update, no_update
+        return html.Div(), error_alert(START_FIRST), no_update, no_update, None
     capture_id, start = session["capture_id"], session["start"]
     review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
     if alert:
-        return html.Div(), alert, no_update, no_update
+        return html.Div(), alert, no_update, no_update, None
     note = html.P(SUBMITTED, className="manual-submitted mb-4 text-sm font-medium text-fg")
-    return html.Div([note, score_view(review.get("score"))]), None, None, []
+    return html.Div([note, score_view(review.get("score"))]), None, None, [], review.get("id")
 
 
 def flags_view(flags: list[dict]) -> html.Div:
@@ -241,10 +244,22 @@ def _grid() -> dag.AgGrid:
     )
 
 
-def layout(capture_options: list[dict] | None = None, requirements: list[dict] | None = None) -> html.Div:
+def layout(
+    capture_options: list[dict] | None = None,
+    requirements: list[dict] | None = None,
+    capture_id: int | None = None,
+    requirement_id: str | None = None,
+) -> html.Div:
+    """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does."""
     requirements = requirements or []
+    capture_options = capture_options or []
     # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
-    # so options that a callback loads later would lose the remembered choice.
+    # so options that a callback loads later would lose the remembered choice. A preselected value differs from
+    # the persisted original, so it wins over the remembered choice.
+    if not any(o["value"] == capture_id for o in capture_options):
+        capture_id = None
+    if not any(r["id"] == requirement_id for r in requirements):
+        requirement_id = None
     setup = _section(
         "Choose what to check",
         "Pick the use case first. The packet table then shows the fields that matter for it.",
@@ -256,6 +271,7 @@ def layout(capture_options: list[dict] | None = None, requirements: list[dict] |
                         dcc.Dropdown(
                             id="manual-requirement",
                             options=[{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements],
+                            value=requirement_id,
                             placeholder="Select a use case",
                             className=_DROPDOWN,
                             persistence=True,
@@ -266,7 +282,8 @@ def layout(capture_options: list[dict] | None = None, requirements: list[dict] |
                         "Capture",
                         dcc.Dropdown(
                             id="manual-capture",
-                            options=capture_options or [],
+                            options=capture_options,
+                            value=capture_id,
                             placeholder="Select a capture",
                             className=_DROPDOWN,
                             persistence=True,
@@ -281,7 +298,9 @@ def layout(capture_options: list[dict] | None = None, requirements: list[dict] |
                 className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]",
             ),
             html.P(
-                requirement_text(requirements, None), id="manual-requirement-text", className="mt-3 text-sm text-fg"
+                requirement_text(requirements, requirement_id),
+                id="manual-requirement-text",
+                className="mt-3 text-sm text-fg",
             ),
         ],
     )
@@ -357,9 +376,10 @@ def layout(capture_options: list[dict] | None = None, requirements: list[dict] |
     )
 
 
-def page_layout(client: ApiClient, **_query) -> html.Div:
+def page_layout(client: ApiClient, capture: str | None = None, usecase: str | None = None, **_query) -> html.Div:
+    """Builds the page; `capture` and `usecase` from the query string preselect the choices."""
     captures, requirements, alerts = choices(client)
-    return html.Div([*alerts, layout(captures, requirements)])
+    return html.Div([*alerts, layout(captures, requirements, query_int(capture), usecase)])
 
 
 # Wiring
@@ -453,16 +473,19 @@ def register(app, client: ApiClient) -> None:
         Output("manual-grid", "rowData", allow_duplicate=True),
         Output("manual-grid", "selectedRows", allow_duplicate=True),
         Output("manual-truncated", "children", allow_duplicate=True),
+        Output("wizard", "data", allow_duplicate=True),
         Input("manual-submit", "n_clicks"),
         State("manual-start-time", "data"),
         State("manual-flags", "data"),
+        State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def submit_review(_clicks, session, flags):
+    def submit_review(_clicks, session, flags, wizard):
         if not _clicked():
-            return (no_update,) * 7
-        body, alert, new_session, new_flags = submit(client, session, flags or [], time.time())
+            return (no_update,) * 8
+        body, alert, new_session, new_flags, review_id = submit(client, session, flags or [], time.time())
         if alert:
-            return no_update, alert, no_update, no_update, no_update, no_update, no_update
-        # The review is over: empty the table, so the page no longer looks mid-review.
-        return body, None, new_session, new_flags, [], [], ""
+            return no_update, alert, no_update, no_update, no_update, no_update, no_update, no_update
+        # The review is over: empty the table, so the page no longer looks mid-review. A guided check moves on.
+        guided = record_review(wizard, session["capture_id"], review_id)
+        return body, None, new_session, new_flags, [], [], "", guided
