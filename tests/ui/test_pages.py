@@ -239,14 +239,15 @@ def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
     (dropdown,) = [d for d in _find(compare.layout(options), "Dropdown") if d.id == "compare-capture"]
     assert dropdown.options == options
     later = {**REQUIREMENT, "id": "UC9", "drafting": "later"}
-    captures, requirements, alerts, protocols = manual.choices(
+    captures, requirements, alerts, protocols, labeled = manual.choices(
         FakeClient(captures=[capture], requirements=[REQUIREMENT, later])
     )
+    assert labeled == []
     assert captures == options and [r["id"] for r in requirements] == ["UC1.4"] and alerts == []
     assert protocols == {"1": "dis"}
     (picker,) = [d for d in _find(manual.layout(captures, requirements), "Dropdown") if d.id == "manual-requirement"]
     assert [o["value"] for o in picker.options] == ["UC1.4"]
-    _, _, alerts, _ = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
+    _, _, alerts, _, _ = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
     assert "down" in text_of(alerts[0])
 
 
@@ -617,6 +618,24 @@ def test_new_check_view_highlights_choices_and_hides_other_steps():
     assert "Start" in text_of(html_div(nc.view(_wizard(), data, ids)["next"]))
 
 
+def test_new_check_says_a_labeled_capture_scores_every_ipv6_check():
+    ids = {"sources": [], "usecases": [], "modes": []}
+    state = {**wz.new_state(7), "step": "usecase", "protocol": "ipv6"}
+    labeled = {"captures": [{"id": 7, "name": "Notebook example", "labeled": True}], "requirements": []}
+    assert nc.view(state, labeled, ids)["labeled_note"] == nc.LABELED_NOTE_CLASS
+    plain = {"captures": [{"id": 7, "name": "Hello world", "labeled": False}], "requirements": []}
+    assert nc.view(state, plain, ids)["labeled_note"] == "hidden"
+    assert "A check of one use case can find only the packets that break it." in nc.LABELED_USECASE_NOTE
+
+
+def test_ai_score_on_a_labeled_capture_says_one_use_case_finds_only_its_packets():
+    row = {"requirement": "IP6.*", "planted": 5, "detected": 1, "false_alarms": 0, "recall": 0.2, "precision": 1.0}
+    text = text_of(ai_views.scores_view(_run(requirement_id="IP6.1", score=[row])))
+    assert "A check of IP6.1 alone can find only the packets that break IP6.1." in text
+    planted = {**row, "requirement": "UC1.4"}
+    assert "labels cover" not in text_of(ai_views.scores_view(_run(score=[planted])))
+
+
 def html_div(children):
     return dash.html.Div(children)
 
@@ -765,11 +784,11 @@ def test_guided_pages_preselect_the_capture_and_use_case():
     client = FakeClient(captures=[{"id": 9, "name": "hello"}], requirements=[UC14])
     page = manual.page_layout(client, capture="9", usecase="UC1.4")
     values = {d.id: d.value for d in _find(page, "Dropdown")}
-    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9}
+    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9, "manual-flag-as": None}
     assert UC14["text"] in text_of(page)
     # An unknown choice is ignored rather than shown as a bad value.
     values = {d.id: d.value for d in _find(manual.page_layout(client, capture="77", usecase="UC9"), "Dropdown")}
-    assert values == {"manual-requirement": None, "manual-capture": None}
+    assert values == {"manual-requirement": None, "manual-capture": None, "manual-flag-as": None}
     (picker,) = [
         d
         for d in _find(compare.layout([{"label": "9: hello", "value": 9}], 9), "Dropdown")

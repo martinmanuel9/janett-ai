@@ -78,7 +78,7 @@ def summary_sentences(data: dict, usecase: str | None = None) -> list[dict]:
     """Returns `{requirement, text}` for each checked use case, with the wizard's use case first."""
     rows = [r for r in data["rows"] if _checked(r, usecase)]
     rows.sort(key=lambda r: not _is_this_check(r["requirement"], usecase))
-    return [{"requirement": r["requirement"], "text": narrate.compare_summary(r)} for r in rows]
+    return [{"requirement": r["requirement"], "text": narrate.compare_summary(r, usecase)} for r in rows]
 
 
 def summary_view(data: dict, usecase: str | None = None) -> html.Section:

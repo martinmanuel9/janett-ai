@@ -637,6 +637,11 @@ def test_compare_summary_for_a_labeled_capture():
     assert narrate.compare_summary(row) == (
         "On all IPv6 checks, the agent found 3 of the 4 noncompliant packets (30 s); manual review hasn't run."
         " The score comes from the CSV's labels, with unlabeled packets left out."
+        " The labels cover all five IPv6 checks. A check of one use case can find only the packets that break it."
+    )
+    guided = narrate.compare_summary(row, "IP6.1")
+    assert guided.endswith(
+        "The labels cover all five IPv6 checks. A check of IP6.1 alone can find only the packets that break IP6.1."
     )
     said = narrate.explain_score(_labeled_side(3), "the agent", labeled=True)
     assert said["recall"] == "The agent found 3 of the 4 noncompliant packets."

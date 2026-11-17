@@ -11,6 +11,7 @@ The state machine and the banner live in `janett_ai.ui.wizard`.
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     BUTTON,
@@ -72,6 +73,10 @@ IPV6_FAULTS = {
 }
 
 NO_HELLO_WORLD = "No hello world yet"
+LABELED_NOTE_CLASS = "mb-4 rounded-lg border border-line bg-raised/40 px-4 py-3 text-sm text-fg"
+LABELED_USECASE_NOTE = (
+    "This capture is labeled, and its score counts every packet labeled noncompliant. " + narrate.LABELS_SCOPE
+)
 NO_SKILL = "No approved skill yet, so the agent can't run on it."
 GENERATE_FIRST = "Choose at least one fault, and then select Generate capture."
 
@@ -353,12 +358,18 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
         if cards
         else empty_note("No use cases to check yet.")
     )
+    # A labeled capture scores against every IPv6 check, so say so before the person picks one.
+    labeled_note = html.P(
+        LABELED_USECASE_NOTE,
+        id="new-labeled-note",
+        className=HIDDEN,
+    )
     return _panel(
         "new-panel-usecase",
         "Choose a use case",
         "A use case is one requirement from the DIS standard or the IPv6 RFCs. Each card names the skill that briefs"
         " the agent on it.",
-        [body],
+        [labeled_note, body],
     )
 
 
@@ -572,7 +583,9 @@ def view(state: dict, data: dict, outputs: dict) -> dict:
     # A use case of the other protocol hides, so the cards are the chosen protocol's only.
     other = {r["id"] for r in data.get("requirements", []) if protocol_of(r) != protocol}
     on_mode = step == "mode"
+    chosen = next((c for c in data.get("captures", []) if c["id"] == state.get("capture_id")), None)
     return {
+        "labeled_note": LABELED_NOTE_CLASS if chosen and chosen.get("labeled") else HIDDEN,
         "steps": stepper_steps(state.get("mode")),
         "active": step,
         "done": done_steps(state),
@@ -652,6 +665,7 @@ def register(app, client: ApiClient) -> None:
         Output("new-next", "children"),
         Output("new-next", "disabled"),
         Output("new-back", "disabled"),
+        Output("new-labeled-note", "className"),
         Input("new-state", "data"),
         State("new-data", "data"),
         prevent_initial_call=True,
@@ -679,4 +693,5 @@ def register(app, client: ApiClient) -> None:
             v["next"],
             v["next_off"],
             v["back_off"],
+            v["labeled_note"],
         )

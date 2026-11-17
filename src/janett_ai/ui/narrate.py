@@ -18,6 +18,21 @@ NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to sco
 LABELS_REQUIREMENT = "IP6.*"
 LABELS_TITLE = "All IPv6 checks"
 LABELS_NOTE = "The score comes from the CSV's labels, with unlabeled packets left out."
+LABELS_SCOPE = "The labels cover all five IPv6 checks. A check of one use case can find only the packets that break it."
+
+
+def labels_scope(usecase: str | None = None) -> str:
+    """Says that a labeled capture's score spans every IPv6 check, so one use case's check can't find them all.
+
+    With an IPv6 `usecase`, the sentence names it.
+    """
+    if usecase and usecase.startswith("IP6."):
+        return (
+            f"The labels cover all five IPv6 checks. A check of {usecase} alone can find only the packets"
+            f" that break {usecase}."
+        )
+    return LABELS_SCOPE
+
 
 ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You approve", "data": "Input"}
 
@@ -447,8 +462,12 @@ def _outcome(side: dict | None, name: str, first: bool, labeled: bool = False) -
     return f"{name} missed {faults if first else refer}{time}"
 
 
-def compare_summary(row: dict) -> str:
-    """Compares manual review with the AI agent for one requirement, in one sentence."""
+def compare_summary(row: dict, usecase: str | None = None) -> str:
+    """Compares manual review with the AI agent for one requirement, in one sentence.
+
+    A labeled row adds where its score comes from, and that it spans every IPv6 check; `usecase` names the
+    guided check's use case in that sentence.
+    """
     labeled = is_labeled(row["requirement"])
     req = requirement_name(row["requirement"])
     ai, manual = row.get("ai"), row.get("manual")
@@ -460,7 +479,7 @@ def compare_summary(row: dict) -> str:
     if all(s.get("planted") is None for s in graded):
         sentence += " " + NO_GROUND_TRUTH
     elif labeled:
-        sentence += " " + LABELS_NOTE
+        sentence += " " + LABELS_NOTE + " " + labels_scope(usecase)
     elif all(s.get("planted") == 0 for s in graded):
         sentence += f" No fault was planted for {req}."
     return sentence

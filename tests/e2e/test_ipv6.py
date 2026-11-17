@@ -132,3 +132,49 @@ def test_csv_upload(page, tmp_path, theme):
     expect(card).to_contain_text("10 packets")
     expect(card).to_contain_text("IPv6")
     page.wait_for_load_state("networkidle")
+
+
+SCOPE_IP6_1 = "A check of IP6.1 alone can find only the packets that break IP6.1."
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_notebook_guided_check_explains_its_score(page, theme):
+    # The whole guided flow on the notebook: Try it, a use case, Both, Manual review, AI analysis, and Compare.
+    page.goto("/?protocol=ipv6")
+    page.locator("#hello-notebook-example").get_by_role("button", name="Try it").click()
+    page.wait_for_url("**/new?*step=usecase*")
+    note = page.locator("#new-labeled-note")
+    expect(note).to_be_visible()
+    expect(note).to_contain_text("The labels cover all five IPv6 checks.")
+    page.locator("#new-panel-usecase button", has_text="IP6.1").first.click()
+    page.locator("#new-next").click()
+    page.locator("button", has_text="Both").first.click()
+    page.locator("#new-next").click()
+
+    # Manual review: a labeled capture lets a flag go under any IPv6 use case.
+    page.wait_for_url("**/manual?*")
+    expect(page.locator("#manual-flag-as-box")).to_be_visible()
+    page.locator("#manual-start").click()
+    page.locator('#manual-grid .ag-center-cols-container .ag-row[row-id="1"]').click()
+    page.locator("#manual-flag").click()
+    page.locator("#manual-submit").click()
+    expect(page.locator("#wizard-text")).to_contain_text("Review submitted")
+    expect(page.locator("#manual-score")).to_contain_text("The labels cover all five IPv6 checks.")
+    page.locator("#wizard-next").click()
+
+    # AI analysis: the agent checks IP6.1 only, and the score says why it can't find every labeled packet.
+    page.wait_for_url("**/ai?*")
+    page.locator("#agent-run").click()
+    page.wait_for_url("**/runs/*")
+    expect(page.locator("#ai-timeline").get_by_text("Finished with 1 finding")).to_be_visible(timeout=30_000)
+    expect(page.get_by_text(SCOPE_IP6_1).first).to_be_visible(timeout=10_000)
+    page.locator("#wizard-next").click()
+    page.locator("#wizard-next").click()
+
+    # Compare: the guided sentence explains the 20 % on both sides.
+    page.wait_for_url("**/compare?*")
+    expect(_recall(page, 1)).to_have_text(re.compile(r"20\s*%"), timeout=10_000)
+    expect(_recall(page, 2)).to_have_text(re.compile(r"20\s*%"), timeout=10_000)
+    expect(page.get_by_text(SCOPE_IP6_1).first).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    assert_no_dash_errors(page)

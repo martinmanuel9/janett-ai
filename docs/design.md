@@ -289,7 +289,10 @@ both modes, with a hello world for each.
   ground truth: 0 is noncompliant, 1 is compliant, and empty is unlabeled.
   Labels don't name a use case, so a labeled capture scores at the packet
   level, under one row, "All IPv6 checks". Unlabeled packets are left out of
-  the score.
+  the score. A guided check still covers one use case, so it can find only
+  that use case's packets. The wizard's use case step, every labeled score,
+  and the Compare sentence say so. Manual review on a labeled capture can
+  flag a packet under any IPv6 use case.
 - **D41. Not evaluated.** A record in a rule's scope that lacks a field the
   rule reads is "not evaluated", never a pass. Verdicts count these records,
   and a verdict that checked nothing but skipped some has the outcome

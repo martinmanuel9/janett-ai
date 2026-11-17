@@ -321,10 +321,11 @@ def _tile(label: str, value, suffix: str, sentence: str) -> html.Div:
     )
 
 
-def score_blocks(rows: list[dict], who: str) -> html.Div:
+def score_blocks(rows: list[dict], who: str, usecase: str | None = None) -> html.Div:
     """Shows recall, precision, and false alarms per requirement, each with a sentence from `explain_score`.
 
-    `who` is "you", "the agent", or "the approved rules".
+    `who` is "you", "the agent", or "the approved rules". A labeled row says that its labels span every IPv6
+    check; `usecase`, the use case of the check, names it in that sentence.
     """
     blocks = []
     for row in rows:
@@ -339,6 +340,11 @@ def score_blocks(rows: list[dict], who: str) -> html.Div:
             html.Div(
                 [
                     html.Div(against, className="mb-2 text-xs text-muted"),
+                    *(
+                        [html.P(narrate.labels_scope(usecase), className="labels-scope mb-2 text-xs text-fg")]
+                        if labeled
+                        else []
+                    ),
                     html.Div(
                         [
                             _tile("Recall", narrate.percent(row.get("recall")), " %", said["recall"]),
@@ -362,7 +368,7 @@ def scores_view(run: dict | None) -> html.Div:
     rows = run.get("score")
     if not rows:
         return empty_note(narrate.NO_GROUND_TRUTH)
-    return score_blocks(rows, "the agent")
+    return score_blocks(rows, "the agent", run.get("requirement_id"))
 
 
 def run_state(

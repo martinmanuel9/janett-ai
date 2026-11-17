@@ -29,17 +29,23 @@ from janett_ai.ui.common import (
 )
 from janett_ai.ui.inspector import PACKET_COLUMN, inspector_panel, packet_column, register_inspector
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
-from janett_ai.ui.wizard import record_review, review_mismatch
+from janett_ai.ui.wizard import HIDDEN, record_review, review_mismatch
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
 # The columns an IPv6 capture shows before you choose a use case.
 IPV6_DEFAULT_FIELDS = ["index", "src", "dst", "version"]
 NO_SELECTION = "Select one or more packets first."
 NO_REQUIREMENT = "Choose a use case first."
+OTHER_PROTOCOL = (
+    "{req} is a use case for {req_protocol}, but this capture is {capture_protocol}. Choose another use case."
+)
+_PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 START_FIRST = "Choose a capture and start the review first."
 TRUNCATED = "Showing the first 5000 packets."
 SUBMITTED = "Review submitted. Your score is below. Select Start review to begin another."
 NO_FLAGS = "No flags yet. Select packets in the table, and then select Flag selected."
+FLAG_AS_HINT = "A labeled capture scores every IPv6 check, so you can flag a packet under any of them."
+_FLAG_AS_BOX = "mt-3 flex flex-wrap items-center gap-2 text-sm"
 
 _DROPDOWN = "jn-dropdown"
 _INPUT = (
@@ -111,6 +117,18 @@ def add_flag(
     if not requirement:
         return flags, NO_REQUIREMENT
     return [*flags, {"requirement": requirement, "packets": list(selected), "note": note or ""}], None
+
+
+def flag_requirement(chosen: str | None, flag_as: str | None) -> str | None:
+    """Returns the use case a new flag goes under: the **Flag as** choice on a labeled capture, else the review's."""
+    return flag_as or chosen
+
+
+def flag_as_view(capture_id: int | None, labeled: list[int] | None):
+    """Returns `(className, value)` for **Flag as**: shown only for a labeled capture, and cleared otherwise."""
+    if capture_id is not None and capture_id in (labeled or []):
+        return _FLAG_AS_BOX, no_update
+    return HIDDEN, None
 
 
 def remove_flag(flags: list[dict], position: int) -> list[dict]:
@@ -196,15 +214,38 @@ def selection_text(rows: list[dict] | None) -> str:
     return f"{count} {'packet' if count == 1 else 'packets'} selected."
 
 
-def start_review(client: ApiClient, capture_id: int | None, requirement_id: str | None, now: float):
+def start_review(
+    client: ApiClient,
+    capture_id: int | None,
+    requirement_id: str | None,
+    now: float,
+    requirements: list[dict] | None = None,
+    protocols: dict[str, str] | None = None,
+):
     """Loads the packets; returns `(session, rows, truncated_text, alert)`.
 
-    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture.
+    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture. A remembered use case of
+    the other protocol than the capture's is refused before any time is spent on it.
     """
     if not requirement_id:
         return no_update, no_update, no_update, error_alert(NO_REQUIREMENT)
     if not capture_id:
         return no_update, no_update, no_update, error_alert("Choose a capture first.")
+    req = next((r for r in requirements or [] if r["id"] == requirement_id), None)
+    capture_protocol = (protocols or {}).get(str(capture_id))
+    if req and capture_protocol and (req.get("protocol") or "dis") != capture_protocol:
+        return (
+            no_update,
+            no_update,
+            no_update,
+            error_alert(
+                OTHER_PROTOCOL.format(
+                    req=requirement_id,
+                    req_protocol=_PROTOCOL_NAMES[req.get("protocol") or "dis"],
+                    capture_protocol=_PROTOCOL_NAMES[capture_protocol],
+                )
+            ),
+        )
     data, alert = _guarded(lambda: client.packets(capture_id))
     if alert:
         return no_update, no_update, no_update, alert
@@ -236,7 +277,8 @@ def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | No
 def choices(client: ApiClient) -> tuple[list[dict], list[dict], list, dict[str, str]]:
     """Loads the capture options and the use cases you can review.
 
-    Returns `(captures, requirements, alerts, protocols)`, where `protocols` maps each capture's ID to its protocol.
+    Returns `(captures, requirements, alerts, protocols, labeled)`, where `protocols` maps each capture's ID to its
+    protocol and `labeled` lists the IDs of labeled captures.
     """
     captures, capture_alert = _guarded(client.captures)
     requirements, requirement_alert = _guarded(client.requirements)
@@ -245,6 +287,7 @@ def choices(client: ApiClient) -> tuple[list[dict], list[dict], list, dict[str, 
         [r for r in requirements or [] if r["drafting"] == "now"],
         [a for a in (capture_alert, requirement_alert) if a],
         capture_protocols(captures or []),
+        [c["id"] for c in captures or [] if c.get("labeled")],
     )
 
 
@@ -313,10 +356,12 @@ def layout(
     capture_id: int | None = None,
     requirement_id: str | None = None,
     protocols: dict[str, str] | None = None,
+    labeled: list[int] | None = None,
 ) -> html.Div:
     """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does.
 
-    `protocols` maps each capture's ID to its protocol, so the use cases follow the chosen capture.
+    `protocols` maps each capture's ID to its protocol, so the use cases follow the chosen capture. `labeled` lists
+    the labeled captures, where **Flag as** lets a flag go under any IPv6 use case.
     """
     requirements = requirements or []
     capture_options = capture_options or []
@@ -406,6 +451,28 @@ def layout(
                 ],
                 className="mt-4 flex flex-wrap items-center justify-between gap-3",
             ),
+            html.Div(
+                [
+                    html.Label("Flag as", htmlFor="manual-flag-as", className=LABEL + " mb-0"),
+                    html.Div(
+                        dcc.Dropdown(
+                            id="manual-flag-as",
+                            options=[
+                                {"label": f"{r['id']}  {r['title']}", "value": r["id"]}
+                                for r in requirements
+                                if r.get("protocol") == "ipv6"
+                            ],
+                            value=None,
+                            placeholder="The use case you chose",
+                            className=_DROPDOWN,
+                        ),
+                        className="w-72 max-w-full",
+                    ),
+                    html.Span(FLAG_AS_HINT, className="text-xs text-muted"),
+                ],
+                id="manual-flag-as-box",
+                className=flag_as_view(capture_id, labeled)[0],
+            ),
             html.P(id="manual-message", className="mt-2 text-sm text-amber-700 dark:text-amber-300"),
         ],
         extra=show_all,
@@ -442,6 +509,7 @@ def layout(
             dcc.Store(id="manual-flags", data=[], storage_type="session"),
             dcc.Store(id="manual-requirements", data=requirements),
             dcc.Store(id="manual-capture-protocols", data=protocols),
+            dcc.Store(id="manual-labeled-captures", data=labeled or []),
             inspector_panel("manual"),
         ],
         className="flex flex-col gap-6",
@@ -450,8 +518,8 @@ def layout(
 
 def page_layout(client: ApiClient, capture: str | None = None, usecase: str | None = None, **_query) -> html.Div:
     """Builds the page; `capture` and `usecase` from the query string preselect the choices."""
-    captures, requirements, alerts, protocols = choices(client)
-    return html.Div([*alerts, layout(captures, requirements, query_int(capture), usecase, protocols)])
+    captures, requirements, alerts, protocols, labeled = choices(client)
+    return html.Div([*alerts, layout(captures, requirements, query_int(capture), usecase, protocols, labeled)])
 
 
 # Wiring
@@ -471,12 +539,16 @@ def register(app, client: ApiClient) -> None:
         Input("manual-start", "n_clicks"),
         State("manual-capture", "value"),
         State("manual-requirement", "value"),
+        State("manual-requirements", "data"),
+        State("manual-capture-protocols", "data"),
         prevent_initial_call=True,
     )
-    def start(_clicks, capture_id, requirement_id):
+    def start(_clicks, capture_id, requirement_id, requirements, protocols):
         if not _clicked():
             return (no_update,) * 7
-        session, rows, text, alert = start_review(client, capture_id, requirement_id, time.time())
+        session, rows, text, alert = start_review(
+            client, capture_id, requirement_id, time.time(), requirements, protocols
+        )
         if alert:
             return (no_update,) * 6 + (alert,)
         return session, rows, [], text, [], "", None
@@ -522,6 +594,15 @@ def register(app, client: ApiClient) -> None:
             requirements, requirement_id
         )
 
+    @app.callback(
+        Output("manual-flag-as-box", "className"),
+        Output("manual-flag-as", "value"),
+        Input("manual-capture", "value"),
+        State("manual-labeled-captures", "data"),
+    )
+    def flag_as(capture_id, labeled):
+        return flag_as_view(capture_id, labeled)
+
     @app.callback(Output("manual-selection", "children"), Input("manual-grid", "selectedRows"))
     def selection(rows):
         return selection_text(rows)
@@ -535,16 +616,17 @@ def register(app, client: ApiClient) -> None:
         Input({"type": "manual-remove", "index": ALL}, "n_clicks"),
         State("manual-flags", "data"),
         State("manual-requirement", "value"),
+        State("manual-flag-as", "value"),
         State("manual-note", "value"),
         State("manual-grid", "selectedRows"),
         prevent_initial_call=True,
     )
-    def change_flags(_flag, _removes, flags, requirement, note, rows):
+    def change_flags(_flag, _removes, flags, requirement, flag_as, note, rows):
         if not _clicked():
             return no_update, no_update, no_update, no_update
         flags = flags or []
         if ctx.triggered_id == "manual-flag":
-            new, message = add_flag(flags, requirement, selected_packets(rows), note or "")
+            new, message = add_flag(flags, flag_requirement(requirement, flag_as), selected_packets(rows), note or "")
             if message:
                 return new, message, no_update, no_update
             # A new flag clears the selection and the note, so the next flag starts from nothing.

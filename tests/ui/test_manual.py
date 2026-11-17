@@ -150,3 +150,19 @@ def test_a_review_of_another_capture_says_why_the_wizard_stayed():
     # Outside guided mode there's nothing to explain.
     body, moved = manual.guided_submit(html.Div("score"), None, 3, 4)
     assert moved is no_update and "didn't move on" not in str(body.to_plotly_json())
+
+
+def test_start_review_refuses_a_use_case_of_the_other_protocol():
+    client = FakeClient()
+    reqs = [{"id": "UC1.4", "protocol": "dis"}, {"id": "IP6.1", "protocol": "ipv6"}]
+    *_, alert = manual.start_review(client, 3, "UC1.4", 5.0, reqs, {"3": "ipv6"})
+    assert "UC1.4 is a use case for DIS, but this capture is IPv6" in text_of(alert)
+    assert client.calls == []
+
+
+def test_flag_as_shows_only_for_a_labeled_capture_and_wins():
+    assert manual.flag_as_view(4, [4]) == (manual._FLAG_AS_BOX, manual.no_update)
+    assert manual.flag_as_view(5, [4]) == (manual.HIDDEN, None)
+    assert manual.flag_as_view(None, [4]) == (manual.HIDDEN, None)
+    assert manual.flag_requirement("IP6.1", "IP6.3") == "IP6.3"
+    assert manual.flag_requirement("IP6.1", None) == "IP6.1"
