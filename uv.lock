@@ -462,7 +462,7 @@ dev = [
 requires-dist = [
     { name = "anthropic" },
     { name = "dash" },
-    { name = "dash-ag-grid", specifier = ">=35.3.0" },
+    { name = "dash-ag-grid", specifier = ">=35.3.0,<36" },
     { name = "fastapi" },
     { name = "gunicorn" },
     { name = "httpx" },

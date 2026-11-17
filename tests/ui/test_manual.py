@@ -52,7 +52,11 @@ def test_submit_rounds_seconds():
     # A successful submit clears the session start time and the flags.
     assert session is None and cleared == []
     assert client.calls == [("submit_review", (3, 42, flags))]
-    assert "no planted faults" in text_of(body)
+    assert "no planted faults" in text_of(body) and manual.SUBMITTED in text_of(body)
+
+
+def test_submitted_note_says_how_to_start_again():
+    assert "Start review" in manual.SUBMITTED
 
 
 def test_submit_error_becomes_alert():

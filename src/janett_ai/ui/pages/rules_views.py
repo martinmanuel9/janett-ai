@@ -13,6 +13,7 @@ from janett_ai.ui.common import BUTTON, BUTTON_PRIMARY, CARD
 from janett_ai.ui.pages.ai_views import RULE_STATUS_CLASSES, empty_note
 
 ALL = "all"
+CURRENT = "current"  # every status except retired: the default filter
 STATUSES = ("draft", "reviewed", "approved", "retired")
 NO_MATCH = "No rules match these filters."
 NO_RULES = "No rules for this use case yet."
@@ -57,8 +58,14 @@ def visible_rules(rules: list[dict]) -> list[dict]:
 
 
 def matches(rule: dict, status: str | None, search: str | None) -> bool:
-    """True when `rule` has `status` (or any status) and its ID, title, or sentence holds `search`."""
-    if status and status != ALL and rule["status"] != status:
+    """True when `rule` passes the status filter and its ID, title, or sentence holds `search`.
+
+    `status` is a rule status, `ALL`, or `CURRENT` (every status except retired). None means `CURRENT`.
+    """
+    status = status or CURRENT
+    if status == CURRENT and rule["status"] == "retired":
+        return False
+    if status not in (ALL, CURRENT) and rule["status"] != status:
         return False
     needle = (search or "").strip().lower()
     if not needle:
@@ -132,8 +139,16 @@ def rule_card(rule: dict) -> html.Div:
                 [
                     *badges,
                     html.Span(
-                        [html.Span("Applies to ", className="text-muted"), said["applies_to"]],
+                        [
+                            html.Span("Applies to ", className="text-muted"),
+                            said["applies_to"].replace("All PDUs", "all PDUs"),
+                        ],
                         className="ml-1 text-xs text-fg",
+                    ),
+                    *(
+                        [html.Span("No longer runs", className="ml-1 text-xs font-medium text-muted")]
+                        if status == "retired"
+                        else []
                     ),
                 ],
                 className="mt-3 flex flex-wrap items-center gap-1.5",
@@ -182,10 +197,11 @@ def rules_view(
 ) -> html.Div:
     """Groups the rules by use case, filtered by use case, status, and a search over ID, title, and sentence.
 
-    Without a status or search filter, every chosen use case shows, even one with no rules, so you can draft one.
+    Retired rules show only when `status` is "retired" or `ALL`. Without a status or search filter, every chosen use
+    case shows, even one with no rules, so you can draft one.
     """
     shown = visible_rules(rules)
-    filtering = bool((status and status != ALL) or (search or "").strip())
+    filtering = bool((status and status not in (ALL, CURRENT)) or (search or "").strip())
     sections = []
     count = 0
     for req in requirements:

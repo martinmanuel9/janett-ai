@@ -1,7 +1,7 @@
 [project]
 name = "janett-ai"
 version = "0.1.0"
-description = "DIS network-capture conformance workbench"
+description = "Janett AI checks DIS network captures against a set of use cases"
 requires-python = ">=3.12"
 dependencies = [
     "opendis @ git+https://github.com/open-dis/open-dis-python.git@4f9f854",
@@ -16,7 +16,7 @@ dependencies = [
     "openai",
     "python-multipart",
     "pyyaml",
-    "dash-ag-grid>=35.3.0",
+    "dash-ag-grid>=35.3.0,<36",
 ]
 
 [dependency-groups]

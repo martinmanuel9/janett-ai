@@ -6,7 +6,7 @@ Every headline comes from a fixed template, never from an extra model call. Text
 import itertools
 import json
 
-from janett_ai.core.dis.pdu_types import pdu_type
+from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
 from janett_ai.core.records import FIELDS
 
 MAX_EVIDENCE = 10
@@ -412,8 +412,17 @@ def _label(field: str) -> str:
 
 FIELD_LABELS: dict[str, str] = {name: _label(name) for name in FIELDS}
 
+
+def _inline(field: str) -> str:
+    """Returns a field's label for the middle of a sentence: lowercase, except acronyms such as PDU and ID."""
+    return " ".join(w if w.isupper() else w.lower() for w in _label(field).split(" "))
+
+
+# Shows each PDU type as its registry name and number; sorting and the number filter still use the number.
+_PDU_TYPE_NAMES = {str(n): f"{t.name} ({n})" for n, t in PDU_TYPES.items()}
+
 # Minimum widths for values that would otherwise be cut off when every field shows.
-_WIDE = {"src": 150, "dst": 150, "ts_ns": 200, "timestamp": 130}
+_WIDE = {"src": 150, "dst": 150, "ts_ns": 200, "timestamp": 130, "pdu_type": 170}
 _OP_PHRASES = {"eq": "equal", "ne": "not equal", "lt": "be less than", "gt": "be greater than", "in": "be one of"}
 _KIND_LABELS = {"field": "Field check", "cross_field": "Two-field check", "uniqueness": "Uniqueness check"}
 _AUTHORS = {"seed": "Seed", "llm": "AI"}
@@ -436,6 +445,8 @@ def packet_columns(fields: list[str], show_all: bool) -> list[dict]:
             "filter": "agNumberColumnFilter" if numeric else "agTextColumnFilter",
             "cellClass": "font-mono",
         }
+        if name == "pdu_type":
+            column["refData"] = _PDU_TYPE_NAMES
         if name == "index":
             column.update(maxWidth=90, minWidth=70)
         elif name in _WIDE:
@@ -466,10 +477,10 @@ def _sentence(kind: str, params: dict) -> str:
             return f"{label} must be between {value[0]} and {value[1]}."
         return f"{label} must {_OP_PHRASES.get(op, op)} {_value(value)}."
     if kind == "cross_field":
-        return f"{_label(params['left'])} must equal {_label(params['right'])}."
+        return f"{_label(params['left'])} must equal {_inline(params['right'])}."
     if kind == "uniqueness":
-        keys = " / ".join(_label(k) for k in params["key"])
-        distinct = _label(params["distinct"])
+        keys = " / ".join(_inline(k) for k in params["key"])
+        distinct = _inline(params["distinct"])
         limit = params.get("max_distinct", 1)
         if limit == 1:
             return f"Each {keys} has one {distinct}."

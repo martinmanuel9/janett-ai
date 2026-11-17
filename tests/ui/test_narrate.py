@@ -363,12 +363,12 @@ def _seed_rules() -> dict[str, dict]:
 def test_describe_rule_reads_every_seed_rule():
     expected = {
         "SEED-VERSION": "Protocol version must equal 7.",
-        "SEED-VERSION-CONSISTENT": "Each Site / App / Entity has one Protocol version.",
+        "SEED-VERSION-CONSISTENT": "Each site / app / entity has one protocol version.",
         "SEED-EXERCISE": "Exercise ID must not equal 0.",
-        "SEED-FAMILY": "Protocol family must equal Expected family.",
-        "SEED-LENGTH": "Declared length (bytes) must equal Captured length (bytes).",
-        "SEED-SITE-APP": "Each Site / App has one Sender.",
-        "SEED-ENTITY-ID": "Each Site / App / Entity has one Sender.",
+        "SEED-FAMILY": "Protocol family must equal expected family.",
+        "SEED-LENGTH": "Declared length (bytes) must equal captured length (bytes).",
+        "SEED-SITE-APP": "Each site / app has one sender.",
+        "SEED-ENTITY-ID": "Each site / app / entity has one sender.",
     }
     rules = _seed_rules()
     assert set(rules) == set(expected)
@@ -418,7 +418,7 @@ def test_describe_rule_uniqueness_with_a_higher_limit():
         "cites": ["UC2.1"],
     }
     described = narrate.describe_rule(rule)
-    assert described["sentence"] == "Each Site has at most 3 Sender values."
+    assert described["sentence"] == "Each site has at most 3 sender values."
     assert described["applies_to"] == "Entity State and Fire PDUs"
 
 
@@ -446,3 +446,16 @@ def test_packet_columns_show_all_keeps_the_chosen_fields_first():
     columns = narrate.packet_columns(["index", "length"], True)
     assert [c["field"] for c in columns][:2] == ["index", "length"]
     assert {c["field"] for c in columns} == set(FIELDS)
+
+
+def test_describe_rule_keeps_acronyms_mid_sentence():
+    rule = {"kind": "cross_field", "params": {"left": "status_lvc", "right": "exercise_id"}, "status": "draft"}
+    assert narrate.describe_rule(rule)["sentence"] == "LVC must equal exercise ID."
+    unique = {"kind": "uniqueness", "params": {"key": ["entity_site"], "distinct": "pdu_type"}, "status": "draft"}
+    assert narrate.describe_rule(unique)["sentence"] == "Each site has one PDU type."
+
+
+def test_packet_columns_name_pdu_types():
+    (column,) = narrate.packet_columns(["pdu_type"], False)
+    assert column["refData"]["1"] == "Entity State (1)"
+    assert column["filter"] == "agNumberColumnFilter"

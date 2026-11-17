@@ -256,8 +256,8 @@ def test_rules_page_reads_as_sentences_and_hides_the_json():
 
     client = FakeClient(requirements=[UC14], rules=[SEED_LENGTH])
     text = text_of(rules.layout(client))
-    assert "Declared length (bytes) must equal Captured length (bytes)." in text
-    assert "All PDUs" in text and "Seed" in text and "Show JSON" in text
+    assert "Declared length (bytes) must equal captured length (bytes)." in text
+    assert "all PDUs" in text and "Seed" in text and "Show JSON" in text
     assert '"datagram_length"' not in text and '"params"' not in text
     body, label = rules.toggle_json(client, "SEED-LENGTH", 1, 1)
     assert '\\"right\\": \\"datagram_length\\"' in text_of(body) and label == "Hide JSON"
@@ -280,6 +280,22 @@ def test_rules_filters_by_use_case_status_and_search():
     only = text_of(rules_views.rules_view(reqs, all_rules, use_case="UC1.2"))
     assert "SEED-LENGTH" not in only and rules_views.NO_RULES in only
     assert rules_views.NO_MATCH in text_of(rules_views.rules_view(reqs, all_rules, search="nothing like it"))
+
+
+def test_retired_rules_hide_until_you_ask_for_them():
+    from janett_ai.ui.pages import rules, rules_views
+
+    retired = {**SEED_LENGTH, "id": "OLD", "status": "retired"}
+    default = text_of(rules_views.rules_view([UC14], [SEED_LENGTH, retired]))
+    assert "SEED-LENGTH" in default and '"OLD' not in default
+    shown = text_of(rules_views.rules_view([UC14], [SEED_LENGTH, retired], status="retired"))
+    assert "OLD v1" in shown and "No longer runs" in shown and "SEED-LENGTH" not in shown
+    assert "OLD v1" in text_of(rules_views.rules_view([UC14], [SEED_LENGTH, retired], status=rules_views.ALL))
+    (status,) = [
+        d for d in _find(rules.layout(FakeClient(requirements=[UC14], rules=[])), "Dropdown") if d.id == "rules-status"
+    ]
+    assert status.value == rules_views.CURRENT
+    assert "retired" in [o["value"] for o in status.options]
 
 
 def test_rules_view_hides_replaced_approved_versions():

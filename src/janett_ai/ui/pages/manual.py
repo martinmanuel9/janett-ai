@@ -30,6 +30,7 @@ NO_REQUIREMENT = "Choose a use case first."
 NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
 START_FIRST = "Choose a capture and start the review first."
 TRUNCATED = "Showing the first 5000 packets."
+SUBMITTED = "Review submitted. Your score is below. Click Start review to begin another."
 NO_FLAGS = "No flags yet. Select packets in the table, and then select Flag selected."
 
 _DROPDOWN = "jn-dropdown"
@@ -85,7 +86,7 @@ def submit(client: ApiClient, session: dict | None, flags: list[dict], now: floa
     """Posts the flags to the session's capture with the elapsed seconds.
 
     `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags)`. A
-    successful submit clears the session and the flags, so the next review starts fresh. On an error, the score
+    successful submit clears the session and the flags, so the next review starts fresh, and the view says so. On an error, the score
     view is empty and the session and flags are `no_update`.
     """
     if not session:
@@ -94,7 +95,8 @@ def submit(client: ApiClient, session: dict | None, flags: list[dict], now: floa
     review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
     if alert:
         return html.Div(), alert, no_update, no_update
-    return score_view(review.get("score")), None, None, []
+    note = html.P(SUBMITTED, className="manual-submitted mb-4 text-sm font-medium text-fg")
+    return html.Div([note, score_view(review.get("score"))]), None, None, []
 
 
 def flags_view(flags: list[dict]) -> html.Div:
@@ -448,6 +450,9 @@ def register(app, client: ApiClient) -> None:
         Output("alert", "children", allow_duplicate=True),
         Output("manual-start-time", "data", allow_duplicate=True),
         Output("manual-flags", "data", allow_duplicate=True),
+        Output("manual-grid", "rowData", allow_duplicate=True),
+        Output("manual-grid", "selectedRows", allow_duplicate=True),
+        Output("manual-truncated", "children", allow_duplicate=True),
         Input("manual-submit", "n_clicks"),
         State("manual-start-time", "data"),
         State("manual-flags", "data"),
@@ -455,6 +460,9 @@ def register(app, client: ApiClient) -> None:
     )
     def submit_review(_clicks, session, flags):
         if not _clicked():
-            return no_update, no_update, no_update, no_update
+            return (no_update,) * 7
         body, alert, new_session, new_flags = submit(client, session, flags or [], time.time())
-        return (no_update if alert else body), alert, new_session, new_flags
+        if alert:
+            return no_update, alert, no_update, no_update, no_update, no_update, no_update
+        # The review is over: empty the table, so the page no longer looks mid-review.
+        return body, None, new_session, new_flags, [], [], ""

@@ -61,8 +61,10 @@ def _filters(requirements: list[dict]) -> html.Div:
     use_cases = [{"label": "All use cases", "value": rules_views.ALL}] + [
         {"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements
     ]
-    statuses = [{"label": "All statuses", "value": rules_views.ALL}] + [
-        {"label": s.capitalize(), "value": s} for s in STATUSES
+    statuses = [
+        {"label": "Current (not retired)", "value": rules_views.CURRENT},
+        {"label": "All statuses", "value": rules_views.ALL},
+        *({"label": s.capitalize(), "value": s} for s in STATUSES),
     ]
     return html.Div(
         [
@@ -75,7 +77,7 @@ def _filters(requirements: list[dict]) -> html.Div:
             _labeled(
                 "Status",
                 dcc.Dropdown(
-                    id="rules-status", options=statuses, value=rules_views.ALL, clearable=False, className=_DROPDOWN
+                    id="rules-status", options=statuses, value=rules_views.CURRENT, clearable=False, className=_DROPDOWN
                 ),
             ),
             _labeled(

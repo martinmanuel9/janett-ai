@@ -10,7 +10,7 @@ read-only and are optional.
 flowchart LR
   analyst([Analyst])
   reviewer([Rule and skill reviewer])
-  janett[Janett AI<br/>DIS conformance workbench]
+  janett[Janett AI]
   ollama["Local Ollama<br/>ornith-1.5, default"]
   claude["Claude API<br/>optional, needs a key"]
   stds[(Licensed DIS standards<br/>read-only mount)]
