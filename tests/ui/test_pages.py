@@ -420,7 +420,7 @@ def test_try_it_creates_the_hello_world_and_opens_the_wizard():
     client = FakeClient(hello_world={"id": 9, "name": "Hello world: UC1.4 PDU length accuracy"})
     href, alert = home.try_hello_world(client, "UC1.4")
     assert client.calls == [("hello_world", ("UC1.4",))]
-    assert href == "/new?capture=9&usecase=UC1.4&step=mode" and alert is None
+    assert href == "/new?capture=9&usecase=UC1.4&step=mode&source=hello" and alert is None
     href, alert = home.try_hello_world(FakeClient(hello_world=ApiError(422, "UC2.3 has no hello world yet.")), "UC2.3")
     assert href is home.no_update and "no hello world yet" in text_of(alert)
 
@@ -739,13 +739,43 @@ def test_shell_keeps_the_wizard_in_a_session_store_and_wires_the_banner():
     assert [s.id for s in _find(root, "Stepper")] == ["wizard-stepper"]
     app = ui.create_dash(FakeClient())
     writers = [k for k in app.callback_map if "wizard.data" in k]
-    assert len(writers) == 4  # the banner, /new's Start, Manual review's submit, and AI analysis's Run agent
+    # The banner, /new's Start, Manual review's submit, AI analysis's Run agent, and Home's buttons.
+    assert len(writers) == 5
 
 
 def test_home_buttons_navigate():
     app = ui.create_dash(_home_client())
     (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "home_nav"]
-    assert "home-url.href" in key
+    assert "home-url.href" in key and "wizard.data" in key
+
+
+def test_home_buttons_clear_an_abandoned_wizard():
+    """An abandoned wizard's guided banner must not come back after New check or Try it."""
+    from janett_ai.ui.pages import home
+
+    assert home.navigate(FakeClient(), "home-new") == ("/new", None, None)
+    href, alert, wizard = home.navigate(FakeClient(hello_world={"id": 9}), {"type": "hello-try", "req": "UC1.4"})
+    assert href.startswith("/new?") and alert is None and wizard is None
+    failed = FakeClient(hello_world=ApiError(422, "UC2.3 has no hello world yet."))
+    href, alert, wizard = home.navigate(failed, {"type": "hello-try", "req": "UC2.3"})
+    assert href is home.no_update and wizard is home.no_update and alert is not None
+
+
+def test_try_it_then_another_use_case_drops_the_hello_world():
+    """Home, Try it, Back, and another use case must not keep the first use case's hello world."""
+    page = nc.layout(_new_client(), capture="9", usecase="UC1.4", step="mode", source="hello")
+    (state,) = [s.data for s in _find(page, "Store") if s.id == "new-state"]
+    assert state["source"] == "hello" and state["hello_for"] == "UC1.4" and state["capture_id"] == 9
+    back, *_ = nc.update(FakeClient(), state, {}, "new-back", 1, [])
+    assert back["step"] == "usecase"
+    other, *_ = nc.update(FakeClient(), back, {}, {"type": "new-usecase", "req": "UC1.1"}, 1, [])
+    assert other["capture_id"] is None and other["hello_for"] is None and other["source"] == "hello"
+    # The same use case keeps it.
+    same, *_ = nc.update(FakeClient(), back, {}, {"type": "new-usecase", "req": "UC1.4"}, 1, [])
+    assert same["capture_id"] == 9
+    # Going back to /new from a later step keeps the source.
+    assert "source=hello" in wz.url_for({**state, "mode": "both", "step": "mode"})
+    assert "source" not in wz.url_for(_wizard())
 
 
 def test_home_skill_rows_link_to_skills_and_show_full_names():

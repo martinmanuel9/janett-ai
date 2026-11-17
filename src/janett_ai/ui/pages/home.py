@@ -43,8 +43,8 @@ def first_sentence(text: str) -> str:
 
 
 def wizard_url(capture_id: int, requirement_id: str) -> str:
-    """Returns the URL that opens the new-check wizard at the mode step, with a capture and a use case chosen."""
-    return "/new?" + urlencode({"capture": capture_id, "usecase": requirement_id, "step": "mode"})
+    """Returns the URL that opens the new-check wizard at the mode step, on the use case's hello-world capture."""
+    return "/new?" + urlencode({"capture": capture_id, "usecase": requirement_id, "step": "mode", "source": "hello"})
 
 
 # Callback bodies
@@ -56,6 +56,17 @@ def try_hello_world(client: ApiClient, requirement_id: str):
     if alert is not None:
         return no_update, alert
     return wizard_url(capture["id"], requirement_id), None
+
+
+def navigate(client: ApiClient, trigger):
+    """Handles **New check** and **Try it**. Returns `(href, alert, wizard)`.
+
+    Both start a new check, so they clear the wizard store: an abandoned guided check's banner doesn't come back.
+    """
+    if trigger == "home-new":
+        return "/new", None, None
+    href, alert = try_hello_world(client, trigger["req"])
+    return href, alert, (no_update if alert is not None else None)
 
 
 # Views
@@ -336,6 +347,7 @@ def register(app, client: ApiClient) -> None:
     @app.callback(
         Output("home-url", "href"),
         Output("alert", "children", allow_duplicate=True),
+        Output("wizard", "data", allow_duplicate=True),
         Input({"type": "hello-try", "req": ALL}, "n_clicks"),
         Input("home-new", "n_clicks"),
         # Turns every Try it off until the hello world exists, so a double click can't create two captures.
@@ -344,7 +356,5 @@ def register(app, client: ApiClient) -> None:
     )
     def home_nav(_tries, _new):
         if not _clicked():
-            return no_update, no_update
-        if ctx.triggered_id == "home-new":
-            return "/new", None
-        return try_hello_world(client, ctx.triggered_id["req"])
+            return no_update, no_update, no_update
+        return navigate(client, ctx.triggered_id)

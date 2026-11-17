@@ -353,16 +353,20 @@ def layout(
     usecase: str | None = None,
     mode: str | None = None,
     step: str | None = None,
+    source: str | None = None,
     **_query,
 ) -> html.Div:
-    """Builds `/new`. It reads `capture`, `usecase`, `mode`, and `step` from the query string."""
+    """Builds `/new`. It reads `capture`, `usecase`, `mode`, `step`, and `source` from the query string.
+
+    `source=hello` says that the capture is the use case's hello world, as Home's **Try it** makes it.
+    """
     captures, capture_alert = _guarded(client.captures)
     requirements, requirement_alert = _guarded(client.requirements)
     skills, skill_alert = _guarded(client.skills)
     alerts = [a for a in (capture_alert, requirement_alert, skill_alert) if a is not None]
     reviewable = [r for r in requirements or [] if r.get("drafting") == "now"]
     capture_id = query_int(capture)
-    state = new_state(capture_id, usecase or None, mode, step)
+    state = new_state(capture_id, usecase or None, mode, step, source)
     data = {"captures": captures or [], "requirements": reviewable}
     page = html.Div(
         [

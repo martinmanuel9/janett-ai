@@ -36,11 +36,20 @@ MODES = {
 
 
 def new_state(
-    capture_id: int | None = None, requirement_id: str | None = None, mode: str | None = None, step: str | None = None
+    capture_id: int | None = None,
+    requirement_id: str | None = None,
+    mode: str | None = None,
+    step: str | None = None,
+    source: str | None = None,
 ) -> dict:
-    """Builds a fresh wizard state. Without `step`, it starts at the first step that still needs a choice."""
+    """Builds a fresh wizard state. Without `step`, it starts at the first step that still needs a choice.
+
+    With `source="hello"` and a capture, the capture is the hello world of `requirement_id`, as Home's **Try it**
+    makes it, so choosing another use case later drops it.
+    """
     if step not in ON_NEW:
         step = "mode" if capture_id and requirement_id else "usecase" if capture_id else "capture"
+    hello = source == "hello" and bool(capture_id) and bool(requirement_id)
     return {
         "capture_id": capture_id,
         "requirement_id": requirement_id,
@@ -49,8 +58,8 @@ def new_state(
         "review_id": None,
         "step": step,
         "part": None,
-        "source": "existing" if capture_id else "hello",
-        "hello_for": None,
+        "source": "existing" if capture_id and not hello else "hello",
+        "hello_for": requirement_id if hello else None,
     }
 
 
@@ -135,7 +144,8 @@ def url_for(state: dict) -> str:
     """Returns the page URL of the state's stop."""
     step, part = state.get("step"), state.get("part")
     if step in ON_NEW:
-        return "/new?" + _query(state, mode=state.get("mode"), step=step)
+        hello = "hello" if state.get("hello_for") else None
+        return "/new?" + _query(state, mode=state.get("mode"), step=step, source=hello)
     if step == "run" and part == "manual":
         return "/manual?" + _query(state)
     if step in ("run", "review"):
