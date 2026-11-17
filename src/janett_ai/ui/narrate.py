@@ -218,7 +218,7 @@ def narrate_step(step: dict) -> dict:
         arguments = content.get("arguments") if isinstance(content.get("arguments"), dict) else {}
         result = content.get("result") if isinstance(content.get("result"), dict) else {}
         card["headline"] = _tool_headline(name, arguments, result)
-        card["actor"] = "ai" if name == "propose_rule" and "error" not in result else "code"
+        card["actor"] = "ai" if name == "propose_rule" else "code"
         if "error" not in result:
             card["evidence"] = _chips(_packets(result), arguments, result)
     else:
@@ -332,8 +332,11 @@ def explain_score(row: dict | None, who: str) -> dict[str, str]:
     return {"recall": recall, "precision": precision, "false_alarms": alarms}
 
 
-def _seconds(seconds: float | None) -> str:
-    total = round(seconds or 0)
+def format_seconds(seconds: float | None) -> str:
+    """Formats a duration as "2 min 20 s", "45 s", or "—" when unknown."""
+    if seconds is None:
+        return "—"
+    total = round(seconds)
     minutes, rest = divmod(total, 60)
     return f"{minutes} min {rest} s" if minutes else f"{rest} s"
 
@@ -345,14 +348,14 @@ def _outcome(side: dict | None, name: str, first: bool) -> str:
     timed = side.get("seconds") is not None
     planted, detected = side.get("planted"), side.get("detected")
     if planted is None:
-        return f"{name} took {_seconds(side['seconds'])}" if timed else f"{name} ran"
+        return f"{name} took {format_seconds(side['seconds'])}" if timed else f"{name} ran"
     many = planted != 1
     faults = f"the {planted} planted faults" if many else "the planted fault"
     refer = "them" if many else "it"
-    time = f" ({_seconds(side['seconds'])})" if timed else ""
+    time = f" ({format_seconds(side['seconds'])})" if timed else ""
     if detected == planted and planted > 0:
         if timed and first:
-            return f"{name} found {faults} in {_seconds(side['seconds'])}"
+            return f"{name} found {faults} in {format_seconds(side['seconds'])}"
         return f"{name} found {faults if first else refer}{time}"
     if detected:
         return f"{name} found {detected} of {faults}{time}"

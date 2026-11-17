@@ -11,31 +11,6 @@ def model_step(n, text="", thinking="", calls=()):
     return {"step": n, "kind": "model", "content": {"text": text, "thinking": thinking, "tool_calls": list(calls)}}
 
 
-def test_trace_view_each_kind():
-    steps = [
-        model_step(1, "Looking.", calls=[{"id": "a", "name": "get_packets", "arguments": {}}]),
-        {"step": 2, "kind": "tool", "content": {"name": "get_packets", "arguments": {"n": 1}, "result": {"x": 1}}},
-        {"step": 3, "kind": "error", "content": {"message": "boom"}},
-    ]
-    text = text_of(agent.trace_view(steps))
-    assert "Looking." in text and "get_packets" in text and "boom" in text
-    assert "Thinking" not in text
-
-
-def test_trace_view_truncates_result():
-    steps = [{"step": 1, "kind": "tool", "content": {"name": "t", "arguments": {}, "result": "y" * 3000}}]
-    text = text_of(agent.trace_view(steps))
-    assert "\\u2026" in text
-    assert "y" * 1990 in text and "y" * 2001 not in text
-    assert agent._truncate("z" * 3000) == "z" * 2000 + "\u2026"
-    assert agent._truncate("z" * 2000) == "z" * 2000
-
-
-def test_trace_view_thinking_only_when_present():
-    text = text_of(agent.trace_view([model_step(1, "hi", thinking="hmm")]))
-    assert "Thinking" in text and "hmm" in text
-
-
 def test_status_line():
     created = "2026-11-16 12:00:00"
     steps = [model_step(1), model_step(2), {"step": 3, "kind": "tool", "content": {}}, model_step(4)]
@@ -46,30 +21,6 @@ def test_status_line():
     assert agent.status_line({"status": "done", "seconds": 5.0, "findings": [{}]}) == "Done in 5 s · 1 finding"
     assert agent.status_line({"status": "failed", "error": "Ollama is down"}) == "Failed: Ollama is down"
     assert agent.status_line({"status": "stopped", "error": "Stopped by the user."}) == "Stopped: Stopped by the user."
-
-
-def test_findings_view_empty():
-    text = text_of(agent.findings_view({"status": "done", "findings": [], "summary": "", "score": None}))
-    assert "The agent reported no findings." in text
-
-
-def test_findings_view_score_only_when_done():
-    finding = {"requirement": "UC1.1", "packets": [1, 2], "note": "bad", "rule_id": "r1", "rule_version": 2}
-    score = [{"requirement": "UC1.1", "planted": 1, "detected": 1, "false_alarms": 0, "precision": 1, "recall": 1}]
-    done = {"status": "done", "findings": [finding], "summary": "All set.", "score": score}
-    text = text_of(agent.findings_view(done))
-    assert "bad" in text and "All set." in text and "100 %" in text
-    failed = {"status": "failed", "findings": [], "summary": None, "score": score}
-    assert "100 %" not in text_of(agent.findings_view(failed))
-    assert "no findings" not in text_of(agent.findings_view(failed))
-
-
-def test_proposed_view_buttons():
-    run = {"proposed": [{"id": "r1", "version": 1, "status": "draft", "kind": "field"}]}
-    text = text_of(agent.proposed_view(run))
-    assert "r1" in text and "field" in text and "draft" in text
-    assert '"type": "agent-rule-action"' in text
-    assert '"action": "review"' in text and '"action": "approve"' in text
 
 
 def test_start_conflict_becomes_alert():
@@ -116,11 +67,3 @@ def test_stop_run_errors_become_alerts():
     assert stopping is agent.no_update and "isn't running" in text_of(alert)
     stopping, alert = agent.stop_run(FakeClient(), None)
     assert stopping is agent.no_update and agent.NO_RUN in text_of(alert)
-
-
-def test_render_run_shows_stopping_for_the_stopped_run():
-    run = {"status": "running", "created": "2026-11-16 12:00:00", "steps": [], "proposed": [], "findings": None}
-    views, running = agent.render_run(FakeClient(agent_run=run), 9, NOW, stopping=9)
-    assert running and "Stopping" in text_of(views[0])
-    views, _ = agent.render_run(FakeClient(agent_run=run), 9, NOW, stopping=8)
-    assert "Stopping" not in text_of(views[0])

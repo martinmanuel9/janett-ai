@@ -287,8 +287,6 @@ def _walk_ids(node, found: list, key: str):
     node = node.to_plotly_json() if hasattr(node, "to_plotly_json") else node
     if isinstance(node, dict):
         props = node.get("props", {})
-        if key == "tabs" and node.get("type") == "Tab":
-            found.append(props["value"])
         if key == "ids" and "id" in props:
             found.append(props["id"])
         _walk_ids(props.get("children"), found, key)
@@ -296,12 +294,6 @@ def _walk_ids(node, found: list, key: str):
         for n in node:
             _walk_ids(n, found, key)
     return found
-
-
-def test_layout_tabs_exact():
-    assert _walk_ids(ui.layout(), [], "tabs") == ["captures", "manual", "ai", "compare", "skills", "rules"]
-    ids = _walk_ids(ui.layout(), [], "ids")
-    assert "panel-results" not in ids and "panel-compare" in ids
 
 
 def test_compare_panel_holds_the_run_controls():
@@ -327,13 +319,19 @@ def _layout_ids(component, found: set) -> set:
     return found
 
 
-# Components that callbacks render at run time, so they are not in the initial layout.
+# Components that callbacks render at run time, so they are not in any page's initial layout.
 _DYNAMIC_IDS = {"alert-dismiss", "explain-btn", "explain-panel", "results-table"}
 
 
-def test_every_callback_id_exists_in_the_layout():
-    app = ui.create_dash(FakeClient())
-    ids = _layout_ids(app.layout(), set(_DYNAMIC_IDS))
+def test_every_callback_id_exists_in_some_page_layout():
+    import dash
+
+    client = FakeClient(captures=[], requirements=[], models=[])
+    app = ui.create_dash(client)
+    ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set(_DYNAMIC_IDS))
+    for page in dash.page_registry.values():
+        layout = page["layout"]
+        _layout_ids(layout() if callable(layout) else layout, ids)
     missing = set()
     for key, spec in app.callback_map.items():
         refs = [r.rsplit(".", 1)[0] for r in key.strip(".").split("...")]
@@ -342,7 +340,42 @@ def test_every_callback_id_exists_in_the_layout():
     assert not missing
 
 
-def test_rule_actions_on_ai_analysis_refresh_the_rules_tab():
+def _page_ids(app) -> tuple[set, list[set]]:
+    import dash
+
+    shell_ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set())
+    pages = []
+    for page in dash.page_registry.values():
+        layout = page["layout"]
+        pages.append(_layout_ids(layout() if callable(layout) else layout, set(_DYNAMIC_IDS)))
+    return shell_ids, pages
+
+
+def test_each_callback_reads_from_one_page():
+    """A callback whose inputs span two pages, or a page and the shell, would fire where an input is missing."""
+    app = ui.create_dash(FakeClient(captures=[], requirements=[], models=[]))
+    shell_ids, pages = _page_ids(app)
+    for key, spec in app.callback_map.items():
+        ids = [i["id"] for i in [*spec["inputs"], *spec["state"]]]
+        refs = {i for i in ids if isinstance(i, str) and not i.startswith("{")} - shell_ids
+        assert not refs or any(refs <= page for page in pages), (key, refs)
+        # A shell input would fire it on every page, where its page inputs are missing.
+        shell_inputs = {i["id"] for i in spec["inputs"] if i["id"] in shell_ids}
+        assert not (refs and shell_inputs), (key, shell_inputs)
+
+
+def test_rules_page_fetches_when_it_opens():
     app = ui.create_dash(FakeClient())
-    (key,) = [k for k in app.callback_map if "agent-tick.data" in k]
-    assert "refresh.data" in key
+    (key,) = [k for k in app.callback_map if "rules-body.children" in k]
+    spec = app.callback_map[key]
+    assert [i["id"] for i in spec["inputs"]] == ["rules-refresh"]
+    assert spec.get("prevent_initial_call") is not True
+
+
+def test_no_output_is_claimed_by_two_callbacks():
+    """Dash rejects two callbacks whose duplicate outputs share a key; the key hashes the inputs."""
+    from collections import Counter
+
+    app = ui.create_dash(FakeClient())
+    outputs = Counter(o for key in app.callback_map for o in key.strip(".").split("..."))
+    assert [o for o, n in outputs.items() if n > 1] == []

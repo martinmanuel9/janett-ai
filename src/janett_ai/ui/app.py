@@ -7,22 +7,23 @@ Each callback body is a plain module function that takes an `ApiClient`, so test
 import base64
 import json
 
+import dash
 from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from janett_ai.ui import agent, compare, manual, skills
+from janett_ai.ui import compare, manual, shell, skills
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     _CELL,
     _ERROR_ROW,
     _FAIL_ROW,
     _MUTED,
-    _TAB_STYLE,
     _clicked,
     _field,
     _guarded,
     _render,
     error_alert,
 )
+from janett_ai.ui.pages import ai
 
 FAULTS = [
     "wrong_version",
@@ -300,83 +301,94 @@ def explain_selected(
 # Wiring
 
 
-TABS = [
-    ("captures", "Captures"),
-    ("manual", "Manual review"),
-    ("ai", "AI analysis"),
-    ("compare", "Compare"),
-    ("skills", "Skills"),
-    ("rules", "Rules"),
-]
-
-
-def layout() -> html.Div:
+def _legacy_page(title: str, description: str, body) -> html.Div:
+    """Wraps a screen that keeps its slice 2 controls in the new page frame."""
     return html.Div(
         [
-            html.H1("Janett AI", style={"marginBottom": "0"}),
-            html.P("Check DIS network captures for conformance with the standard.", style=_MUTED),
-            html.Div(id="alert"),
-            dcc.Store(id="refresh", data=0),
-            dcc.Tabs(
-                id="tabs",
-                value="captures",
-                children=[dcc.Tab(label=label, value=value) for value, label in TABS],
+            html.H1(title, className="text-2xl font-semibold tracking-tight text-fg"),
+            html.P(description, className="mt-1 text-sm text-muted"),
+            html.Div(body, className="jn-legacy mt-6"),
+        ]
+    )
+
+
+def captures_layout(**_query) -> html.Div:
+    return _legacy_page(
+        "Captures",
+        "Upload a DIS network capture, or generate a demo capture with planted faults.",
+        [
+            dcc.Upload(html.Button("Upload a pcap"), id="upload", accept=".pcap,.cap", style={"margin": "8px 0"}),
+            _field(
+                "Generate a demo capture with these faults",
+                dcc.Checklist(id="faults", options=FAULTS, value=[], inline=True, labelStyle={"marginRight": "16px"}),
             ),
-            html.Div(
-                [
-                    dcc.Upload(
-                        html.Button("Upload a pcap"), id="upload", accept=".pcap,.cap", style={"margin": "8px 0"}
-                    ),
-                    _field(
-                        "Generate a demo capture with these faults",
-                        dcc.Checklist(
-                            id="faults", options=FAULTS, value=[], inline=True, labelStyle={"marginRight": "16px"}
-                        ),
-                    ),
-                    html.Button("Generate capture", id="generate", n_clicks=0),
-                    html.H3("Captures"),
-                    html.Div(id="captures-table"),
-                ],
-                id="panel-captures",
-                style=_TAB_STYLE,
-            ),
-            html.Div(manual.layout(), id="panel-manual", style={**_TAB_STYLE, "display": "none"}),
-            html.Div(agent.layout(), id="panel-ai", style={**_TAB_STYLE, "display": "none"}),
-            html.Div(skills.layout(), id="panel-skills", style={**_TAB_STYLE, "display": "none"}),
-            html.Div(compare.layout(), id="panel-compare", style={**_TAB_STYLE, "display": "none"}),
-            html.Div(html.Div(id="rules-body"), id="panel-rules", style={**_TAB_STYLE, "display": "none"}),
+            html.Button("Generate capture", id="generate", n_clicks=0),
+            html.H3("Captures"),
+            html.Div(id="captures-table"),
         ],
-        style={"maxWidth": "1100px", "margin": "0 auto", "padding": "16px", "fontFamily": "sans-serif"},
+    )
+
+
+def manual_layout(**_query) -> html.Div:
+    return _legacy_page("Manual review", "Inspect the packets yourself and flag the faults you find.", manual.layout())
+
+
+def compare_layout(**_query) -> html.Div:
+    return _legacy_page(
+        "Compare", "Manual review, the AI agent, and the approved rules side by side.", compare.layout()
+    )
+
+
+def skills_layout(**_query) -> html.Div:
+    return _legacy_page("Skills", "The reviewed instruction sheets that brief the agent.", skills.layout())
+
+
+def rules_layout(**_query) -> html.Div:
+    return _legacy_page(
+        "Rules",
+        "The rules that decide verdicts, grouped by requirement.",
+        [html.Div(id="rules-body"), dcc.Store(id="rules-refresh", data=0)],
     )
 
 
 def create_dash(client: ApiClient) -> Dash:
-    app = Dash(__name__, suppress_callback_exceptions=True, title="Janett AI")
-    app.layout = layout
+    app = Dash(__name__, use_pages=True, pages_folder="", suppress_callback_exceptions=True, title="Janett AI")
 
-    @app.callback(
-        *(Output(f"panel-{value}", "style") for value, _ in TABS),
-        Input("tabs", "value"),
+    def ai_layout(run_id: str | None = None, **query):
+        return ai.layout(client, run_id, **query)
+
+    # "/" opens AI analysis until the Home page exists.
+    dash.register_page("ai_home", path="/", name="AI analysis", title="Janett AI", layout=ai_layout)
+    dash.register_page("ai", path="/ai", name="AI analysis", title="AI analysis · Janett AI", layout=ai_layout)
+    dash.register_page(
+        "runs", path_template="/runs/<run_id>", name="AI analysis", title="Agent run · Janett AI", layout=ai_layout
     )
-    def show_tab(tab):
-        return tuple({**_TAB_STYLE, "display": "block" if tab == value else "none"} for value, _ in TABS)
+    for module, name, page_layout in (
+        ("captures", "Captures", captures_layout),
+        ("manual", "Manual review", manual_layout),
+        ("compare", "Compare", compare_layout),
+        ("skills", "Skills", skills_layout),
+        ("rules", "Rules", rules_layout),
+    ):
+        dash.register_page(module, path=f"/{module}", name=name, title=f"{name} · Janett AI", layout=page_layout)
+    app.layout = shell.layout
 
+    shell.register(app)
     manual.register(app, client)
-    agent.register(app, client)
+    ai.register(app, client)
     skills.register(app, client)
     compare.register(app, client)
 
     @app.callback(
-        Output("refresh", "data"),
+        Output("captures-table", "children", allow_duplicate=True),
         Output("alert", "children"),
         Input("upload", "contents"),
         Input("generate", "n_clicks"),
         State("upload", "filename"),
         State("faults", "value"),
-        State("refresh", "data"),
         prevent_initial_call=True,
     )
-    def capture_actions(contents, _generate, filename, faults, refresh):
+    def capture_actions(contents, _generate, filename, faults):
         trigger = ctx.triggered_id
         if trigger == "upload" and contents:
             _, alert = upload_capture(client, contents, filename or "upload.pcap")
@@ -384,16 +396,19 @@ def create_dash(client: ApiClient) -> Dash:
             _, alert = generate_capture(client, faults or [])
         else:
             return no_update, no_update
-        return refresh + 1, alert
+        # Renders the table here rather than through a store: a page's first render waits on every callback
+        # that writes a store it reads, and this one returns nothing until you act.
+        body, render_alert = render_captures(client)
+        return body, alert or (None if render_alert is no_update else render_alert)
 
     @app.callback(
-        Output("refresh", "data", allow_duplicate=True),
+        Output("compare-refresh", "data"),
         Output("alert", "children", allow_duplicate=True),
         Output("run-select", "options", allow_duplicate=True),
         Output("run-select", "value"),
         Input("compare-run", "n_clicks"),
         State("compare-capture", "value"),
-        State("refresh", "data"),
+        State("compare-refresh", "data"),
         prevent_initial_call=True,
     )
     def run_rules(_clicks, capture_id, refresh):
@@ -409,16 +424,17 @@ def create_dash(client: ApiClient) -> Dash:
     @app.callback(
         Output("captures-table", "children"),
         Output("alert", "children", allow_duplicate=True),
-        Input("refresh", "data"),
+        # Fires when the page mounts, so the table loads every time the page opens.
+        Input("captures-table", "id"),
         prevent_initial_call="initial_duplicate",
     )
-    def captures_body(_refresh):
+    def captures_body(_id):
         return render_captures(client)
 
     @app.callback(
         Output("rules-body", "children"),
         Output("alert", "children", allow_duplicate=True),
-        Input("refresh", "data"),
+        Input("rules-refresh", "data"),
         prevent_initial_call="initial_duplicate",
     )
     def rules_body(_refresh):
@@ -427,18 +443,18 @@ def create_dash(client: ApiClient) -> Dash:
     @app.callback(
         Output("run-select", "options"),
         Output("alert", "children", allow_duplicate=True),
-        Input("refresh", "data"),
+        Input("compare-refresh", "data"),
         prevent_initial_call="initial_duplicate",
     )
     def picker_options(_refresh):
         return run_options(client)
 
     @app.callback(
-        Output("refresh", "data", allow_duplicate=True),
+        Output("rules-refresh", "data"),
         Output("alert", "children", allow_duplicate=True),
         Input({"type": "draft", "req": ALL}, "n_clicks"),
         Input({"type": "rule-act", "action": ALL, "rule": ALL, "version": ALL}, "n_clicks"),
-        State("refresh", "data"),
+        State("rules-refresh", "data"),
         prevent_initial_call=True,
     )
     def rule_actions(_drafts, _acts, refresh):

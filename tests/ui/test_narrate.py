@@ -101,6 +101,19 @@ def test_propose_rule_saved():
     assert {"label": "Rule", "value": "AI-uc14-len"} in card["evidence"]
 
 
+def test_failed_propose_rule_is_still_the_ai():
+    card = narrate.narrate_step(tool(7, "propose_rule", {"rule": {}}, {"error": "kind 'x' isn't allowed"}))
+    assert card["headline"] == "propose_rule returned an error: kind 'x' isn't allowed"
+    assert card["actor"] == "ai" and card["evidence"] == []
+
+
+def test_format_seconds():
+    assert narrate.format_seconds(140) == "2 min 20 s"
+    assert narrate.format_seconds(45) == "45 s"
+    assert narrate.format_seconds(None) == "—"
+    assert narrate.format_seconds(60.4) == "1 min 0 s"
+
+
 def test_trial_run_fail_and_pass():
     fail = {"provisional": True, "outcome": "fail", "checked": 120, "failed": 3, "packets": [4, 8, 9], "detail": "d"}
     card = narrate.narrate_step(tool(8, "trial_run", {"rule_id": "AI-x"}, fail))

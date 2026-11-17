@@ -3,6 +3,7 @@
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import agent, compare, skills
 from janett_ai.ui.manual import score_table
+from janett_ai.ui.pages import ai
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import text_of
@@ -18,11 +19,12 @@ def _finished_run(client):
 def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
     client = make(chat=FakeChatProvider(happy_turns()))
     _, run = _finished_run(client)
-    assert "AI-uc14-len" in text_of(agent.proposed_view(run))
-    assert "AI-uc14-len" in text_of(agent.findings_view(run))
-    assert text_of(agent.trace_view(run["steps"]))
+    state = ai.run_state(run, client.get("/requirements").json())
+    assert "AI-uc14-len" in text_of(state["proposed"])
+    assert "AI-uc14-len" in text_of(state["findings"])
+    assert len(state["steps"]) == len(run["steps"])
     assert agent.status_line(run).startswith("Done")
-    (button,) = [b for b in agent.proposed_view(run).children[1].children[0].children if b.children == "Review"]
+    (button,) = ai.rule_buttons(state["proposed"], "review")
     assert button.id["rule"] == "AI-uc14-len" and button.id["version"] == 1
 
 

@@ -94,6 +94,156 @@
   }
 }
 
+/*
+ * Dash's own components (Dropdown, Checklist, and others) read these
+ * variables. Dash sets them on :root at run time, so this rule doubles the
+ * selector to win, and maps them onto the theme so both themes match.
+ */
+:root:root {
+  --Dash-Fill-Interactive-Strong: var(--color-violet-500);
+  --Dash-Fill-Interactive-Weak: color-mix(in oklab, var(--color-violet-500) 8%, transparent);
+  --Dash-Fill-Inverse-Strong: var(--jn-surface);
+  --Dash-Fill-Primary-Hover: var(--jn-raised);
+  --Dash-Fill-Primary-Active: var(--jn-raised);
+  --Dash-Fill-Disabled: var(--jn-raised);
+  --Dash-Stroke-Strong: color-mix(in oklab, var(--jn-muted) 55%, transparent);
+  --Dash-Stroke-Weak: var(--jn-line);
+  --Dash-Text-Strong: var(--jn-fg);
+  --Dash-Text-Primary: var(--jn-fg);
+  --Dash-Text-Weak: var(--jn-muted);
+  --Dash-Text-Disabled: var(--jn-muted);
+  --Dash-Shading-Strong: rgb(0 0 0 / 0.45);
+  --Dash-Shading-Weak: rgb(0 0 0 / 0.25);
+}
+
+@layer components {
+  /* The new pages' dropdowns: the same height and radius as the buttons. */
+  .dash-dropdown.jn-dropdown {
+    border-radius: var(--radius-lg);
+    background-color: var(--jn-bg);
+    font-size: var(--text-sm);
+  }
+  .dash-dropdown-content {
+    font-size: var(--text-sm);
+  }
+
+  /* A checklist with one option, drawn as a switch. */
+  .jn-switch label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    cursor: pointer;
+    user-select: none;
+  }
+  .jn-switch input[type="checkbox"] {
+    appearance: none;
+    position: relative;
+    width: 2.25rem;
+    height: 1.25rem;
+    margin: 0;
+    border-radius: 9999px;
+    background-color: var(--jn-raised);
+    border: 1px solid var(--jn-line);
+    cursor: pointer;
+    transition: background-color 150ms;
+  }
+  .jn-switch input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 0.125rem;
+    left: 0.125rem;
+    width: 0.875rem;
+    height: 0.875rem;
+    border-radius: 9999px;
+    background-color: var(--jn-fg);
+    transition: transform 150ms;
+  }
+  .jn-switch input[type="checkbox"]:checked {
+    background-color: var(--color-violet-500);
+    border-color: var(--color-violet-500);
+  }
+  .jn-switch input[type="checkbox"]:checked::after {
+    transform: translateX(1rem);
+    background-color: white;
+  }
+  .jn-switch input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--color-violet-500);
+    outline-offset: 2px;
+  }
+
+  /*
+   * Screens that keep their slice 2 controls. Tailwind's reset strips
+   * buttons, headings, and tables, so this gives them a plain, themed look.
+   */
+  .jn-legacy {
+    font-size: var(--text-sm);
+  }
+  .jn-legacy h3,
+  .jn-legacy h4 {
+    margin: 1.5rem 0 0.5rem;
+    font-weight: 600;
+  }
+  .jn-legacy h3 {
+    font-size: var(--text-base);
+  }
+  .jn-legacy button {
+    display: inline-flex;
+    align-items: center;
+    margin: 2px 0;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid var(--jn-line);
+    border-radius: var(--radius-lg);
+    background-color: var(--jn-surface);
+    color: var(--jn-fg);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .jn-legacy button:hover:not(:disabled) {
+    background-color: var(--jn-raised);
+  }
+  .jn-legacy button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .jn-legacy p {
+    color: var(--jn-muted) !important;
+  }
+  .jn-legacy table:not(.dash-spreadsheet) {
+    border-collapse: collapse;
+  }
+  .jn-legacy table:not(.dash-spreadsheet) th,
+  .jn-legacy table:not(.dash-spreadsheet) td {
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid var(--jn-line);
+    text-align: left;
+  }
+  .jn-legacy pre {
+    background-color: var(--jn-raised) !important;
+    border-radius: var(--radius-md);
+  }
+  .jn-legacy input[type="text"],
+  .jn-legacy textarea {
+    padding: 0.375rem 0.625rem;
+    border: 1px solid var(--jn-line);
+    border-radius: var(--radius-md);
+    background-color: var(--jn-bg);
+  }
+  .jn-legacy details > summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  /* The slice 2 data tables, themed. Row highlights are inline styles, so they still win. */
+  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner td,
+  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner th {
+    background-color: var(--jn-surface);
+    color: var(--jn-fg);
+    border-color: var(--jn-line);
+  }
+  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner th {
+    background-color: var(--jn-raised);
+  }
+}
+
 /* Reduced motion turns every CSS animation and transition off. */
 @media (prefers-reduced-motion: reduce) {
   *,

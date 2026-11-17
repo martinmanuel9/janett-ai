@@ -174,12 +174,11 @@ def register(app, client: ApiClient) -> None:
         Output("manual-capture", "options"),
         Output("manual-requirement", "options"),
         Output("alert", "children", allow_duplicate=True),
-        Input("tabs", "value"),
+        # Fires when the page mounts, so the choices load every time the page opens.
+        Input("manual-capture", "id"),
         prevent_initial_call="initial_duplicate",
     )
-    def options(tab):
-        if tab != "manual":
-            return no_update, no_update, no_update
+    def options(_id):
         captures, alert = _guarded(client.captures)
         if alert:
             return no_update, no_update, alert

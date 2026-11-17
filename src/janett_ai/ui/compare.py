@@ -5,6 +5,7 @@ from dash import Input, Output, dcc, html, no_update
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import _CELL, _MUTED, _field, _guarded, _render
 from janett_ai.ui.manual import NO_GROUND_TRUTH, _percent
+from janett_ai.ui.narrate import format_seconds
 
 NOT_RUN = "Not run"
 _GROUPS = [("manual", "Manual"), ("ai", "AI agent"), ("rules", "Approved rules")]
@@ -13,15 +14,6 @@ _SIDE_CELL = {**_CELL, "borderLeft": "1px solid #ccc"}
 
 
 # Pure helpers
-
-
-def format_seconds(seconds: float | None) -> str:
-    """Formats a duration as "2 min 20 s", "45 s", or "—" when unknown."""
-    if seconds is None:
-        return "—"
-    total = round(seconds)
-    minutes, rest = divmod(total, 60)
-    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
 
 
 def _side_cells(side: dict | None) -> list[html.Td]:
@@ -64,10 +56,8 @@ def comparison_table(data: dict) -> html.Div:
     return html.Div(parts)
 
 
-def render_compare(client: ApiClient, capture_id: int | None, tab: str = "compare"):
-    """Renders the table for a capture; returns `(body, alert)`. Does nothing while another tab is open."""
-    if tab != "compare":
-        return no_update, no_update
+def render_compare(client: ApiClient, capture_id: int | None):
+    """Renders the table for a capture; returns `(body, alert)`."""
     if not capture_id:
         return html.P("Choose a capture to compare.", style=_MUTED), no_update
     return _render(lambda: comparison_table(client.compare(capture_id)))
@@ -80,6 +70,7 @@ def layout() -> html.Div:
     return html.Div(
         [
             _field("Capture", dcc.Dropdown(id="compare-capture", options=[], placeholder="Select a capture")),
+            dcc.Store(id="compare-refresh", data=0),
             html.Div(id="compare-body"),
             html.H3("Approved rules run"),
             html.Button("Run approved rules", id="compare-run", n_clicks=0),
@@ -101,12 +92,11 @@ def register(app, client: ApiClient) -> None:
     @app.callback(
         Output("compare-capture", "options"),
         Output("alert", "children", allow_duplicate=True),
-        Input("tabs", "value"),
+        # Fires when the page mounts, so the choices load every time the page opens.
+        Input("compare-capture", "id"),
         prevent_initial_call="initial_duplicate",
     )
-    def options(tab):
-        if tab != "compare":
-            return no_update, no_update
+    def options(_id):
         captures, alert = _guarded(client.captures)
         if alert:
             return no_update, alert
@@ -116,9 +106,8 @@ def register(app, client: ApiClient) -> None:
         Output("compare-body", "children"),
         Output("alert", "children", allow_duplicate=True),
         Input("compare-capture", "value"),
-        Input("refresh", "data"),
-        Input("tabs", "value"),
+        Input("compare-refresh", "data"),
         prevent_initial_call="initial_duplicate",
     )
-    def body(capture_id, _refresh, tab):
-        return render_compare(client, capture_id, tab)
+    def body(capture_id, _refresh):
+        return render_compare(client, capture_id)

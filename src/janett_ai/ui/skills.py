@@ -121,14 +121,13 @@ def register(app, client: ApiClient) -> None:
         Output("skills-table", "data"),
         Output("skills-table", "selected_rows"),
         Output("alert", "children", allow_duplicate=True),
-        Input("tabs", "value"),
+        # Fires when the page mounts, so the table loads every time the page opens.
+        Input("skills-table", "id"),
         State("skills-table", "data"),
         State("skills-table", "selected_rows"),
         prevent_initial_call="initial_duplicate",
     )
-    def load_table(tab, data, selected_rows):
-        if tab != "skills":
-            return no_update, no_update, no_update
+    def load_table(_id, data, selected_rows):
         rows, alert = _guarded(client.skills)
         if alert:
             return no_update, no_update, alert

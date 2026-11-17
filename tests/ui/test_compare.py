@@ -56,19 +56,11 @@ def test_render_compare_ok():
     assert "UC1.4" in text_of(body)
 
 
-def test_render_compare_refetches_when_the_tab_opens_and_skips_other_tabs():
-    client = FakeClient(compare=_data())
-    assert compare.render_compare(client, 1, "manual") == (compare.no_update, compare.no_update)
-    assert client.calls == []
-    body, _ = compare.render_compare(client, 1, "compare")
-    assert client.calls == [("compare", (1,))] and "UC1.4" in text_of(body)
-
-
-def test_compare_body_callback_listens_to_the_tabs():
+def test_compare_body_callback_reads_only_the_compare_page():
     from janett_ai.ui import app as ui
 
     app = ui.create_dash(FakeClient())
     keys = [k for k in app.callback_map if "compare-body.children" in k]
     assert keys
     spec = app.callback_map[keys[0]]
-    assert "tabs" in [i["id"] for i in spec["inputs"]]
+    assert [i["id"] for i in spec["inputs"]] == ["compare-capture", "compare-refresh"]
