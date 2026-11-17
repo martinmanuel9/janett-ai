@@ -239,12 +239,20 @@ def review_mismatch(wizard: dict | None, capture_id: int) -> str | None:
     )
 
 
-def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id: int, status: str = "running"):
+def record_run(
+    wizard: dict | None,
+    capture_id: int,
+    requirement_id: str,
+    run_id: int,
+    status: str = "running",
+    error: str | None = None,
+):
     """Returns the wizard state with the started or replayed agent run, or `no_update` outside the wizard's AI run.
 
     The wizard follows the run you started, so a changed capture or use case carries on to **Compare**. Your
     manual review was of the old pair, so a change drops it rather than compare it against the wrong capture.
-    `status` is the run's status: a new run is running, and a replayed run may already be done or failed.
+    `status` and `error` are the run's: a new run is running, and a replayed run, or one that fails at once, may
+    already be done or failed.
     """
     if not wizard or wizard.get("step") != "run" or wizard.get("part") != "ai":
         return no_update
@@ -254,7 +262,7 @@ def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id
         **wizard,
         "run_id": run_id,
         "run_status": status,
-        "run_error": None,
+        "run_error": error,
         "capture_id": capture_id,
         "requirement_id": requirement_id,
         "review_id": review_id,

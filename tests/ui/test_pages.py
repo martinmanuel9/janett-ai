@@ -183,8 +183,13 @@ def test_ai_page_tells_the_wizard_how_its_run_went():
     """The page records its run's outcome, even a run that failed before the page first loaded it."""
     failed = _run(id=5, status="failed", error="connection refused", steps=[])
     page = ai.layout(_page_client(agent_run=failed, agent_runs=[]), run_id="5")
-    (outcome,) = [s.data for s in _find(page, "Store") if s.id == "agent-run-outcome"]
-    assert outcome == {"id": 5, "status": "failed", "error": "connection refused"}
+    # Dash doesn't call `follow_run` for a page's first render, so the outcome starts empty and the first poll sets it,
+    # even when the run has already ended.
+    (outcome,) = [s for s in _find(page, "Store") if s.id == "agent-run-outcome"]
+    assert getattr(outcome, "data", None) is None
+    (poll,) = [i for i in _find(page, "Interval") if i.id == "agent-poll"]
+    assert poll.disabled is False
+    assert ai.run_outcome(failed) == {"id": 5, "status": "failed", "error": "connection refused"}
     assert ai.run_outcome(None) is None
     app = ui.create_dash(_page_client(agent_runs=[]))
     (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "follow_run"]
@@ -710,6 +715,9 @@ def test_wizard_records_the_review_and_the_run():
     recorded = wz.record_run(ai_run, 9, "UC1.4", 5)
     assert recorded["run_id"] == 5 and recorded["review_id"] == 4
     assert wz.record_run(manual_run, 9, "UC1.4", 5) is nc.no_update
+    # A run that fails at once is recorded as failed, with its error.
+    failed = wz.record_run(ai_run, 9, "UC1.4", 5, "failed", "connection refused")
+    assert failed["run_status"] == "failed" and failed["run_error"] == "connection refused"
 
 
 def test_guided_banner_follows_the_runs_outcome():

@@ -167,6 +167,24 @@ def page(browser, ui_url, context_options, theme):
     assert problems == []
 
 
+@pytest.fixture(autouse=True)
+def no_run_outlives_its_test(api_url):
+    """Waits after each test until no agent run is still going, so the next test can start one.
+
+    The timeline shows "Finished" when the controller ends, but the observer and critic keep the run going after
+    that, and the API allows one run at a time.
+    """
+    yield
+    deadline = time.monotonic() + 60
+    while True:
+        runs = httpx.get(f"{api_url}/agent-runs", headers={"X-API-Key": API_KEY}, timeout=5).json()
+        running = [run["id"] for run in runs if run["status"] == "running"]
+        if not running:
+            return
+        assert time.monotonic() < deadline, f"agent runs {running} are still running after the test"
+        time.sleep(0.2)
+
+
 def assert_no_dash_errors(page) -> None:
     """Fails when the dev tools show a callback or front-end error."""
     errors = page.locator(DASH_ERRORS)

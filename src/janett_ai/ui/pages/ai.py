@@ -296,14 +296,15 @@ def layout(
             _controls(options, run, history, state["running"], preselect),
             run_view(state),
             dcc.Store(id="agent-run-id", data=run["id"] if run else None),
-            # How the run stands. A guided check follows it, so its banner knows when the run fails or ends.
-            dcc.Store(id="agent-run-outcome", data=run_outcome(run)),
+            # How the run stands. A guided check follows it, so its banner knows when the run fails or ends. It starts
+            # empty: Dash doesn't call `follow_run` for a page's first render, so the first poll sets it.
+            dcc.Store(id="agent-run-outcome"),
             dcc.Store(id="agent-tick", data=0),
             dcc.Store(id="agent-stopping"),  # ID of the run that Stop asked to stop
             dcc.Store(id="ai-selected", data=0),
             dcc.Store(id="ai-requirements", data=options["requirement_rows"]),
             dcc.Store(id="ai-capture-protocols", data=options["protocols"]),
-            dcc.Interval(id="agent-poll", interval=1000, disabled=not state["running"]),
+            dcc.Interval(id="agent-poll", interval=1000, disabled=run is None),
             inspector_panel("ai"),
             citation_panel("ai-cite"),
         ],
@@ -378,8 +379,11 @@ def register(app, client: ApiClient) -> None:
         run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think), budget, rounds, critic)
         if alert:
             return no_update, alert, no_update
-        # A guided check records the run, so the banner's Next step turns on.
-        return run_url(run_id), None, record_run(wizard, capture_id, requirement_id, run_id)
+        # A guided check records the run, so the banner's Next step turns on. A run that fails at once, such as one
+        # for a model that isn't reachable, can end before the page follows it, so record its status as it is now.
+        run, _ = _guarded(lambda: client.agent_run(run_id))
+        status, error = (run["status"], run.get("error")) if run else ("running", None)
+        return run_url(run_id), None, record_run(wizard, capture_id, requirement_id, run_id, status, error)
 
     @app.callback(
         Output("ai-url", "href", allow_duplicate=True),
