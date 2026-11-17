@@ -113,12 +113,23 @@ def test_flags_show_as_chips():
 def test_resume_review_reloads_the_packets_of_a_review_in_progress():
     data = {"rows": [{"index": 0, "pdu_type": 1}], "truncated": False}
     client = FakeClient(packets=data)
-    rows, text, alert = manual.resume_review(client, {"capture_id": 3, "start": 1.0}, [])
+    rows, text, alert, session, flags = manual.resume_review(client, {"capture_id": 3, "start": 1.0}, [], 3)
     assert rows == [{"index": 0, "pdu_type": 1}] and text == "" and alert is manual.no_update
+    # The picker shows the same capture, so the review in progress carries on.
+    assert session is manual.no_update and flags is manual.no_update
     assert client.calls == [("packets", (3,))]
 
 
 def test_resume_review_leaves_a_loaded_or_missing_review_alone():
-    assert manual.resume_review(FakeClient(), None, []) == (manual.no_update,) * 3
+    assert manual.resume_review(FakeClient(), None, []) == (manual.no_update,) * 5
     loaded = [{"index": 0}]
-    assert manual.resume_review(FakeClient(), {"capture_id": 3, "start": 1.0}, loaded) == (manual.no_update,) * 3
+    assert manual.resume_review(FakeClient(), {"capture_id": 3, "start": 1.0}, loaded) == (manual.no_update,) * 5
+
+
+def test_resume_review_drops_a_review_of_another_capture():
+    """The wizard opened the page for a new capture: the old review clears instead of loading the old packets."""
+    client = FakeClient()
+    rows, text, alert, session, flags = manual.resume_review(client, {"capture_id": 3, "start": 1.0}, [], 7)
+    assert client.calls == []
+    assert (rows, text, session, flags) == ([], "", None, [])
+    assert alert is manual.no_update

@@ -5,13 +5,8 @@ existing pages in guided mode: **Run** opens Manual review, AI analysis, or both
 agent run; and **Compare** opens Compare. A banner in the shell shows the wizard's progress on those pages, with
 **Back** and **Next step**.
 
-The wizard state lives in the shell's session store `wizard`, so it survives page changes. It holds
-`{capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
-**Run** you're on), `source` (where the capture comes from), and `hello_for` (the use case whose hello world
-the wizard created).
+The state machine and the banner live in `janett_ai.ui.wizard`.
 """
-
-from urllib.parse import urlencode
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
@@ -29,24 +24,22 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import empty_note
+from janett_ai.ui.wizard import (
+    HIDDEN,
+    MODES,
+    ON_NEW,
+    can_advance,
+    done_steps,
+    go_to,
+    new_state,
+    next_step,
+    prev_step,
+    stepper_props,
+    stepper_steps,
+    url_for,
+)
 from janett_ui import Stepper
 
-STEPS = [
-    {"id": "capture", "label": "Capture"},
-    {"id": "usecase", "label": "Use case"},
-    {"id": "mode", "label": "Mode"},
-    {"id": "run", "label": "Run"},
-    {"id": "review", "label": "Review"},
-    {"id": "compare", "label": "Compare"},
-]
-_STEP_IDS = [s["id"] for s in STEPS]
-_ON_NEW = ("capture", "usecase", "mode")
-
-MODES = {
-    "manual": ("Manual", "You go through the packets and flag the ones that break the use case."),
-    "ai": ("AI", "The agent investigates the capture and proposes rules. You approve the ones you trust."),
-    "both": ("Both", "You review by hand first, then the agent runs. Compare shows how you did side by side."),
-}
 SOURCES = {
     "hello": ("Hello world", "A small capture with one planted fault for the use case you pick next. Recommended."),
     "existing": ("Existing capture", "A capture you uploaded or generated earlier."),
@@ -70,166 +63,7 @@ NO_SKILL = "No approved skill yet, so the agent can't run on it."
 GENERATE_FIRST = "Choose at least one fault, and then select Generate capture."
 
 
-# Pure helpers: the wizard's state machine
-
-
-def new_state(
-    capture_id: int | None = None, requirement_id: str | None = None, mode: str | None = None, step: str | None = None
-) -> dict:
-    """Builds a fresh wizard state. Without `step`, it starts at the first step that still needs a choice."""
-    if step not in _ON_NEW:
-        step = "mode" if capture_id and requirement_id else "usecase" if capture_id else "capture"
-    return {
-        "capture_id": capture_id,
-        "requirement_id": requirement_id,
-        "mode": mode if mode in MODES else None,
-        "run_id": None,
-        "review_id": None,
-        "step": step,
-        "part": None,
-        "source": "existing" if capture_id else "hello",
-        "hello_for": None,
-    }
-
-
-def stops(mode: str | None) -> list[tuple[str, str | None]]:
-    """Lists the wizard's stops as `(step, part)`. With **Both**, **Run** has two stops: manual, then AI."""
-    tail = {
-        "manual": [("run", "manual"), ("compare", None)],
-        "ai": [("run", "ai"), ("review", None), ("compare", None)],
-        "both": [("run", "manual"), ("run", "ai"), ("review", None), ("compare", None)],
-    }.get(mode or "", [])
-    return [(step, None) for step in _ON_NEW] + tail
-
-
-def _position(state: dict) -> int:
-    path = stops(state.get("mode"))
-    here = (state.get("step"), state.get("part"))
-    if here in path:
-        return path.index(here)
-    return next((i for i, (step, _) in enumerate(path) if step == state.get("step")), 0)
-
-
-def _at(state: dict, index: int) -> dict:
-    step, part = stops(state.get("mode"))[index]
-    return {**state, "step": step, "part": part}
-
-
-def next_step(state: dict) -> dict:
-    """Returns the state at the next stop, or the same state at the last stop or before a mode is chosen."""
-    index = _position(state)
-    return _at(state, index + 1) if index + 1 < len(stops(state.get("mode"))) else dict(state)
-
-
-def prev_step(state: dict) -> dict:
-    """Returns the state at the previous stop, or the same state at the first stop."""
-    index = _position(state)
-    return _at(state, index - 1) if index > 0 else dict(state)
-
-
-def go_to(state: dict, step: str) -> dict:
-    """Returns the state at the first stop of `step`, or the same state when the mode has no such step."""
-    path = stops(state.get("mode"))
-    index = next((i for i, (s, _) in enumerate(path) if s == step), None)
-    return dict(state) if index is None else _at(state, index)
-
-
-def can_advance(state: dict, step: str) -> bool:
-    """Says whether `step` has what it needs to move on. **Run** checks the half that `state["part"]` names."""
-    if step == "capture":
-        return state.get("source") == "hello" or state.get("capture_id") is not None
-    if step == "usecase":
-        return bool(state.get("requirement_id"))
-    if step == "mode":
-        return state.get("mode") in MODES and bool(state.get("capture_id")) and bool(state.get("requirement_id"))
-    if step == "run":
-        return state.get("review_id" if state.get("part") == "manual" else "run_id") is not None
-    if step == "review":
-        return state.get("run_id") is not None
-    return step == "compare"
-
-
-def stepper_steps(mode: str | None) -> list[dict]:
-    """Returns the steps the stepper shows. Manual mode has no agent rules, so it has no **Review**."""
-    return [s for s in STEPS if not (mode == "manual" and s["id"] == "review")]
-
-
-def done_steps(state: dict) -> list[str]:
-    """Lists the steps before the current one, which the stepper marks done."""
-    here = state.get("step")
-    done = []
-    for step, _ in stops(state.get("mode"))[: _position(state)]:
-        if step != here and step not in done:
-            done.append(step)
-    return done
-
-
-def _query(state: dict, **extra) -> str:
-    pairs = {"capture": state.get("capture_id"), "usecase": state.get("requirement_id"), **extra}
-    return urlencode({k: v for k, v in pairs.items() if v is not None})
-
-
-def url_for(state: dict) -> str:
-    """Returns the page URL of the state's stop."""
-    step, part = state.get("step"), state.get("part")
-    if step in _ON_NEW:
-        return "/new?" + _query(state, mode=state.get("mode"), step=step)
-    if step == "run" and part == "manual":
-        return "/manual?" + _query(state)
-    if step in ("run", "review"):
-        return f"/runs/{state['run_id']}" if state.get("run_id") else "/ai?" + _query(state)
-    return "/compare?" + _query(state)
-
-
-def banner_page(state: dict | None) -> str | None:
-    """Names the page whose guided banner the state shows: `manual`, `ai`, `compare`, or None."""
-    if not state:
-        return None
-    step = state.get("step")
-    if step == "run":
-        return "manual" if state.get("part") == "manual" else "ai"
-    return {"review": "ai", "compare": "compare"}.get(step)
-
-
-def banner_text(state: dict) -> str:
-    """Tells you what to do on the current stop."""
-    req, step, part = state.get("requirement_id"), state.get("step"), state.get("part")
-    if step == "run" and part == "manual":
-        then = "the AI analysis" if state.get("mode") == "both" else "Compare"
-        if state.get("review_id") is not None:
-            return f"Review submitted. Select Next step to go on to {then}."
-        return f"Select Start review, flag the packets that break {req}, and then select Submit review."
-    if step == "run":
-        if state.get("run_id") is not None:
-            return "The agent is on it. Follow its steps below, then select Next step to review its rules."
-        return f"Select Run agent. The agent investigates the capture for {req}, and each step appears below."
-    if step == "review":
-        return "Under Proposed rules, approve the rules you trust. Code runs only the rules you approve."
-    return (
-        "Here you, the agent, and the approved rules sit side by side."
-        " Select Run approved rules to score the rules too, and then select Finish."
-    )
-
-
-def next_label(state: dict) -> str:
-    return "Finish" if state.get("step") == "compare" else "Next step"
-
-
-def record_review(wizard: dict | None, capture_id: int, review_id: int):
-    """Returns the wizard state with your submitted review, or `no_update` outside the wizard's manual run."""
-    if not wizard or wizard.get("step") != "run" or wizard.get("part") != "manual":
-        return no_update
-    return {**wizard, "review_id": review_id, "capture_id": capture_id}
-
-
-def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id: int):
-    """Returns the wizard state with the started agent run, or `no_update` outside the wizard's AI run.
-
-    The wizard follows the run you started, so a changed capture or use case carries on to **Compare**.
-    """
-    if not wizard or wizard.get("step") != "run" or wizard.get("part") != "ai":
-        return no_update
-    return {**wizard, "run_id": run_id, "capture_id": capture_id, "requirement_id": requirement_id}
+# Pure helpers for /new
 
 
 def choose(state: dict, kind: str, value) -> dict:
@@ -277,9 +111,9 @@ def update(
 ):
     """Applies one action on `/new`. Returns `(state, data, alert, wizard, href)`; unchanged parts are `no_update`.
 
-    `trigger` is the triggering component's ID and `value` its new value; `picked` is the capture dropdown's value. **Next** on **Use case** creates the
-    hello world when that's the source. **Next** on **Mode** starts the guided run: it saves the state to the
-    shell's `wizard` store and opens the run's page.
+    `trigger` is the triggering component's ID and `value` its new value; `picked` is the capture dropdown's
+    value. **Next** on **Use case** creates the hello world when that's the source. **Next** on **Mode** starts
+    the guided run: it saves the state to the shell's `wizard` store and opens the run's page.
     """
     unchanged = (no_update,) * 5
     kind = trigger.get("type") if isinstance(trigger, dict) else trigger
@@ -320,7 +154,7 @@ def update(
         state = {**state, "capture_id": capture["id"], "hello_for": state["requirement_id"]}
         return next_step(state), data, None, no_update, no_update
     following = next_step(state)
-    if following["step"] in _ON_NEW:
+    if following["step"] in ON_NEW:
         return following, no_update, no_update, no_update, no_update
     started = {**following, "run_id": None, "review_id": None}
     return no_update, no_update, None, started, url_for(started)
@@ -335,7 +169,6 @@ _CHOICE = (
 )
 CHOICE_IDLE = _CHOICE + " border-line hover:border-violet-500/50 enabled:hover:bg-raised"
 CHOICE_ON = _CHOICE + " border-violet-500 bg-violet-500/5 ring-2 ring-violet-500/30"
-_HIDDEN = "hidden"
 
 
 def _choice_button(ident: dict, title: str, text: str, extra: list | None = None) -> html.Button:
@@ -359,7 +192,7 @@ def _panel(ident: str, title: str, hint: str, body: list) -> html.Section:
             html.Div(body, className="mt-4"),
         ],
         id=ident,
-        className=_HIDDEN,
+        className=HIDDEN,
     )
 
 
@@ -390,7 +223,7 @@ def _capture_panel(captures: list[dict]) -> html.Section:
                     ),
                 ],
                 id="new-existing",
-                className=_HIDDEN,
+                className=HIDDEN,
             ),
             html.Div(
                 [
@@ -399,7 +232,7 @@ def _capture_panel(captures: list[dict]) -> html.Section:
                     html.Button("Generate capture", id="new-generate", n_clicks=0, className=BUTTON_PRIMARY + " mt-4"),
                 ],
                 id="new-generate-box",
-                className=_HIDDEN,
+                className=HIDDEN,
             ),
         ],
     )
@@ -642,10 +475,10 @@ def view(state: dict, data: dict, outputs: dict) -> dict:
         "steps": stepper_steps(state.get("mode")),
         "active": step,
         "done": done_steps(state),
-        "panels": [_HIDDEN if step != s else "" for s in _ON_NEW],
+        "panels": [HIDDEN if step != s else "" for s in ON_NEW],
         "sources": [CHOICE_ON if i["source"] == state.get("source") else CHOICE_IDLE for i in outputs["sources"]],
-        "existing": "mt-5" if state.get("source") == "existing" else _HIDDEN,
-        "generate": "mt-5" if state.get("source") == "generate" else _HIDDEN,
+        "existing": "mt-5" if state.get("source") == "existing" else HIDDEN,
+        "generate": "mt-5" if state.get("source") == "generate" else HIDDEN,
         "usecases": [
             CHOICE_ON if i["req"] == state.get("requirement_id") else CHOICE_IDLE for i in outputs["usecases"]
         ],
@@ -660,105 +493,7 @@ def view(state: dict, data: dict, outputs: dict) -> dict:
     }
 
 
-# The shell's guided banner
-
-
-def banner() -> html.Div:
-    """Builds the guided banner that the shell shows above Manual review, AI analysis, and Compare."""
-    return html.Div(
-        [
-            dcc.Location(id="wizard-url", refresh="callback-nav"),
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Span(
-                                "Guided check",
-                                className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-semibold"
-                                " text-violet-700 dark:text-violet-300",
-                            ),
-                            html.P(id="wizard-text", className="text-sm text-fg"),
-                        ],
-                        className="flex flex-wrap items-center gap-3",
-                    ),
-                    html.Div(
-                        [
-                            html.Button(
-                                "Leave guided mode",
-                                id="wizard-exit",
-                                n_clicks=0,
-                                className=BUTTON + " border-transparent shadow-none",
-                            ),
-                            html.Button(
-                                [icon("arrow", "size-3.5 rotate-180"), "Back"],
-                                id="wizard-back",
-                                n_clicks=0,
-                                className=BUTTON,
-                            ),
-                            html.Button("Next step", id="wizard-next", n_clicks=0, className=BUTTON_PRIMARY),
-                        ],
-                        className="flex flex-wrap items-center gap-2",
-                    ),
-                ],
-                className="flex flex-wrap items-center justify-between gap-3",
-            ),
-            Stepper(id="wizard-stepper", steps=STEPS, active=None, done=[], className="mt-4"),
-        ],
-        id="wizard-banner",
-        className=_HIDDEN,
-    )
-
-
-BANNER_ON = "mb-6 rounded-xl border border-violet-500/40 bg-violet-500/5 px-5 py-4 shadow-sm"
-
-
-def banner_props(pathname: str | None, state: dict | None) -> tuple:
-    """Returns `(className, steps, active, done, text, next label, next disabled)` for the guided banner."""
-    from janett_ai.ui.shell import page_of
-
-    page = banner_page(state)
-    if page is None or page_of(pathname) != page:
-        return _HIDDEN, no_update, no_update, no_update, no_update, no_update, no_update
-    return (
-        BANNER_ON,
-        stepper_steps(state.get("mode")),
-        state["step"],
-        done_steps(state),
-        banner_text(state),
-        next_label(state),
-        not can_advance(state, state["step"]),
-    )
-
-
-def banner_action(state: dict | None, trigger: str, value, here: str):
-    """Moves the wizard from the banner. Returns `(wizard, href)`; `here` is the current path and query."""
-    if not state:
-        return no_update, no_update
-    if trigger == "wizard-exit" or (trigger == "wizard-next" and state.get("step") == "compare"):
-        return None, no_update
-    if trigger == "wizard-next":
-        if not can_advance(state, state["step"]):
-            return no_update, no_update
-        moved = next_step(state)
-    elif trigger == "wizard-back":
-        moved = prev_step(state)
-    elif trigger == "wizard-stepper":
-        if value == state["step"] or value not in done_steps(state):
-            return no_update, no_update
-        moved = go_to(state, value)
-    else:
-        return no_update, no_update
-    href = url_for(moved)
-    # The run's page keeps the query string it opened with, so a bare path that matches it is the same page.
-    return moved, (no_update if href in (here, here.split("?", 1)[0]) else href)
-
-
 # Wiring
-
-
-def stepper_props(state: dict) -> tuple[list[dict], str, list[str]]:
-    """Returns the stepper's `(steps, active, done)` for a state."""
-    return stepper_steps(state.get("mode")), state["step"], done_steps(state)
 
 
 def register(app, client: ApiClient) -> None:
@@ -841,48 +576,3 @@ def register(app, client: ApiClient) -> None:
             v["next_off"],
             v["back_off"],
         )
-
-
-def banner_update(trigger, active, state: dict | None, pathname: str | None, search: str | None) -> tuple:
-    """Handles every banner event. Returns `(wizard, href, *banner props)`.
-
-    A move recomputes the banner for the page it opens, so the banner doesn't blink off on the way.
-    """
-    wizard, href = no_update, no_update
-    if trigger in ("wizard-next", "wizard-back", "wizard-exit", "wizard-stepper"):
-        wizard, href = banner_action(state, trigger, active, (pathname or "") + (search or ""))
-    shown = state if wizard is no_update else wizard
-    path = href.split("?", 1)[0] if isinstance(href, str) else pathname
-    return wizard, href, *banner_props(path, shown)
-
-
-def register_banner(app) -> None:
-    """Wires the shell's guided banner. Its one callback reads shell components only.
-
-    It both reads the stepper's clicks and sets the stepper, so it is one callback: two would form a cycle.
-    """
-
-    @app.callback(
-        Output("wizard", "data"),
-        Output("wizard-url", "href"),
-        Output("wizard-banner", "className"),
-        Output("wizard-stepper", "steps"),
-        Output("wizard-stepper", "active"),
-        Output("wizard-stepper", "done"),
-        Output("wizard-text", "children"),
-        Output("wizard-next", "children"),
-        Output("wizard-next", "disabled"),
-        Input("url", "pathname"),
-        Input("wizard", "data"),
-        Input("wizard-next", "n_clicks"),
-        Input("wizard-back", "n_clicks"),
-        Input("wizard-exit", "n_clicks"),
-        Input("wizard-stepper", "active"),
-        State("url", "search"),
-    )
-    def guide(pathname, state, _next, _back, _exit, active, search):
-        trigger = ctx.triggered_id
-        clicked = ctx.triggered and ctx.triggered[0]["value"]
-        if trigger in ("wizard-next", "wizard-back", "wizard-exit") and not clicked:
-            trigger = None
-        return banner_update(trigger, active, state, pathname, search)

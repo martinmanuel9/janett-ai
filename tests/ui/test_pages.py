@@ -4,9 +4,11 @@ import dash
 
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import app as ui
-from janett_ai.ui import narrate, shell
+from janett_ai.ui import common, narrate, shell
+from janett_ai.ui import wizard as wz
 from janett_ai.ui.client import ApiError
 from janett_ai.ui.pages import ai, ai_views
+from janett_ai.ui.pages import new_check as nc
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import FakeClient, text_of
@@ -45,6 +47,7 @@ def test_sidebar_order():
 
 
 def test_page_of_maps_paths():
+    assert shell.page_of is common.page_of
     assert shell.page_of("/") == "home"
     assert shell.page_of("/ai") == "ai"
     assert shell.page_of("/runs/4") == "ai"
@@ -182,7 +185,7 @@ def test_start_and_replay_go_to_the_run_url():
     app = ui.create_dash(_page_client(agent_runs=[]))
     for name in ("run_agent", "replay"):
         keys = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == name]
-        assert keys and "ai-url.pathname" in keys[0], name
+        assert keys and "ai-url.href" in keys[0], name
     assert ai.run_url(7) == "/runs/7"
 
 
@@ -466,21 +469,17 @@ def test_home_empty_states_and_errors():
 
 
 def _wizard(**over) -> dict:
-    from janett_ai.ui.pages import new_check
-
-    return {**new_check.new_state(9, "UC1.4", "both", "mode"), **over}
+    return {**wz.new_state(9, "UC1.4", "both", "mode"), **over}
 
 
 def test_wizard_walks_every_stop_for_both():
-    from janett_ai.ui.pages import new_check as nc
-
-    state = nc.new_state()
+    state = wz.new_state()
     assert state["step"] == "capture" and state["source"] == "hello"
     seen = []
     state = {**state, "capture_id": 9, "requirement_id": "UC1.4", "mode": "both"}
     for _ in range(8):
         seen.append((state["step"], state["part"]))
-        state = nc.next_step(state)
+        state = wz.next_step(state)
     assert seen[:7] == [
         ("capture", None),
         ("usecase", None),
@@ -492,56 +491,50 @@ def test_wizard_walks_every_stop_for_both():
     ]
     # The last stop stays put, and back walks the same path in reverse.
     assert (state["step"], state["part"]) == ("compare", None)
-    assert nc.prev_step(nc.prev_step(state))["part"] == "ai"
-    assert nc.prev_step(nc.new_state())["step"] == "capture"
+    assert wz.prev_step(wz.prev_step(state))["part"] == "ai"
+    assert wz.prev_step(wz.new_state())["step"] == "capture"
 
 
 def test_wizard_stops_follow_the_mode():
-    from janett_ai.ui.pages import new_check as nc
-
-    assert [s for s, _ in nc.stops("manual")] == ["capture", "usecase", "mode", "run", "compare"]
-    assert [s for s, _ in nc.stops("ai")] == ["capture", "usecase", "mode", "run", "review", "compare"]
+    assert [s for s, _ in wz.stops("manual")] == ["capture", "usecase", "mode", "run", "compare"]
+    assert [s for s, _ in wz.stops("ai")] == ["capture", "usecase", "mode", "run", "review", "compare"]
     # Without a mode, the wizard can't go past Mode.
-    assert nc.next_step(nc.new_state(9, "UC1.4", step="mode"))["step"] == "mode"
-    assert [s["id"] for s in nc.stepper_steps("manual")] == ["capture", "usecase", "mode", "run", "compare"]
-    assert len(nc.stepper_steps("both")) == 6
+    assert wz.next_step(wz.new_state(9, "UC1.4", step="mode"))["step"] == "mode"
+    assert [s["id"] for s in wz.stepper_steps("manual")] == ["capture", "usecase", "mode", "run", "compare"]
+    assert len(wz.stepper_steps("both")) == 6
 
 
 def test_wizard_can_advance_needs_each_steps_choice():
-    from janett_ai.ui.pages import new_check as nc
-
-    fresh = nc.new_state()
+    fresh = wz.new_state()
     # A hello world is the default capture: it's made once the use case is known.
-    assert nc.can_advance(fresh, "capture")
-    assert not nc.can_advance({**fresh, "source": "existing"}, "capture")
-    assert nc.can_advance({**fresh, "source": "existing", "capture_id": 3}, "capture")
-    assert not nc.can_advance(fresh, "usecase") and nc.can_advance({**fresh, "requirement_id": "UC1.4"}, "usecase")
-    assert not nc.can_advance(nc.new_state(9, "UC1.4"), "mode")
-    assert nc.can_advance(nc.new_state(9, "UC1.4", "ai"), "mode")
-    assert not nc.can_advance(nc.new_state(None, "UC1.4", "ai"), "mode")
+    assert wz.can_advance(fresh, "capture")
+    assert not wz.can_advance({**fresh, "source": "existing"}, "capture")
+    assert wz.can_advance({**fresh, "source": "existing", "capture_id": 3}, "capture")
+    assert not wz.can_advance(fresh, "usecase") and wz.can_advance({**fresh, "requirement_id": "UC1.4"}, "usecase")
+    assert not wz.can_advance(wz.new_state(9, "UC1.4"), "mode")
+    assert wz.can_advance(wz.new_state(9, "UC1.4", "ai"), "mode")
+    assert not wz.can_advance(wz.new_state(None, "UC1.4", "ai"), "mode")
     manual_run = _wizard(step="run", part="manual")
-    assert not nc.can_advance(manual_run, "run") and nc.can_advance({**manual_run, "review_id": 4}, "run")
+    assert not wz.can_advance(manual_run, "run") and wz.can_advance({**manual_run, "review_id": 4}, "run")
     ai_run = _wizard(step="run", part="ai", review_id=4)
-    assert not nc.can_advance(ai_run, "run") and nc.can_advance({**ai_run, "run_id": 5}, "run")
-    assert not nc.can_advance(_wizard(step="review"), "review")
-    assert nc.can_advance(_wizard(step="review", run_id=5), "review")
-    assert nc.can_advance(_wizard(step="compare"), "compare")
+    assert not wz.can_advance(ai_run, "run") and wz.can_advance({**ai_run, "run_id": 5}, "run")
+    assert not wz.can_advance(_wizard(step="review"), "review")
+    assert wz.can_advance(_wizard(step="review", run_id=5), "review")
+    assert wz.can_advance(_wizard(step="compare"), "compare")
 
 
 def test_wizard_urls_and_banner_pages():
-    from janett_ai.ui.pages import new_check as nc
-
-    assert nc.url_for(_wizard()) == "/new?capture=9&usecase=UC1.4&mode=both&step=mode"
-    assert nc.url_for(_wizard(step="run", part="manual")) == "/manual?capture=9&usecase=UC1.4"
-    assert nc.url_for(_wizard(step="run", part="ai")) == "/ai?capture=9&usecase=UC1.4"
-    assert nc.url_for(_wizard(step="review", run_id=5)) == "/runs/5"
-    assert nc.url_for(_wizard(step="compare")) == "/compare?capture=9&usecase=UC1.4"
-    assert nc.banner_page(None) is None and nc.banner_page(_wizard()) is None
-    assert nc.banner_page(_wizard(step="run", part="manual")) == "manual"
-    assert nc.banner_page(_wizard(step="review")) == "ai"
-    assert nc.banner_page(_wizard(step="compare")) == "compare"
-    assert nc.done_steps(_wizard(step="run", part="ai")) == ["capture", "usecase", "mode"]
-    assert nc.done_steps(_wizard(step="review")) == ["capture", "usecase", "mode", "run"]
+    assert wz.url_for(_wizard()) == "/new?capture=9&usecase=UC1.4&mode=both&step=mode"
+    assert wz.url_for(_wizard(step="run", part="manual")) == "/manual?capture=9&usecase=UC1.4"
+    assert wz.url_for(_wizard(step="run", part="ai")) == "/ai?capture=9&usecase=UC1.4"
+    assert wz.url_for(_wizard(step="review", run_id=5)) == "/runs/5"
+    assert wz.url_for(_wizard(step="compare")) == "/compare?capture=9&usecase=UC1.4"
+    assert wz.banner_page(None) is None and wz.banner_page(_wizard()) is None
+    assert wz.banner_page(_wizard(step="run", part="manual")) == "manual"
+    assert wz.banner_page(_wizard(step="review")) == "ai"
+    assert wz.banner_page(_wizard(step="compare")) == "compare"
+    assert wz.done_steps(_wizard(step="run", part="ai")) == ["capture", "usecase", "mode"]
+    assert wz.done_steps(_wizard(step="review")) == ["capture", "usecase", "mode", "run"]
 
 
 SKILLS = [
@@ -561,8 +554,6 @@ def _new_client(**over):
 
 
 def test_new_check_opens_at_mode_from_try_it():
-    from janett_ai.ui.pages import new_check as nc
-
     page = nc.layout(_new_client(), capture="9", usecase="UC1.4", step="mode")
     (state,) = [s.data for s in _find(page, "Store") if s.id == "new-state"]
     assert state["step"] == "mode" and state["capture_id"] == 9 and state["source"] == "existing"
@@ -580,32 +571,28 @@ def test_new_check_opens_at_mode_from_try_it():
 
 
 def test_new_check_starts_at_capture_and_survives_api_errors():
-    from janett_ai.ui.pages import new_check as nc
-
     page = nc.layout(_new_client(skills=ApiError(0, "could not reach the API")))
     (stepper,) = _find(page, "Stepper")
     assert stepper.active == "capture" and stepper.done == []
     assert "could not reach the API" in text_of(page)
-    assert nc.new_state(9)["step"] == "usecase"
-    assert nc.new_state(step="nonsense")["step"] == "capture"
+    assert wz.new_state(9)["step"] == "usecase"
+    assert wz.new_state(step="nonsense")["step"] == "capture"
 
 
 def test_new_check_view_highlights_choices_and_hides_other_steps():
-    from janett_ai.ui.pages import new_check as nc
-
     data = {"captures": [], "requirements": WIZARD_REQUIREMENTS}
     ids = {
         "sources": [{"source": s} for s in nc.SOURCES],
         "usecases": [{"req": r["id"]} for r in WIZARD_REQUIREMENTS],
-        "modes": [{"mode": m} for m in nc.MODES],
+        "modes": [{"mode": m} for m in wz.MODES],
     }
-    view = nc.view({**nc.new_state(), "step": "usecase", "requirement_id": "UC1.4"}, data, ids)
+    view = nc.view({**wz.new_state(), "step": "usecase", "requirement_id": "UC1.4"}, data, ids)
     assert view["panels"] == ["hidden", "", "hidden"]
     assert view["usecases"][1] == nc.CHOICE_ON and view["usecases"][0] == nc.CHOICE_IDLE
     # With a hello world as the source, a use case without one can't be picked.
     assert view["usecases_off"] == [False, False, True]
     assert view["next_off"] is False and view["back_off"] is False
-    first = nc.view(nc.new_state(), data, ids)
+    first = nc.view(wz.new_state(), data, ids)
     assert first["sources"][0] == nc.CHOICE_ON and first["back_off"] is True
     assert "Start" in text_of(html_div(nc.view(_wizard(), data, ids)["next"]))
 
@@ -615,11 +602,9 @@ def html_div(children):
 
 
 def test_new_check_next_on_use_case_makes_the_hello_world():
-    from janett_ai.ui.pages import new_check as nc
-
     # The create call returns no name, so the captures reload for the summary.
     client = FakeClient(hello_world={"id": 12, "datagrams": 10}, captures=[{"id": 12, "name": "Hello world: UC1.4"}])
-    state = {**nc.new_state(), "step": "usecase", "requirement_id": "UC1.4"}
+    state = {**wz.new_state(), "step": "usecase", "requirement_id": "UC1.4"}
     new, data, alert, wizard, _ = nc.update(client, state, {"captures": []}, "new-next", 1, [])
     assert [c[0] for c in client.calls] == ["hello_world", "captures"]
     assert data["captures"] == [{"id": 12, "name": "Hello world: UC1.4"}]
@@ -637,8 +622,6 @@ def test_new_check_next_on_use_case_makes_the_hello_world():
 
 
 def test_new_check_start_saves_the_wizard_and_opens_the_run():
-    from janett_ai.ui.pages import new_check as nc
-
     new, _, alert, wizard, href = nc.update(FakeClient(), _wizard(), {}, "new-next", 1, [])
     assert new is nc.no_update and alert is None
     assert (wizard["step"], wizard["part"], wizard["mode"]) == ("run", "manual", "both")
@@ -650,9 +633,7 @@ def test_new_check_start_saves_the_wizard_and_opens_the_run():
 
 
 def test_new_check_choices_generate_and_stepper():
-    from janett_ai.ui.pages import new_check as nc
-
-    state = nc.new_state()
+    state = wz.new_state()
     picked, *_ = nc.update(FakeClient(), state, {}, {"type": "new-source", "source": "existing"}, 1, [], 9)
     assert picked["source"] == "existing" and picked["capture_id"] == 9
     chosen, *_ = nc.update(FakeClient(), state, {}, "new-capture", 4, [])
@@ -675,49 +656,56 @@ def test_new_check_choices_generate_and_stepper():
 
 
 def test_wizard_records_the_review_and_the_run():
-    from janett_ai.ui.pages import new_check as nc
-
     manual_run = _wizard(step="run", part="manual")
-    assert nc.record_review(manual_run, 9, 4)["review_id"] == 4
-    assert nc.record_review(None, 9, 4) is nc.no_update
-    assert nc.record_review(_wizard(step="run", part="ai"), 9, 4) is nc.no_update
-    recorded = nc.record_run(_wizard(step="run", part="ai"), 9, "UC1.4", 5)
-    assert recorded["run_id"] == 5
-    assert nc.record_run(manual_run, 9, "UC1.4", 5) is nc.no_update
+    assert wz.record_review(manual_run, 9, 4)["review_id"] == 4
+    assert wz.record_review(None, 9, 4) is nc.no_update
+    assert wz.record_review(_wizard(step="run", part="ai"), 9, 4) is nc.no_update
+    # A review of another capture never pairs with the wizard's use case.
+    assert wz.record_review(manual_run, 3, 4) is nc.no_update
+    ai_run = _wizard(step="run", part="ai", review_id=4)
+    recorded = wz.record_run(ai_run, 9, "UC1.4", 5)
+    assert recorded["run_id"] == 5 and recorded["review_id"] == 4
+    assert wz.record_run(manual_run, 9, "UC1.4", 5) is nc.no_update
+
+
+def test_wizard_follows_a_run_on_another_capture_or_use_case():
+    ai_run = _wizard(step="run", part="ai", review_id=4)
+    moved = wz.record_run(ai_run, 3, "UC1.4", 5)
+    # The run's pair is adopted, and the review of the old pair is dropped, so Compare stays consistent.
+    assert (moved["capture_id"], moved["requirement_id"], moved["run_id"]) == (3, "UC1.4", 5)
+    assert moved["review_id"] is None
+    other = wz.record_run(ai_run, 9, "UC1.1", 6)
+    assert other["requirement_id"] == "UC1.1" and other["review_id"] is None
 
 
 def test_guided_banner_shows_on_the_stops_page_only():
-    from janett_ai.ui.pages import new_check as nc
-
     manual_run = _wizard(step="run", part="manual")
-    hidden = nc.banner_props("/ai", manual_run)
+    hidden = wz.banner_props("/ai", manual_run)
     assert hidden[0] == "hidden"
-    assert nc.banner_props("/manual", None)[0] == "hidden"
-    shown = nc.banner_props("/manual", manual_run)
-    assert shown[0] == nc.BANNER_ON and shown[2] == "run" and shown[6] is True
+    assert wz.banner_props("/manual", None)[0] == "hidden"
+    shown = wz.banner_props("/manual", manual_run)
+    assert shown[0] == wz.BANNER_ON and shown[2] == "run" and shown[6] is True
     assert "Submit review" in shown[4]
-    assert nc.banner_props("/runs/5", _wizard(step="review", run_id=5))[0] == nc.BANNER_ON
-    assert nc.banner_props("/compare", _wizard(step="compare"))[5] == "Finish"
+    assert wz.banner_props("/runs/5", _wizard(step="review", run_id=5))[0] == wz.BANNER_ON
+    assert wz.banner_props("/compare", _wizard(step="compare"))[5] == "Finish"
 
 
 def test_guided_banner_moves_the_wizard():
-    from janett_ai.ui.pages import new_check as nc
-
     manual_run = _wizard(step="run", part="manual", review_id=4)
-    moved, href = nc.banner_action(manual_run, "wizard-next", 1, "/manual?capture=9&usecase=UC1.4")
+    moved, href = wz.banner_action(manual_run, "wizard-next", 1, "/manual?capture=9&usecase=UC1.4")
     assert (moved["step"], moved["part"]) == ("run", "ai") and href == "/ai?capture=9&usecase=UC1.4"
     # Run to Review stays on the run's page, so there's nothing to open.
-    moved, href = nc.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5")
+    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5")
     assert moved["step"] == "review" and href is nc.no_update
-    moved, href = nc.banner_action(manual_run, "wizard-back", 1, "/manual")
+    moved, href = wz.banner_action(manual_run, "wizard-back", 1, "/manual")
     assert moved["step"] == "mode" and href == "/new?capture=9&usecase=UC1.4&mode=both&step=mode"
-    assert nc.banner_action(_wizard(step="run", part="manual"), "wizard-next", 1, "/manual") == (
+    assert wz.banner_action(_wizard(step="run", part="manual"), "wizard-next", 1, "/manual") == (
         nc.no_update,
         nc.no_update,
     )
-    assert nc.banner_action(_wizard(step="compare"), "wizard-next", 1, "/compare")[0] is None
-    assert nc.banner_action(manual_run, "wizard-exit", 1, "/manual")[0] is None
-    moved, href = nc.banner_action(manual_run, "wizard-stepper", "usecase", "/manual")
+    assert wz.banner_action(_wizard(step="compare"), "wizard-next", 1, "/compare")[0] is None
+    assert wz.banner_action(manual_run, "wizard-exit", 1, "/manual")[0] is None
+    moved, href = wz.banner_action(manual_run, "wizard-stepper", "usecase", "/manual")
     assert moved["step"] == "usecase" and href.startswith("/new?")
 
 
@@ -787,12 +775,10 @@ def test_try_it_disables_the_buttons_while_it_runs():
 
 
 def test_guided_banner_update_follows_the_page_it_opens():
-    from janett_ai.ui.pages import new_check as nc
-
     manual_run = _wizard(step="run", part="manual", review_id=4)
-    wizard, href, banner_class, *_ = nc.banner_update("wizard-next", None, manual_run, "/manual", "?capture=9")
-    assert wizard["part"] == "ai" and href.startswith("/ai?") and banner_class == nc.BANNER_ON
-    wizard, href, banner_class, *_ = nc.banner_update("wizard", None, manual_run, "/rules", "")
+    wizard, href, banner_class, *_ = wz.banner_update("wizard-next", None, manual_run, "/manual", "?capture=9")
+    assert wizard["part"] == "ai" and href.startswith("/ai?") and banner_class == wz.BANNER_ON
+    wizard, href, banner_class, *_ = wz.banner_update("wizard", None, manual_run, "/rules", "")
     assert wizard is nc.no_update and href is nc.no_update and banner_class == "hidden"
 
 
@@ -806,8 +792,6 @@ def test_steppers_set_and_read_active_in_one_callback():
 
 
 def test_new_check_opens_on_its_step_without_waiting_for_a_callback():
-    from janett_ai.ui.pages import new_check as nc
-
     page = nc.layout(_new_client(), capture="9", usecase="UC1.4", step="mode")
     panels = {s.id: s.className for s in _find(page, "Section") if str(getattr(s, "id", "")).startswith("new-panel-")}
     assert panels == {"new-panel-capture": "hidden", "new-panel-usecase": "hidden", "new-panel-mode": ""}
@@ -821,7 +805,5 @@ def test_new_check_opens_on_its_step_without_waiting_for_a_callback():
 
 
 def test_guided_banner_stays_on_a_run_page_that_keeps_its_query():
-    from janett_ai.ui.pages import new_check as nc
-
-    moved, href = nc.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5?capture=9")
+    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5?capture=9")
     assert moved["step"] == "review" and href is nc.no_update

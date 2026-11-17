@@ -3,8 +3,8 @@
 import dash
 from dash import Input, Output, State, dcc, html
 
-from janett_ai.ui.common import icon
-from janett_ai.ui.pages import new_check
+from janett_ai.ui import wizard
+from janett_ai.ui.common import icon, page_of
 
 # Sidebar links, in order.
 NAV: list[tuple[str, str]] = [
@@ -34,14 +34,6 @@ _LINK = (
 )
 _LINK_IDLE = _LINK + " text-muted hover:bg-raised hover:text-fg"
 _LINK_ACTIVE = _LINK + " bg-violet-500/10 text-violet-700 dark:text-violet-300"
-
-
-def page_of(pathname: str | None) -> str:
-    """Names the page that `pathname` opens: "home" for `/`, "ai" for `/ai` and `/runs/<id>`, otherwise the first segment."""
-    first = (pathname or "/").strip("/").split("/", 1)[0]
-    if first == "":
-        return "home"
-    return "ai" if first == "runs" else first
 
 
 def _nav_id(path: str) -> str:
@@ -131,7 +123,7 @@ def layout() -> html.Div:
                 [
                     _header(),
                     html.Main(
-                        [new_check.banner(), html.Div(id="alert"), dash.page_container],
+                        [wizard.banner(), html.Div(id="alert"), dash.page_container],
                         className="mx-auto w-full max-w-7xl px-6 py-8",
                     ),
                 ],
@@ -178,4 +170,4 @@ def register(app) -> None:
         prevent_initial_call=True,
     )
     app.clientside_callback(_APPLY, Output("theme-toggle", "title"), Input("theme", "data"))
-    new_check.register_banner(app)
+    wizard.register_banner(app)

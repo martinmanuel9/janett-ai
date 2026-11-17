@@ -102,7 +102,9 @@ const Stepper = ({ id, className, steps = [], active = null, done = [], setProps
                 title={`Go back to ${step.label}`}
                 onClick={() => setProps && setProps({ active: step.id })}
               >
-                <span className="transition-transform group-hover:scale-105">{marker}</span>
+                <span className="transition-transform group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none">
+                  {marker}
+                </span>
                 {label}
               </button>
             ) : (

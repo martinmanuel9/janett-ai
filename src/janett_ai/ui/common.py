@@ -43,6 +43,14 @@ def _field(label: str, control) -> html.Div:
     return html.Div([html.Label(label), control], style={"margin": "8px 0"})
 
 
+def page_of(pathname: str | None) -> str:
+    """Names the page that `pathname` opens: "home" for `/`, "ai" for `/ai` and `/runs/<id>`, otherwise the first segment."""
+    first = (pathname or "/").strip("/").split("/", 1)[0]
+    if first == "":
+        return "home"
+    return "ai" if first == "runs" else first
+
+
 def query_int(value: str | None) -> int | None:
     """Reads a whole number from a query string value, or None when it isn't one."""
     return int(value) if value is not None and str(value).isdigit() else None

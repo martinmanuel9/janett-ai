@@ -18,7 +18,7 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
-from janett_ai.ui.pages.new_check import record_run
+from janett_ai.ui.wizard import record_run
 from janett_ui import BorderBeam, ShimmerButton
 
 _DROPDOWN = "jn-dropdown"
@@ -254,7 +254,8 @@ def register(app, client: ApiClient) -> None:
         return (no_update, alert) if alert else (history_options(runs), no_update)
 
     @app.callback(
-        Output("ai-url", "pathname"),
+        # `href`, not `pathname`: a run's URL drops the query string that preselected the page.
+        Output("ai-url", "href"),
         Output("alert", "children", allow_duplicate=True),
         Output("wizard", "data", allow_duplicate=True),
         Input("agent-run", "n_clicks"),
@@ -275,7 +276,7 @@ def register(app, client: ApiClient) -> None:
         return run_url(run_id), None, record_run(wizard, capture_id, requirement_id, run_id)
 
     @app.callback(
-        Output("ai-url", "pathname", allow_duplicate=True),
+        Output("ai-url", "href", allow_duplicate=True),
         Input("agent-history", "value"),
         prevent_initial_call=True,
     )

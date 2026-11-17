@@ -24,7 +24,7 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
-from janett_ai.ui.pages.new_check import record_review
+from janett_ai.ui.wizard import record_review
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
 NO_SELECTION = "Select one or more packets first."
@@ -87,10 +87,10 @@ def score_view(score: list[dict] | None) -> html.Div:
 def submit(client: ApiClient, session: dict | None, flags: list[dict], now: float):
     """Posts the flags to the session's capture with the elapsed seconds.
 
-    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags, review
-    ID)`. A
-    successful submit clears the session and the flags, so the next review starts fresh, and the view says so. On an error, the score
-    view is empty and the session and flags are `no_update`.
+    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags,
+    review ID)`. A successful submit clears the session and the flags, so the next review starts fresh, and the
+    view says so. On an error, the score view is empty, the session and flags are `no_update`, and the review ID
+    is None.
     """
     if not session:
         return html.Div(), error_alert(START_FIRST), no_update, no_update, None
@@ -159,17 +159,23 @@ def start_review(client: ApiClient, capture_id: int | None, requirement_id: str 
     return {"capture_id": capture_id, "start": now}, data["rows"], TRUNCATED if data["truncated"] else "", None
 
 
-def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | None):
+def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | None, capture_id: int | None = None):
     """Reloads the packets of a review in progress after you come back to the page.
 
-    Returns `(rows, truncated_text, alert)`; all `no_update` when no review is in progress or its table is loaded.
+    Returns `(rows, truncated_text, alert, session, flags)`; all `no_update` when no review is in progress or its
+    table is loaded. When the capture picker shows another capture, as when the New check wizard opens the page
+    for a new choice, the old review is dropped: the session and the flags clear, so nothing scores against a
+    capture you no longer see.
     """
+    nothing = (no_update,) * 5
     if not session or rows:
-        return no_update, no_update, no_update
+        return nothing
+    if capture_id is not None and capture_id != session["capture_id"]:
+        return [], "", no_update, None, []
     data, alert = _guarded(lambda: client.packets(session["capture_id"]))
     if alert:
-        return no_update, no_update, alert
-    return data["rows"], TRUNCATED if data["truncated"] else "", no_update
+        return no_update, no_update, alert, no_update, no_update
+    return data["rows"], TRUNCATED if data["truncated"] else "", no_update, no_update, no_update
 
 
 # Layout
@@ -411,13 +417,16 @@ def register(app, client: ApiClient) -> None:
         Output("manual-grid", "rowData", allow_duplicate=True),
         Output("manual-truncated", "children", allow_duplicate=True),
         Output("alert", "children", allow_duplicate=True),
+        Output("manual-start-time", "data", allow_duplicate=True),
+        Output("manual-flags", "data", allow_duplicate=True),
         # The session store fills itself after the page mounts, so its data is the trigger.
         Input("manual-start-time", "data"),
         State("manual-grid", "rowData"),
+        State("manual-capture", "value"),
         prevent_initial_call="initial_duplicate",
     )
-    def resume(session, rows):
-        return resume_review(client, session, rows)
+    def resume(session, rows, capture_id):
+        return resume_review(client, session, rows, capture_id)
 
     @app.callback(
         Output("manual-grid", "columnDefs"),
