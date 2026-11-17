@@ -268,3 +268,16 @@ def test_no_output_is_claimed_by_two_callbacks():
     app = ui.create_dash(FakeClient())
     outputs = Counter(o for key in app.callback_map for o in key.strip(".").split("..."))
     assert [o for o, n in outputs.items() if n > 1] == []
+
+
+def test_error_alert_is_themed_and_dismiss_is_a_button():
+    """Inline light colors made the alert unreadable in the dark theme (contrast about 1.1:1)."""
+    from janett_ai.ui.common import BUTTON, error_alert
+
+    alert = error_alert("boom")
+    assert not getattr(alert, "style", None)
+    for cls in ("bg-red-500/10", "text-red-700", "dark:text-red-300", "border-red-500/40"):
+        assert cls in alert.className.split()
+    dismiss = alert.children[-1]
+    assert dismiss.id == "alert-dismiss"
+    assert dismiss.className == BUTTON
