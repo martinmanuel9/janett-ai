@@ -89,3 +89,15 @@ def test_app_starts_when_ollama_is_down(tmp_path):
         assert client.get("/health").status_code == 200
     assert search_passages(store, embedder, "hop limit decremented", "ipv6")
     store.close()
+
+
+def test_vectors_from_another_embedder_are_not_used(store):
+    embed_corpus(store, FakeEmbedder(), "ipv6")
+
+    class OtherEmbedder(FakeEmbedder):
+        name = "other"
+
+    other = OtherEmbedder()
+    keyword = [c.chunk_id for c in keyword_chunks(store, PARAPHRASE, "ipv6", 5)]
+    assert [c.chunk_id for c in search_passages(store, other, PARAPHRASE, "ipv6")] == keyword
+    assert search_passages(store, FakeEmbedder(), PARAPHRASE, "ipv6")[0].chunk_id == "x#1"

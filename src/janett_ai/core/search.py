@@ -19,11 +19,13 @@ def search_passages(store: "Store", embedder: Embedder | None, query: str, corpu
     """Returns up to `k` passages of `corpus`, best first.
 
     Fuses keyword and vector rankings with reciprocal rank fusion. Falls back to keyword results alone when there is
-    no embedder, no vector index, no vectors for `corpus`, or the query can't be embedded.
+    no embedder, no vector index, no vectors for `corpus`, vectors from another model, or the query can't be embedded.
     """
     keyword = keyword_chunks(store, query, corpus, CANDIDATES)
     if embedder is None or not store.vectors_available or not store.vector_count(corpus):
         return keyword[:k]
+    if _vector_model(store.get_meta(f"vec:{corpus}")) != embedder.name:
+        return keyword[:k]  # mixing vectors from two models ranks nonsense (D55)
     try:
         nearest = store.nearest_chunks(corpus, embedder.embed([query])[0], CANDIDATES)
     except (EmbeddingError, sqlite3.Error) as exc:
@@ -36,3 +38,8 @@ def search_passages(store: "Store", embedder: Embedder | None, query: str, corpu
             scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (RRF_K + rank)
             by_id.setdefault(chunk.chunk_id, chunk)
     return [by_id[i] for i in sorted(scores, key=lambda i: -scores[i])[:k]]
+
+
+def _vector_model(marker: str | None) -> str | None:
+    """Returns the model name in a `vec:{corpus}` marker, which `embed_corpus` writes as `name:dimension:digest`."""
+    return marker.rsplit(":", 2)[0] if marker and marker.count(":") >= 2 else None
