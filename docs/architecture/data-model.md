@@ -12,10 +12,13 @@ requirement each belong to one protocol. A verdict's outcome is pass, fail,
 not applicable, not evaluated, when every record in scope lacks a field the
 rule reads, or error, when the rule couldn't be evaluated. A verdict counts
 its not-evaluated records. A manual review holds a person's flags on one capture. An agent run uses one
-skill version on one capture and records each step of its trace. Skills are
+skill version on one capture and records each step of its trace, tagged with its role (controller or observer) and its controller round. A
+decision is a controller step, and an observation, with its optional critique, is an observer step. A run also keeps
+its settings: the observer budget, the rounds, and the critic. Skills are
 versioned with the same lifecycle as rules. The `meta` and `spec_pages` (FTS5) tables
-stand apart and have no relationships. `spec_pages` holds two corpora: the DIS
-standard and the IPv6 RFCs.
+stand apart. `spec_pages` holds two corpora, the DIS standard and the IPv6 RFCs. Each page splits into passages in
+`spec_chunks`, which a keyword index (`chunk_fts`) and a vector index (`chunk_vec`) search together. A rule's
+citation names a page and a quote, and code checks the quote against `spec_pages`.
 
 ```mermaid
 erDiagram
@@ -99,11 +102,16 @@ erDiagram
     text status "running, done, failed, stopped"
     json findings
     real seconds
+    int observer_budget "0 to 50"
+    int rounds "1 to 3"
+    text critic_model
   }
   agent_steps {
     int run_id PK
     int step PK
-    text kind "model, tool, error"
+    text kind "model, tool, decision, observation, error"
+    text role "controller, observer"
+    int round
     json content
   }
   spec_pages {
@@ -111,12 +119,26 @@ erDiagram
     text corpus "dis, ipv6"
     text text
   }
+  spec_chunks {
+    text corpus PK
+    text chunk_id PK
+    text page FK
+    int start
+    int end_
+    text text
+  }
+  chunk_vec {
+    int rowid PK
+    blob embedding "bge-m3"
+  }
 
   captures ||--o{ manual_reviews : "is reviewed by"
   manual_reviews ||--o{ manual_flags : "holds"
   captures ||--o{ agent_runs : "is analyzed by"
   skills ||--o{ agent_runs : "guides"
   agent_runs ||--o{ agent_steps : "records"
+  spec_pages ||--o{ spec_chunks : "splits into"
+  spec_chunks ||--o| chunk_vec : "is embedded as"
   rules ||--o{ critiques : "is critiqued by"
   captures ||--o{ runs : "is checked by"
   runs ||--o{ verdicts : "yields"

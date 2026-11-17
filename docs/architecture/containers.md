@@ -5,7 +5,8 @@ has a Node stage that builds the `janett_ui` Magic UI components and the
 Tailwind CSS from `frontend/`; the Python stage copies that output in, so the
 running containers have no Node. The UI holds no logic and calls only the
 API. The API owns the SQLite volume, the built-in skills, the IPv6 RFC texts, and
-the agent loop, which runs in a background thread and calls the model. The DIS
+the agent loop, which runs in a background thread and calls the model. The API also asks Ollama for
+embeddings, so spec search can match meaning as well as words. The DIS
 standard is a PDF on a read-only volume; the RFCs ship in the image.
 
 ```mermaid
@@ -33,6 +34,7 @@ flowchart LR
   api -->|reads| skills
   api -->|reads| stds
   api -->|indexes| rfcs
-  agent -->|HTTP| ollama
-  agent -->|HTTPS| claude
+  agent -->|chat| ollama
+  api -->|embeddings| ollama
+  agent -->|chat| claude
 ```

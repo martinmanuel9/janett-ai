@@ -126,7 +126,11 @@ def test_csv_upload(page, tmp_path, theme):
 
     page.goto("/captures")
     page.locator("#upload-protocol").get_by_text("IPv6", exact=True).click()
-    page.locator("#upload input[type=file]").set_input_files(csv_file)
+    # The drop zone drops a file its `accept` list doesn't name. A callback widens that list to include CSV after
+    # the click, so wait for it, or the upload is silently ignored.
+    file_input = page.locator("#upload input[type=file]")
+    expect(file_input).to_have_attribute("accept", re.compile(r"\.csv"))
+    file_input.set_input_files(csv_file)
     card = page.locator(".capture-card", has_text="notebook-demo.csv").first
     expect(card).to_contain_text("Labeled", timeout=10_000)
     expect(card).to_contain_text("10 packets")

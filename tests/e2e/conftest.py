@@ -18,7 +18,7 @@ from werkzeug.serving import make_server
 
 from janett_ai.api.app import create_app
 from janett_ai.core.chunks import index_chunks
-from janett_ai.core.embeddings import HashEmbedder
+from janett_ai.core.embeddings import HashEmbedder, embed_corpus
 from janett_ai.core.provider import FakeProvider
 from janett_ai.core.store import Store
 from janett_ai.ui.app import create_dash
@@ -66,7 +66,9 @@ def api_url(tmp_path_factory):
     store = Store(tmp_path_factory.mktemp("e2e") / "janett.db")
     store.replace_spec_pages([(1, INVENTED_DIS_PAGE)], "dis")
     index_chunks(store, "dis")
-    app = create_app(store, FakeProvider([]), API_KEY, set(), embedder=HashEmbedder())
+    embedder = HashEmbedder()
+    embed_corpus(store, embedder, "dis")
+    app = create_app(store, FakeProvider([]), API_KEY, set(), embedder=embedder)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="e2e-api", daemon=True)

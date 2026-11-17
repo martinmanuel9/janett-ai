@@ -6,6 +6,8 @@ section and the quote marked. Rules, Compare, and AI analysis each lay out a pan
 wire it with `register_citations`, so every ID belongs to one page. Code, not the AI, decides each chip's status.
 """
 
+import json
+
 from dash import ALL, Input, Output, ctx, dcc, html, no_update
 
 from janett_ai.ui.client import ApiClient, ApiError
@@ -186,8 +188,10 @@ def register_citations(app, client: ApiClient, prefix: str) -> None:
         trigger = ctx.triggered_id
         if trigger == ids["close"]:
             return True, no_update, no_update
-        # A chip that was only rendered, not clicked, reports no clicks.
-        if isinstance(trigger, dict) and ctx.triggered[0]["value"]:
+        # A chip that was only rendered, not clicked, reports no clicks. The clicks come from the chips' own values,
+        # not from `ctx.triggered`, whose value comes back empty for an ID with a non-ASCII character, such as "§".
+        clicks = {json.dumps(i["id"], sort_keys=True): n for i, n in zip(ctx.inputs_list[0], _chips, strict=True)}
+        if isinstance(trigger, dict) and clicks.get(json.dumps(trigger, sort_keys=True)):
             return open_citation(
                 client, trigger["corpus"], trigger["page"], trigger["start"], trigger["end"], trigger["status"]
             )

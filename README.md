@@ -88,6 +88,8 @@ records.
 ## Mount the licensed standard
 
 The standard is licensed, so the repository and the image never contain it.
+Janett AI reads the PDF from the directory that `JANETT_STANDARDS_DIR` names,
+mounted read-only into the `api` container.
 
 1. Put the PDF in a directory on the host, for example `./standards/12781_2012.pdf`.
    The `standards/` directory is in `.gitignore` and `.dockerignore`.
@@ -173,6 +175,61 @@ the API stores it.
   finding to see its chain.
 - **Score** shows the agent's recall, precision, and false alarms against the
   planted faults, each with a sentence that explains the number.
+
+### How an agent run works
+
+An agent run has up to three roles. Code decides every verdict, finding,
+and score. No role changes them.
+
+- The **controller** proposes rules and trial-runs them. It works in rounds.
+  After each round it decides to accept, revise the rule, re-run the
+  observer, or stop.
+- The **observer** reviews the rules' verdicts packet by packet. For each
+  packet, it agrees, disputes, or says it can't support an answer, and it
+  cites the spec. It never overrides a verdict.
+- The **critic** is optional. It upholds or challenges an observation, and
+  cites the spec.
+
+Set these in the run settings on **AI analysis**:
+
+| Setting              | What it does                                      | Default | Range |
+| -------------------- | ------------------------------------------------- | ------- | ----- |
+| **Observer packets** | How many packets the observer reviews.            | 20      | 0-50  |
+| **Rounds**           | How many controller rounds the run may use.       | 1       | 1-3   |
+| **Critic**           | **Automatic**, **None**, or a model you choose.   | Automatic |     |
+
+Set **Observer packets** to 0 to skip the observer. **Automatic** picks
+`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b` for any
+other model. A run stops after 900 seconds.
+
+The page shows two lanes. **Controller** shows each round, its steps, and its
+decision. **Observer** shows one card for each reviewed packet, with the
+rule's verdict, the observer's words, and the critic's reply. The model's own
+words are labeled.
+
+### Citations
+
+A rule cites the spec text that supports it. Code checks each quote against
+the spec and gives the citation one status:
+
+- **Verified**: the quote appears exactly in the cited page or section.
+- **Unverified**: code can't check the quote. For DIS, the chip says
+  "Quote needs the DIS spec" until you mount the standard.
+- **Invalid**: the quote isn't in the cited place, with a reason such as
+  "Quote not found in RFC 8200 §3".
+
+A finding whose rule has no verified citation is **inconclusive**. It stays
+visible, but it counts toward neither recall nor false alarms.
+
+Click a citation chip on **Rules**, **Compare**, or **AI analysis** to open a
+side panel with the whole page or section and the quote highlighted. Click
+**Close** to dismiss it.
+
+The seed rules carry RFC quotes in the repository. For DIS, they carry only
+a page and passage location, never the standard's text. The agent finds
+passages with a hybrid search: keyword and vector results combine, so a
+query matches meaning as well as words. Ollama computes the vectors, with the
+model in `JANETT_EMBED_MODEL`.
 
 ### Read the rules
 
@@ -321,6 +378,11 @@ The `api` container reaches Ollama through two variables:
 - `JANETT_OLLAMA_URL` is Ollama's OpenAI-compatible `/v1` endpoint, which
   drafting and explanations use. It defaults to
   `http://host.docker.internal:11434/v1`.
+
+`JANETT_EMBED_MODEL` sets the Ollama model that embeds spec passages for
+search. It defaults to `bge-m3`, so pull it with `ollama pull bge-m3`. Set it
+to `hash` to use a built-in embedder that needs no model, which is useful
+offline and in tests. Search quality is lower with `hash`.
 
 `JANETT_LLM_MODEL` sets the model for drafting and explanations. You choose
 the agent's model on the **AI analysis** tab.
