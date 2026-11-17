@@ -1,16 +1,21 @@
 # Data model
 
-What the SQLite store keeps. A capture holds the pcap bytes and, for demo
-captures, the planted faults. A run applies the approved rules to one capture
+What the SQLite store keeps. A capture holds the uploaded bytes, a pcap or a
+CSV, with its protocol (DIS or IPv6), and its ground truth: the planted
+faults of a demo capture, or the labels of a labeled CSV. It also keeps its
+packet count and planted fault kinds, so a listing never parses the bytes. A run applies the approved rules to one capture
 and stores one verdict per rule. Rules are versioned, and each version carries
 critiques and cites requirements. A rule version moves from draft to reviewed
 to approved, and an approved version can be retired, which ends the
-lifecycle. Runs use only approved versions that aren't retired. A verdict's
-outcome is pass, fail, not applicable, or error, when the rule couldn't be
-evaluated. A manual review holds a person's flags on one capture. An agent run uses one
+lifecycle. Runs use only approved versions that aren't retired. A rule and a
+requirement each belong to one protocol. A verdict's outcome is pass, fail,
+not applicable, not evaluated, when every record in scope lacks a field the
+rule reads, or error, when the rule couldn't be evaluated. A verdict counts
+its not-evaluated records. A manual review holds a person's flags on one capture. An agent run uses one
 skill version on one capture and records each step of its trace. Skills are
 versioned with the same lifecycle as rules. The `meta` and `spec_pages` (FTS5) tables
-stand apart and have no relationships.
+stand apart and have no relationships. `spec_pages` holds two corpora: the DIS
+standard and the IPv6 RFCs.
 
 ```mermaid
 erDiagram
@@ -19,13 +24,14 @@ erDiagram
     int grp
     text title
     text drafting
+    text protocol "dis, ipv6"
   }
   rules {
     text id PK
     int version PK
     text status "draft, reviewed, approved, retired"
     text author
-    json body
+    json body "holds protocol"
   }
   critiques {
     int id PK
@@ -39,6 +45,11 @@ erDiagram
     text name
     blob pcap
     json planted
+    text protocol "dis, ipv6"
+    text format "pcap, csv"
+    json labels
+    int packets
+    json fault_kinds
   }
   runs {
     int id PK
@@ -50,7 +61,8 @@ erDiagram
     int run_id FK
     text rule_id
     int rule_version
-    text outcome "pass, fail, not_applicable, error"
+    text outcome "pass, fail, not_applicable, not_evaluated, error"
+    int not_evaluated
   }
   explanations {
     int run_id PK
@@ -93,6 +105,11 @@ erDiagram
     int step PK
     text kind "model, tool, error"
     json content
+  }
+  spec_pages {
+    text page
+    text corpus "dis, ipv6"
+    text text
   }
 
   captures ||--o{ manual_reviews : "is reviewed by"
