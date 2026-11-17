@@ -95,8 +95,15 @@ def summary_view(data: dict, usecase: str | None = None) -> html.Section:
 # The comparison table
 
 
+# The class of the expander under each scored cell, which spells out what its numbers mean.
+WHY_CLASS = "jn-score-why"
+
+
 def _metric(label: str, value, title: str) -> html.Div:
-    """Shows one score: a label over a number, with a sentence that explains it on hover."""
+    """Shows one score: a label over a number, with a sentence that explains it on hover or keyboard focus.
+
+    The same sentences are in the cell's **Why these scores** expander, for touch and screen-reader users.
+    """
     shown = (
         html.Span(value, className="text-sm font-semibold text-fg")
         if isinstance(value, str)
@@ -105,7 +112,9 @@ def _metric(label: str, value, title: str) -> html.Div:
     return html.Div(
         [html.Span(label, className="text-xs text-muted"), shown],
         title=title,
-        className="flex min-w-0 cursor-help flex-col gap-0.5",
+        tabIndex=0,
+        className="flex min-w-0 cursor-help flex-col gap-0.5 rounded-md focus-visible:outline-2"
+        " focus-visible:outline-violet-500",
     )
 
 
@@ -121,10 +130,33 @@ def _time_title(key: str, seconds) -> str:
 
 
 def _quiet(text: str, title: str) -> html.Div:
+    """Shows why a side has no scores: a short label, with the reason in plain view below it."""
     return html.Div(
-        text,
-        title=title,
-        className="inline-flex cursor-help rounded-md border border-dashed border-line px-2.5 py-1 text-xs text-muted",
+        [
+            html.Div(
+                text,
+                title=title,
+                tabIndex=0,
+                className="inline-flex cursor-help rounded-md border border-dashed border-line px-2.5 py-1 text-xs"
+                " text-muted focus-visible:outline-2 focus-visible:outline-violet-500",
+            ),
+            html.P(title, className="mt-1.5 max-w-xs text-xs text-muted"),
+        ]
+    )
+
+
+def _why(sentences: list[str]) -> html.Details:
+    """Spells out a cell's scores in plain view, so they don't depend on hovering."""
+    return html.Details(
+        [
+            html.Summary(
+                "Why these scores",
+                className="cursor-pointer text-xs font-medium text-muted hover:text-fg focus-visible:outline-2"
+                " focus-visible:outline-violet-500",
+            ),
+            html.Ul([html.Li(s) for s in sentences], className="mt-1.5 flex flex-col gap-1 text-xs text-fg"),
+        ],
+        className=f"{WHY_CLASS} mt-2",
     )
 
 
@@ -142,15 +174,20 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
         precision += " " + said["false_alarms"]
     seconds = side.get("seconds")
     time = "Not timed" if key == "rules" else narrate.format_seconds(seconds)
+    time_title = _time_title(key, seconds)
     return html.Td(
-        html.Div(
-            [
-                _metric("Recall", narrate.percent(side.get("recall")), said["recall"]),
-                _metric("Precision", narrate.percent(side.get("precision")), precision),
-                _metric("Time", time, _time_title(key, seconds)),
-            ],
-            className="grid grid-cols-3 gap-3",
-        ),
+        [
+            html.Div(
+                [
+                    _metric("Recall", narrate.percent(side.get("recall")), said["recall"]),
+                    _metric("Precision", narrate.percent(side.get("precision")), precision),
+                    _metric("Time", time, time_title),
+                ],
+                className="grid grid-cols-3 gap-3",
+            ),
+            # Without ground truth, the note under the table already says why there are no scores.
+            _why(([said["recall"], precision] if side.get("planted") is not None else []) + [time_title]),
+        ],
         className=_TD,
     )
 

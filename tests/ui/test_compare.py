@@ -43,6 +43,11 @@ def _titles(node) -> list[str]:
     return [c.title for c in _walk(node) if getattr(c, "title", None)]
 
 
+def _folds(node) -> list:
+    """The folded group of quiet use cases, not the per-cell score explanations."""
+    return [d for d in _of_type(node, "Details") if compare_views.WHY_CLASS not in (d.className or "")]
+
+
 def _by_id(node, ident):
     (found,) = [c for c in _walk(node) if getattr(c, "id", None) == ident]
     return found
@@ -64,6 +69,22 @@ def test_table_scores_are_tickers_with_explanations():
     assert "2 min 20 s" in text
     for heading in ("Use case", "Manual review", "AI agent", "Approved rules", "Recall", "Precision", "Time"):
         assert heading in text
+
+
+def test_score_explanations_work_without_a_mouse():
+    """The sentences were only in `title=`, which keyboard and touch users can't read."""
+    table = compare_views.comparison_table(_data())
+    whys = [d for d in _of_type(table, "Details") if compare_views.WHY_CLASS in (d.className or "")]
+    # Manual review and the approved rules have scores; the agent hasn't run.
+    assert len(whys) == 2
+    manual = text_of(whys[0])
+    assert "You found 2 of the 2 planted faults." in manual and "2 of 2 flags you raised" in manual
+    assert "Your review took 2 min 20 s" in manual
+    # Every element with a tooltip can take the keyboard focus.
+    titled = [c for c in _walk(table) if getattr(c, "title", None)]
+    assert titled and all(getattr(c, "tabIndex", None) == 0 for c in titled)
+    # A side that hasn't run says why in plain view.
+    assert compare_views.NOT_RUN_HINTS["ai"] in [getattr(c, "children", None) for c in _walk(table)]
 
 
 def test_a_side_that_has_not_run_says_so_clearly():
@@ -93,7 +114,7 @@ def test_without_ground_truth_the_note_shows_once_and_tooltips_say_why():
 def test_use_cases_with_nothing_planted_fold_away():
     quiet = _row("UC1.5", title="LVC", manual={**NOTHING, "seconds": 140}, rules={**NOTHING, "run_id": 4})
     table = compare_views.comparison_table(_data(_row(), quiet))
-    (folded,) = _of_type(table, "Details")
+    (folded,) = _folds(table)
     assert "UC1.5" in text_of(folded) and "UC1.4" not in text_of(folded)
     assert compare_views.NOTHING_TO_FIND in text_of(folded)
 
@@ -104,7 +125,7 @@ def test_the_wizards_use_case_is_highlighted():
     highlighted = [c for c in _walk(table) if compare_views.HIGHLIGHT in (getattr(c, "className", "") or "")]
     assert len(highlighted) == 1 and "UC1.5" in text_of(highlighted[0])
     # The highlighted use case never folds away.
-    assert not _of_type(table, "Details")
+    assert not _folds(table)
 
 
 # The summary
