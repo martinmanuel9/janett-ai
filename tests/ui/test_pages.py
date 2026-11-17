@@ -481,3 +481,26 @@ def test_home_buttons_navigate():
     app = ui.create_dash(_home_client())
     (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "home_nav"]
     assert "home-url.href" in key
+
+
+def test_home_skill_rows_link_to_skills_and_show_full_names():
+    from janett_ai.ui.pages import home
+
+    page = home.layout(_home_client())
+    rows = [c for c in _find(page, "Link") if c.href == "/skills"]
+    assert len(rows) == 1 and "header-identification" in text_of(rows[0])
+    assert "truncate" not in text_of(rows[0])
+
+
+def test_home_recall_says_when_the_score_failed_to_load():
+    from janett_ai.ui.pages import home
+
+    page = home.layout(_home_client(agent_run=ApiError(500, "boom")))
+    assert home.SCORE_FAILED in text_of(page)
+    assert narrate.NO_GROUND_TRUTH in text_of(home.layout(_home_client(agent_run={"id": 12, "score": None})))
+
+
+def test_try_it_disables_the_buttons_while_it_runs():
+    app = ui.create_dash(_home_client())
+    (spec,) = [c for c in app._callback_list if "home-url.href" in c["output"]]
+    assert spec["running"]["running"] == {'{"req":["ALL"],"type":"hello-try"}.disabled': True}

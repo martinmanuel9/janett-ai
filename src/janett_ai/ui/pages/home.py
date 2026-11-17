@@ -20,12 +20,17 @@ COMING_LATER = "Coming later"
 NO_CAPTURES = "No captures yet. Try a hello world, or start a new check."
 NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI analysis."
 NO_SKILLS = "No skills yet."
+SCORE_FAILED = "Couldn't load this run's score."
 
 # Every use case shows these packet fields for context; a card lists only the fields that it checks.
 _CONTEXT_FIELDS = {"index", "src"}
 _CHIP = "inline-flex items-center rounded-md border border-line bg-raised/60 px-1.5 py-0.5 text-xs text-fg"
 _ROW = (
     "flex items-center gap-3 rounded-lg px-2 py-2 -mx-2 transition-colors hover:bg-raised"
+    " focus-visible:outline-2 focus-visible:outline-violet-500"
+)
+_SKILL_ROW = (
+    "-mx-2 block rounded-lg px-2 py-2 transition-colors hover:bg-raised"
     " focus-visible:outline-2 focus-visible:outline-violet-500"
 )
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
@@ -122,18 +127,22 @@ def _captures_card(captures: list[dict]) -> BentoCard:
     )
 
 
-def _recall(client: ApiClient, run: dict) -> float | None:
-    """Returns a finished run's recall in percent, or None when the capture has no planted faults to score."""
+def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
+    """Returns a run's recall in percent, or None, with a tooltip that says what the number means or why it's missing."""
     if run.get("status") != "done":
-        return None
-    full, _ = _guarded(lambda: client.agent_run(run["id"]))
-    row = next((s for s in (full or {}).get("score") or [] if s.get("requirement") == run["requirement_id"]), None)
-    return None if row is None or row.get("recall") is None else round(row["recall"] * 100)
+        return None, "Only a finished run has a score."
+    full, alert = _guarded(lambda: client.agent_run(run["id"]))
+    if alert is not None:
+        return None, SCORE_FAILED
+    row = next((s for s in full.get("score") or [] if s.get("requirement") == run["requirement_id"]), None)
+    if row is None or row.get("recall") is None:
+        return None, narrate.NO_GROUND_TRUTH
+    return round(row["recall"] * 100), "Planted faults the agent found"
 
 
 def _run_row(client: ApiClient, run: dict, titles: dict[str, str]) -> dcc.Link:
     status = run.get("status") or "unknown"
-    recall = _recall(client, run)
+    recall, hint = _recall(client, run)
     return dcc.Link(
         [
             html.Span(className=f"size-2 shrink-0 rounded-full {_STATUS_DOT.get(status, 'bg-zinc-500')}"),
@@ -165,7 +174,7 @@ def _run_row(client: ApiClient, run: dict, titles: dict[str, str]) -> dcc.Link:
                     ),
                     html.Div("recall", className="text-[11px] text-muted"),
                 ],
-                title="Planted faults the agent found" if recall is not None else narrate.NO_GROUND_TRUTH,
+                title=hint,
                 className="shrink-0 text-right leading-tight",
             ),
         ],
@@ -191,17 +200,23 @@ def _skills_card(skills: list[dict]) -> BentoCard:
         if skill["name"] not in newest or skill["version"] > newest[skill["name"]]["version"]:
             newest[skill["name"]] = skill
     rows = [
-        html.Div(
+        dcc.Link(
             [
-                html.Span(s["name"], title=s["name"], className="min-w-0 flex-1 truncate font-mono text-sm text-fg"),
-                html.Span(f"v{s['version']}", className="font-mono text-xs text-muted"),
-                html.Span(
-                    s["status"].capitalize(),
-                    className="rounded-full border px-2 py-0.5 text-xs font-medium "
-                    + RULE_STATUS_CLASSES.get(s["status"], RULE_STATUS_CLASSES["draft"]),
+                html.Div(s["name"], className="font-mono text-sm break-words text-fg"),
+                html.Div(
+                    [
+                        html.Span(f"v{s['version']}", className="font-mono text-xs text-muted"),
+                        html.Span(
+                            s["status"].capitalize(),
+                            className="rounded-full border px-2 py-0.5 text-xs font-medium "
+                            + RULE_STATUS_CLASSES.get(s["status"], RULE_STATUS_CLASSES["draft"]),
+                        ),
+                    ],
+                    className="mt-1 flex items-center gap-2",
                 ),
             ],
-            className="flex items-center gap-2 py-1.5",
+            href="/skills",
+            className=_SKILL_ROW,
         )
         for s in sorted(newest.values(), key=lambda s: s["name"])
     ]
@@ -323,6 +338,8 @@ def register(app, client: ApiClient) -> None:
         Output("alert", "children", allow_duplicate=True),
         Input({"type": "hello-try", "req": ALL}, "n_clicks"),
         Input("home-new", "n_clicks"),
+        # Turns every Try it off until the hello world exists, so a double click can't create two captures.
+        running=[(Output({"type": "hello-try", "req": ALL}, "disabled"), True, False)],
         prevent_initial_call=True,
     )
     def home_nav(_tries, _new):

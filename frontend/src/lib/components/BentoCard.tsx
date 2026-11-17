@@ -15,11 +15,9 @@ type Props = {
   /** A short label above the title, for example a use case ID. */
   eyebrow?: string;
   /**
-   * Where the card's link goes. With a link, the card follows Magic UI's
-   * layout: the children on top, the title below, and the link appearing on
-   * hover or focus. The link is a plain `<a href>`, so it loads the page in
-   * full. Without a link, the title comes first, the children sit at the
-   * bottom, and the card has no link.
+   * Where the card's link goes. The link shows under the description at all
+   * times, so people see where the card leads. It is a plain `<a href>`, so
+   * it loads the page in full. Without a link, the card has none.
    */
   href?: string;
   /** The link text. */
@@ -31,23 +29,22 @@ type Props = {
 };
 
 // Restyles Magic UI's card for the Janett AI theme without editing its source:
-// theme colors, a smaller title, a readable description, and a link that
-// shows on keyboard focus as well as on hover.
+// theme colors, a smaller title, and a readable description. The title comes
+// first and the children last, the card doesn't lift on hover, and the link
+// under the description shows at every width instead of only on hover.
 const THEMED = cn(
-  "bg-surface",
+  "flex-col-reverse justify-end bg-surface",
   "[&_h3]:text-base [&_h3]:text-fg [&_h3]:dark:text-fg",
   "[&_p.text-neutral-400]:text-sm [&_p.text-neutral-400]:text-muted",
-  "[&_[data-slot=button]]:text-violet-700 [&_[data-slot=button]]:dark:text-violet-300",
+  "[&_[data-slot=button]]:px-0 [&_[data-slot=button]]:text-violet-700 [&_[data-slot=button]]:dark:text-violet-300",
   "[&_[data-slot=button]]:focus-visible:outline-2 [&_[data-slot=button]]:focus-visible:outline-violet-500",
-  "[&>div:focus-within]:translate-y-0 [&>div:focus-within]:opacity-100",
+  "[&>.p-4>:first-child]:translate-y-0!",
+  "[&>.p-4>:last-child]:mt-1 [&>.p-4>:last-child]:flex!",
+  "[&>.bottom-0]:hidden!",
 );
 
-// Without a link: the title first, the children last, no link, and no lift on hover.
-const UNLINKED = cn(
-  "flex-col-reverse",
-  "[&_[data-slot=button]]:hidden",
-  "[&>.p-4>:first-child]:translate-y-0!",
-);
+// Without a link: no link row, and the children sit at the bottom, so actions line up across a row of cards.
+const UNLINKED = "justify-between [&>.p-4>:last-child]:hidden!";
 
 /**
  * One card of Magic UI's bento grid, with Dash children inside.
@@ -72,7 +69,7 @@ const BentoCard = ({ id, className, name, description = "", eyebrow, href, cta =
       href={href || ""}
       cta={cta}
       Icon={Eyebrow}
-      background={children ? <div className={linked ? "px-4 pt-4" : "px-4 pb-4"}>{children}</div> : null}
+      background={children ? <div className="px-4 pb-4">{children}</div> : null}
       className={cn("col-span-1", THEMED, !linked && UNLINKED, className)}
     />
   );
