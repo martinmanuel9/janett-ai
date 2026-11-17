@@ -1,7 +1,7 @@
 # Janett AI
 
-Janett AI checks DIS network captures against a set of use cases. It runs as
-two services from one image: a FastAPI `api` and a Dash `ui`.
+Janett AI checks DIS and IPv6 network captures against a set of use cases. It
+runs as two services from one image: a FastAPI `api` and a Dash `ui`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
@@ -139,6 +139,17 @@ sidebar, or **Try it** on a hello world.
 To leave the wizard at any step, click **Leave guided mode**. Every page also
 works on its own from the sidebar.
 
+### Inspect a packet
+
+On **Manual review**, click a packet number in the grid to open the packet
+inspector. It shows the packet one protocol section at a time, such as
+**PDU header** and **PDU body** for DIS, or **IPv6 header** and **Upper layer**
+for IPv6. Click a section's title to open or close it. Click **Show bytes**
+in a section to see its hex. A CSV row has no bytes, so it has no
+**Show bytes**. The inspector shows values as they are. It never marks the
+planted fault. Clicking a packet number doesn't select the row, so inspecting
+a packet never adds it to a flag.
+
 ### Follow the AI analysis
 
 ![AI analysis, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
@@ -179,6 +190,104 @@ for that use case, hold the pointer over it or open **Why these scores**.
 **Export JSON** and **Export CSV** download the verdicts of the selected
 rules run, the one that **Run approved rules** made or that you picked from
 the earlier runs. They don't export the comparison.
+
+## IPv6
+
+Janett AI checks IPv6 as a second protocol beside DIS. The checks come from
+the IPv6 RFCs and from the AI-Enabled JANETT IPv6 notebook, whose labeled
+example ships with the app.
+
+![Home with the IPv6 hello worlds](docs/screenshots/home-ipv6.png)
+
+### Choose a use case
+
+On **Home**, click **IPv6** in the **DIS / IPv6** switch to show the IPv6
+hello worlds. Open `/?protocol=ipv6` to start on IPv6. Each hello world
+generates a small capture with one planted fault:
+
+| Use case | What the hello world plants                                   |
+| -------- | ------------------------------------------------------------- |
+| `IP6.1`  | A packet whose version isn't 6.                               |
+| `IP6.2`  | A field that overflows its width, such as Hop Limit.          |
+| `IP6.3`  | A multicast source address.                                   |
+| `IP6.4`  | A payload length that doesn't match the captured payload.     |
+| `IP6.5`  | A Next Header that doesn't match the upper-layer protocol.    |
+
+`IP6.2` is a CSV, because a field's width can't overflow on the wire. The
+others are pcaps. The wizard, **Manual review**, **AI analysis**, and
+**Compare** work the same as for DIS.
+
+### Upload a capture
+
+On **Captures**, choose **IPv6** under **Protocol** before you upload. An
+IPv6 upload is either of the following:
+
+- **A classic pcap.** Janett AI reads the IPv6 packets, including extension
+  headers. A pcap that holds only DIS is refused with a message that tells you
+  to choose DIS.
+- **A CSV in the notebook's format.** Name the file `.csv`. One row is one
+  packet, and the file has a header row.
+
+A CSV needs a `version` column and a `src` column. The other columns are
+optional. Header matching ignores case and surrounding spaces, and accepts
+the notebook's aliases:
+
+| Field                | Accepted headers                                                      |
+| -------------------- | --------------------------------------------------------------------- |
+| `version`            | `version`, `ipv6.version`, `ip_version`, `ipv6 version`               |
+| `traffic_class`      | `traffic_class`, `traffic class`, `ipv6.tclass`, `trafficclass`       |
+| `flow_label`         | `flow_label`, `flow label`, `ipv6.flow`, `flowlabel`                  |
+| `payload_length`     | `payload_length`, `payload length`, `ipv6.plen`, `payloadlength`      |
+| `next_header`        | `next_header`, `next header`, `ipv6.nxt`, `nextheader`                |
+| `hop_limit`          | `hop_limit`, `hop limit`, `ipv6.hlim`, `hoplimit`                     |
+| `src`                | `src`, `ipv6.src`, `source`, `source address`, `src_ip`, `source_address` |
+| `dst`                | `dst`, `ipv6.dst`, `destination`, `destination address`, `dst_ip`, `destination_address` |
+| `src_port`           | `src_port`, `source_port`, `tcp.srcport`, `udp.srcport`               |
+| `dst_port`           | `dst_port`, `destination_port`, `tcp.dstport`, `udp.dstport`          |
+| `ts_ns`              | `timestamp`, `time`, `frame.time_epoch`                               |
+| `icmp_type`          | `icmp_type`, `icmpv6.type`, `icmpv6 type`                             |
+| `icmp_code`          | `icmp_code`, `icmpv6.code`, `icmpv6 code`                             |
+| `upper_protocol`     | `upper_protocol`, `protocol`                                          |
+| `captured_payload_length` | `captured_ipv6_payload_length`                                   |
+| `capture_complete`   | `capture_complete`                                                    |
+
+An empty cell, or one that isn't a number, is a missing value. Two columns
+for the same field are an error, and so is a file with more than 5,000 rows.
+Split a larger capture before you upload it.
+
+### Add ground truth with `Compliance_Truth`
+
+An uploaded pcap has no ground truth, so its checks show findings without
+recall or precision. A CSV can carry its own. Add a `Compliance_Truth`
+column, and label each row `1` for compliant or `0` for noncompliant. Leave a
+row empty to leave it unlabeled. The column also accepts `true`, `yes`,
+`pass`, and `compliant`, or `false`, `no`, `fail`, and `noncompliant`. A CSV
+with at least one labeled row shows a **Labeled** chip on its capture card.
+**Compare** then scores it against the labels in one row, **All IPv6 checks**,
+and counts the rows labeled `0` as the noncompliant packets.
+
+### Read "not evaluated"
+
+A rule can't decide a packet that lacks the field it checks. A CSV row with
+an empty `hop_limit` is an example, and so is a pcap cut short by its
+snap length. Janett AI never counts such a packet as a pass or a failure. The
+verdict counts it as **not evaluated** and names the missing field, such as
+"1 not evaluated (missing hop limit)". The count is in the **Not evaluated**
+column of the **Compare** results table.
+
+### Try the notebook example
+
+On **Home**, with **IPv6** chosen, click **Try it** on **Notebook example**.
+It is the notebook's 10 packets as a labeled CSV: 5 are labeled noncompliant,
+2 are labeled compliant, and 3 are unlabeled. It covers every IPv6 use case,
+so the wizard opens at **Use case**.
+
+To see the scores without the wizard, open **Compare**, choose the capture,
+and click **Run approved rules**. The approved seed rules find all 5
+noncompliant packets with no false alarms, and the results table shows the
+rows with a missing field as not evaluated.
+
+![Compare, scoring the notebook example against its labels](docs/screenshots/compare-ipv6.png)
 
 ## Models
 

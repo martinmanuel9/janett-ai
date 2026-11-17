@@ -1,7 +1,12 @@
-"""IPv6 in the browser: the Home switch shows the IPv6 hello worlds, and one opens the guided flow."""
+"""IPv6 in the browser: the Home switch, the guided hello world, the notebook example, and CSV upload."""
 
+import re
+from urllib.parse import parse_qs, urlparse
+
+import pytest
 from playwright.sync_api import expect
 
+from janett_ai.core.ipv6.generate import ipv6_hello_world, notebook_example
 from tests.e2e.conftest import assert_no_dash_errors
 
 IPV6_CARDS = ["IP6.1", "IP6.2", "IP6.3", "IP6.4", "IP6.5", "notebook-example"]
@@ -45,3 +50,85 @@ def test_home_switches_to_ipv6_and_try_it_opens_the_guided_flow(page):
     expect(grid).to_contain_text("Source is multicast")
     page.wait_for_load_state("networkidle")
     assert_no_dash_errors(page)
+
+
+PERCENT_100 = re.compile(r"100\s*%")
+
+
+def _recall(page, column: int):
+    """The recall figure in a column of the guided check's Compare row: 1 is manual review, 2 is the agent."""
+    cell = page.locator("tr", has_text="This check").locator("td").nth(column)
+    cell.scroll_into_view_if_needed()
+    return cell.locator("span", has_text="%").first
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_ipv6_hello_world(page, theme):
+    (planted,) = ipv6_hello_world("IP6.3")[2]
+
+    page.goto("/?protocol=ipv6")
+    page.locator("#hello-IP6\\.3").get_by_role("button", name="Try it").click()
+    page.wait_for_url("**/new?*step=mode*")
+    page.locator("button", has_text="Both").first.click()
+    page.locator("#new-next").click()
+
+    # Manual path: flag the multicast packet and submit.
+    page.wait_for_url("**/manual?*")
+    page.locator("#manual-start").click()
+    for packet in planted.packets:
+        page.locator(f'#manual-grid .ag-center-cols-container .ag-row[row-id="{packet}"]').click()
+    page.locator("#manual-flag").click()
+    page.locator("#manual-submit").click()
+    expect(page.locator("#wizard-text")).to_contain_text("Review submitted")
+    page.locator("#wizard-next").click()
+
+    # AI path: the scripted agent runs, then Compare shows both columns.
+    page.wait_for_url("**/ai?*")
+    expect(page.locator("#agent-model")).to_contain_text("Scripted demo")
+    page.locator("#agent-run").click()
+    page.wait_for_url("**/runs/*")
+    expect(page.locator("#ai-timeline").get_by_text("Finished with 1 finding")).to_be_visible(timeout=30_000)
+    page.locator("#wizard-next").click()
+    expect(page.locator("#wizard-text")).to_contain_text("approve the rules you trust")
+    page.locator("#wizard-next").click()
+    page.wait_for_url("**/compare?*")
+    expect(_recall(page, 1)).to_have_text(PERCENT_100, timeout=10_000)
+    expect(_recall(page, 2)).to_have_text(PERCENT_100, timeout=10_000)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_notebook_example(page, theme):
+    page.goto("/?protocol=ipv6")
+    page.locator("#hello-notebook-example").get_by_role("button", name="Try it").click()
+    # The notebook example covers every IPv6 use case, so the wizard opens at the use case step.
+    page.wait_for_url("**/new?*step=usecase*")
+    capture_id = parse_qs(urlparse(page.url).query)["capture"][0]
+
+    page.goto(f"/compare?capture={capture_id}")
+    page.get_by_role("button", name="Run approved rules").click()
+    row = page.locator("tr", has_text="All IPv6 checks")
+    expect(row).to_be_visible(timeout=10_000)
+    expect(row).to_contain_text("Scored against the CSV's labels")
+    # The labels mark 5 packets noncompliant, and the approved rules find all 5.
+    score = page.locator("#score-table tbody tr")
+    expect(score.locator("td")).to_have_text(["All IPv6 checks", "5", "5", "0"], timeout=10_000)
+    # Packets with a missing field count as not evaluated, never as a pass.
+    verdicts = page.locator("#results-table")
+    expect(verdicts).to_contain_text("Not evaluated")
+    expect(verdicts).to_contain_text("not evaluated (missing hop limit)")
+    page.wait_for_load_state("networkidle")
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_csv_upload(page, tmp_path, theme):
+    csv_file = tmp_path / "notebook-demo.csv"
+    csv_file.write_bytes(notebook_example())
+
+    page.goto("/captures")
+    page.locator("#upload-protocol").get_by_text("IPv6", exact=True).click()
+    page.locator("#upload input[type=file]").set_input_files(csv_file)
+    card = page.locator(".capture-card", has_text="notebook-demo.csv").first
+    expect(card).to_contain_text("Labeled", timeout=10_000)
+    expect(card).to_contain_text("10 packets")
+    expect(card).to_contain_text("IPv6")
+    page.wait_for_load_state("networkidle")
