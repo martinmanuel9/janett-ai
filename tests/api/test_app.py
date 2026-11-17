@@ -84,7 +84,9 @@ def test_requires_key(make):
 
 def test_health_without_spec(make):
     body = make().get("/health").json()
-    assert body["ok"] is True and body["spec_indexed"] is False and body["llm"] == "fake:fake"
+    assert (
+        body["status"] == "ok" and body["ok"] is True and body["spec_indexed"] is False and body["llm"] == "fake:fake"
+    )
 
 
 def test_requirements(make):

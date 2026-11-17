@@ -4,6 +4,7 @@ import time
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 
 from janett_ai.api.app import create_app
 from janett_ai.core.chunks import Chunk, keyword_chunks
@@ -143,7 +144,7 @@ def test_numeric_pages_tie_break_numerically(make_store):
 
 def test_hnsw_matches_exact_search(store):
     rng = random.Random(7)
-    words = [f"w{i}" for i in range(400)]
+    words = [f"w{i}" for i in range(60)]
     store.replace_chunks(
         "ipv6",
         [Chunk("ipv6", f"p#{i}", "p", i, 0, 1, " ".join(rng.sample(words, 12))) for i in range(1, 301)],
@@ -151,15 +152,31 @@ def test_hnsw_matches_exact_search(store):
     embedder = HashEmbedder()
     embed_pending(store, embedder, "ipv6")
     query = embedder.embed([" ".join(rng.sample(words, 12))])[0]
-    got = [c.chunk_id for c in store.nearest_chunks("ipv6", query, 5, model="hash")]
+    embed_pending(store, FakeEmbedder(), "ipv6")  # a second model, so the model filter discards rows
+    select = (
+        "WITH near AS MATERIALIZED (SELECT chunk_id, embedding OPERATOR(extensions.<=>) %s::extensions.vector AS dist "
+        "FROM chunk_embeddings WHERE corpus = 'ipv6' AND model = 'hash' ORDER BY dist LIMIT 20) "
+        'SELECT chunk_id FROM near ORDER BY dist, chunk_id COLLATE "C" LIMIT 5'
+    )
+    args = (_vector_text(query),)
+    with store._pool.connection() as conn:  # DDL here is rolled back below
+        conn.row_factory = dict_row
+        conn.execute("ANALYZE chunk_embeddings")
+        # The primary key would win the plan at 300 rows, so take it away to leave HNSW as the only index.
+        conn.execute("ALTER TABLE chunk_embeddings DROP CONSTRAINT chunk_embeddings_pkey")
+        conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+        conn.execute("SET LOCAL enable_seqscan = off")
+        conn.execute("SET LOCAL enable_bitmapscan = off")
+        plan = "\n".join(r["QUERY PLAN"] for r in conn.execute("EXPLAIN " + select, args).fetchall())
+        assert "chunk_embeddings_hnsw" in plan
+        indexed = [r["chunk_id"] for r in conn.execute(select, args).fetchall()]
+        conn.rollback()
     with store._tx() as conn:
         conn.execute("SET LOCAL enable_indexscan = off")
-        rows = conn.execute(
-            "SELECT chunk_id FROM chunk_embeddings WHERE corpus = 'ipv6' AND model = 'hash' "
-            "ORDER BY embedding OPERATOR(extensions.<=>) %s::extensions.vector LIMIT 5",
-            (_vector_text(query),),
-        ).fetchall()
-    assert got == [r["chunk_id"] for r in rows]
+        conn.execute("SET LOCAL enable_bitmapscan = off")
+        exact = [r["chunk_id"] for r in conn.execute(select, args).fetchall()]
+    assert indexed == exact
+    assert [c.chunk_id for c in store.nearest_chunks("ipv6", query, 5, model="hash")] == exact
 
 
 def test_nearest_filters_model(store):

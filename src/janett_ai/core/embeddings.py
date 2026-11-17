@@ -164,6 +164,8 @@ class EmbeddingWorker:
             self._wake.clear()  # a wake() during the pass makes the next wait return at once
             for corpus in self._corpora:
                 self._pass(corpus)
+            if self._stop.is_set():
+                break  # stop() may have set the wake that the clear above erased
             self._wake.wait(self._interval_s)
 
     def _pass(self, corpus: str) -> None:
