@@ -220,76 +220,45 @@
     outline-offset: 2px;
   }
 
-  /*
-   * Screens that keep their slice 2 controls. Tailwind's reset strips
-   * buttons, headings, and tables, so this gives them a plain, themed look.
-   */
-  .jn-legacy {
-    font-size: var(--text-sm);
-  }
-  .jn-legacy h3,
-  .jn-legacy h4 {
-    margin: 1.5rem 0 0.5rem;
-    font-weight: 600;
-  }
-  .jn-legacy h3 {
-    font-size: var(--text-base);
-  }
-  .jn-legacy button {
+  /* A checklist drawn as chips: the checkbox hides, and a checked chip takes the accent. */
+  .jn-chips label {
     display: inline-flex;
     align-items: center;
-    margin: 2px 0;
-    padding: 0.375rem 0.75rem;
-    border: 1px solid var(--jn-line);
-    border-radius: var(--radius-lg);
+    position: relative;
+    padding: 0.25rem 0.75rem !important;
+    border: 1px solid color-mix(in oklab, var(--jn-muted) 40%, transparent) !important;
+    border-radius: 9999px;
     background-color: var(--jn-surface);
     color: var(--jn-fg);
+    font-size: var(--text-xs);
     font-weight: 500;
     cursor: pointer;
+    user-select: none;
+    transition: background-color 150ms, border-color 150ms;
   }
-  .jn-legacy button:hover:not(:disabled) {
+  .jn-chips label:hover {
     background-color: var(--jn-raised);
   }
-  .jn-legacy button:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
+  .jn-chips .dash-options-list-option-wrapper {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
   }
-  .jn-legacy p {
-    color: var(--jn-muted) !important;
+  .jn-chips label:has(input:checked) {
+    border-color: var(--color-violet-500) !important;
+    background-color: color-mix(in oklab, var(--color-violet-500) 14%, transparent);
   }
-  .jn-legacy table:not(.dash-spreadsheet) {
-    border-collapse: collapse;
+  .jn-chips label:has(input:focus-visible) {
+    outline: 2px solid var(--color-violet-500);
+    outline-offset: 2px;
   }
-  .jn-legacy table:not(.dash-spreadsheet) th,
-  .jn-legacy table:not(.dash-spreadsheet) td {
-    padding: 0.375rem 0.75rem;
-    border-bottom: 1px solid var(--jn-line);
-    text-align: left;
-  }
-  .jn-legacy pre {
-    background-color: var(--jn-raised) !important;
-    border-radius: var(--radius-md);
-  }
-  .jn-legacy input[type="text"],
-  .jn-legacy textarea {
-    padding: 0.375rem 0.625rem;
-    border: 1px solid var(--jn-line);
-    border-radius: var(--radius-md);
-    background-color: var(--jn-bg);
-  }
-  .jn-legacy details > summary {
-    cursor: pointer;
-    font-weight: 600;
-  }
-  /* The slice 2 data tables, themed. Row highlights are inline styles, so they still win. */
-  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner td,
-  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner th {
-    background-color: var(--jn-surface);
-    color: var(--jn-fg);
-    border-color: var(--jn-line);
-  }
-  .jn-legacy .dash-spreadsheet-container .dash-spreadsheet-inner th {
-    background-color: var(--jn-raised);
+
+  /* The upload drop zone: Dash's Upload renders a div that takes these classes. */
+  .jn-drop:focus-visible {
+    outline: 2px solid var(--color-violet-500);
+    outline-offset: 2px;
   }
 }
 

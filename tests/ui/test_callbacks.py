@@ -5,7 +5,7 @@ import httpx
 
 from janett_ai.ui import app as ui
 from janett_ai.ui.client import ApiClient, ApiError
-from janett_ai.ui.pages import compare, rules_views
+from janett_ai.ui.pages import captures, compare, rules_views
 from janett_ai.ui.pages import rules as rules_page
 
 
@@ -48,7 +48,7 @@ def test_error_alert():
 
 def test_generate_passes_faults():
     client = FakeClient(generate={"id": 2})
-    cid, alert = ui.generate_capture(client, ["bad_length"])
+    cid, alert = captures.generate_capture(client, ["bad_length"])
     assert cid == 2 and alert is None
     assert client.calls == [("generate", (["bad_length"],))]
 
@@ -56,7 +56,7 @@ def test_generate_passes_faults():
 def test_upload_decodes_contents():
     client = FakeClient(upload={"id": 1})
     data = base64.b64encode(b"pcapbytes").decode()
-    ui.upload_capture(client, f"data:application/octet-stream;base64,{data}", "x.pcap")
+    captures.upload_capture(client, f"data:application/octet-stream;base64,{data}", "x.pcap")
     assert client.calls == [("upload", ("x.pcap", b"pcapbytes"))]
 
 
@@ -136,7 +136,7 @@ def test_render_errors_go_to_the_shared_alert():
     boom = ApiError(0, "could not reach the API")
     client = FakeClient(captures=boom, requirements=boom, rules=boom, get_run=boom)
     for body, alert in (
-        ui.render_captures(client),
+        captures.render_captures(client),
         rules_page.render(client),
     ):
         assert "alert-dismiss" not in text_of(body)
@@ -145,7 +145,7 @@ def test_render_errors_go_to_the_shared_alert():
 
 def test_render_ok_clears_alert_without_dismiss_conflict():
     client = FakeClient(captures=[])
-    _body, alert = ui.render_captures(client)
+    _body, alert = captures.render_captures(client)
     assert alert is ui.no_update
 
 
@@ -192,7 +192,7 @@ def test_callback_that_sets_run_select_value_also_sets_its_options():
 
 def test_run_button_moved_off_the_captures_table():
     client = FakeClient(captures=[{"id": 1, "name": "n", "created": "t", "size": 1, "has_planted": False}])
-    assert '"type": "run"' not in text_of(ui.captures_view(client))
+    assert '"type": "run"' not in text_of(captures.captures_view(client))
 
 
 def _layout_ids(component, found: set) -> set:

@@ -804,3 +804,30 @@ def test_new_check_opens_on_its_step_without_waiting_for_a_callback():
 def test_guided_banner_stays_on_a_run_page_that_keeps_its_query():
     moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5?capture=9")
     assert moved["step"] == "review" and href is nc.no_update
+
+
+def test_captures_view_groups_cards_and_links_to_the_screens():
+    from janett_ai.ui.pages import captures_views
+
+    captures = [
+        {"id": 1, "name": "Hello world: UC1.4 PDU length accuracy", "created": "t1", "size": 2048, "has_planted": True},
+        {"id": 2, "name": "generated-seed7-bad_length-exercise_zero", "created": "t2", "size": 50, "has_planted": True},
+        {"id": 3, "name": "mine.pcap", "created": "t3", "size": 3 * 1024 * 1024, "has_planted": False},
+    ]
+    text = text_of(captures_views.captures_view(captures))
+    for expected in (
+        "Hello world captures",
+        "Generated captures",
+        "Uploaded captures",
+        "UC1.4",
+        "PDU length accuracy",
+        "Wrong declared length",
+        "Exercise ID of zero",
+        "2.0 KB",
+        "3.0 MB",
+        "/manual?capture=2",
+        "/ai?capture=2",
+        "/compare?capture=3",
+    ):
+        assert expected in text
+    assert captures_views.NO_CAPTURES in text_of(captures_views.captures_view([]))

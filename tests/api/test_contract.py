@@ -1,9 +1,9 @@
 """Feeds the API's real payloads into the UI helpers, so a key the UI reads but the API doesn't send fails here."""
 
 from janett_ai.core.provider import FakeChatProvider
-from janett_ai.ui import agent, narrate, skills
+from janett_ai.ui import agent, narrate
 from janett_ai.ui.pages import ai_views as ai
-from janett_ai.ui.pages import compare_views
+from janett_ai.ui.pages import compare_views, skills, skills_views
 from janett_ai.ui.pages.manual import score_view
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
@@ -56,7 +56,7 @@ def test_manual_review_payload_renders_in_the_ui(make):  # noqa: F811
 
 def test_skill_payloads_render_in_the_ui(make):  # noqa: F811
     client = make()
-    rows = skills.table_rows(client.get("/skills").json())
-    assert rows and all(r["covers"] for r in rows)
+    rows = client.get("/skills").json()
+    assert rows and all(skills_views.covers_of(r) for r in rows)
     detail = client.get(f"/skills/{rows[0]['name']}/{rows[0]['version']}").json()
     assert detail["text"] and skills.action_buttons_disabled(detail["status"])

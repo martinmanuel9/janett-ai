@@ -1,7 +1,7 @@
 import json
 
-from janett_ai.ui import skills
 from janett_ai.ui.client import ApiError
+from janett_ai.ui.pages import skills, skills_views
 from tests.ui.test_callbacks import FakeClient, text_of
 
 ROWS = [
@@ -10,17 +10,25 @@ ROWS = [
 ]
 
 
-def test_skills_table_columns_and_rows():
-    table = skills.skills_table(ROWS)
-    assert [c["id"] for c in table.columns] == ["name", "version", "status", "covers"]
-    assert table.data[0] == {
-        "id": "uc1-skill:1",
-        "name": "uc1-skill",
-        "version": 1,
-        "status": "approved",
-        "covers": "UC1.1, UC1.2",
-    }
-    assert table.row_selectable == "single"
+REQUIREMENTS = [{"id": "UC1.1", "title": "Protocol version"}, {"id": "UC1.2", "title": "Exercise ID"}]
+
+
+def test_skills_view_lists_versions_with_readable_cover_chips():
+    view = skills_views.skills_view(ROWS, REQUIREMENTS, "uc1-skill:2")
+    text = text_of(view)
+    for expected in ("uc1-skill", "UC1.1", "Protocol version", "UC1.2", "Exercise ID", "Approved", "Draft"):
+        assert expected in text
+    cards = view.children
+    assert [c.id["skill"] for c in cards] == ["uc1-skill:2", "uc1-skill:1"]  # newest version first
+    assert [c.className.count("ring-violet-500") for c in cards] == [1, 0]  # only the selected card has the ring
+
+
+def test_skills_view_empty():
+    assert skills_views.NO_SKILLS in text_of(skills_views.skills_view([], [], None))
+
+
+def test_row_id_round_trips():
+    assert skills_views.parse_row_id(skills_views.row_id("a:b", 3)) == ("a:b", 3)
 
 
 def test_save_returns_new_version():
@@ -54,21 +62,14 @@ def test_action_buttons_disabled():
     assert enabled(None) == set()
 
 
-def test_selected_id_and_index_of():
-    data = skills.table_rows(ROWS)
-    assert skills.selected_id(data, [1]) == "uc1-skill:2"
-    assert skills.selected_id(data, []) is None
-    assert skills.index_of(data, "uc1-skill:2") == [1]
-    assert skills.index_of(data, "gone:1") == []
-
-
 def test_frontmatter_name():
     assert skills.frontmatter_name("---\nname: uc1-skill\ndescription: x\n---\nbody") == "uc1-skill"
     assert skills.frontmatter_name("no frontmatter") is None
 
 
 def test_layout_has_note_and_buttons():
-    text = text_of(skills.layout())
+    client = FakeClient(skills=ROWS, requirements=REQUIREMENTS)
+    text = text_of(skills.layout(client))
     for label in ("Save as new version", "Review", "Approve", "Retire", skills.COVERAGE_NOTE):
         assert label in text
     assert json.loads(text)  # serializes

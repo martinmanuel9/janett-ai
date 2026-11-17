@@ -7,9 +7,6 @@ from dash import ctx, html, no_update
 
 from janett_ai.ui.client import ApiError
 
-_MUTED = {"color": "#555", "margin": "4px 0"}
-_CELL = {"textAlign": "left", "padding": "6px 10px", "fontFamily": "sans-serif", "whiteSpace": "normal"}
-
 
 def error_alert(message: str) -> html.Div:
     """Builds a dismissible alert that shows an API error."""
@@ -35,10 +32,6 @@ def _render(view: Callable[[], object]) -> tuple[object, html.Div | None]:
     """Renders a view into `(body, alert)`: on an API error the body is left alone and the alert is set."""
     body, alert = _guarded(view)
     return (body, no_update) if alert is None else (no_update, alert)
-
-
-def _field(label: str, control) -> html.Div:
-    return html.Div([html.Label(label), control], style={"margin": "8px 0"})
 
 
 def page_of(pathname: str | None) -> str:
