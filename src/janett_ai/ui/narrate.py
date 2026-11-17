@@ -41,8 +41,9 @@ ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You appro
 WORKFLOW_NODES: list[dict] = [
     {"id": "capture", "label": "Capture", "actor": "data"},
     {"id": "skill", "label": "Skill", "actor": "human"},
-    {"id": "agent", "label": "Agent", "actor": "ai"},
+    {"id": "controller", "label": "Controller", "actor": "ai"},
     {"id": "rules", "label": "Proposed rules", "actor": "ai"},
+    {"id": "observer", "label": "Observer", "actor": "ai"},
     {"id": "approval", "label": "Your approval", "actor": "human"},
     {"id": "verdicts", "label": "Verdicts", "actor": "code"},
     {"id": "compare", "label": "Compare", "actor": "data"},
@@ -70,12 +71,13 @@ STAGE_DETAILS: dict[str, dict] = {
         "The requirement text and the allowed tools.",
         "The brief that the agent follows.",
     ),
-    "agent": _stage(
-        "agent",
-        "Agent",
-        "The AI model reads the requirement, inspects the capture with read-only tools, and drafts rules.",
+    "controller": _stage(
+        "controller",
+        "Controller",
+        "The AI model reads the requirement, inspects the capture with read-only tools, and drafts rules."
+        " It works in rounds, and after each round it decides to accept, revise the rule, re-run the observer, or stop.",
         "The skill, the capture, and the DIS standard when it is mounted.",
-        "Draft rules and a short list of findings.",
+        "Draft rules, a short list of findings, and a decision for each round.",
     ),
     "rules": _stage(
         "rules",
@@ -83,6 +85,14 @@ STAGE_DETAILS: dict[str, dict] = {
         "Draft rules that the agent wrote. A draft does nothing until you approve it.",
         "The agent's rule proposals.",
         "Rules waiting for your review.",
+    ),
+    "observer": _stage(
+        "observer",
+        "Observer",
+        "A second AI pass reviews each rule's verdict on individual packets and cites the spec."
+        " It can agree or dispute, but it never changes a verdict, a finding, or a score.",
+        "A rule's verdicts, the packets, and the spec passages.",
+        "An assessment for each reviewed packet, with checked citations.",
     ),
     "approval": _stage(
         "approval",
@@ -111,19 +121,24 @@ STAGE_DETAILS: dict[str, dict] = {
 def canvas_state(run: dict | None) -> tuple[str | None, list[str]]:
     """Returns the active workflow node and the done nodes for `run`.
 
-    With no run, the capture is active. A running, failed, or stopped run keeps the agent active. A finished run
-    moves on to the approval, then to the verdicts once any proposed rule is approved. A finished run that proposed
-    nothing has no active node.
+    With no run, the capture is active. A running, failed, or stopped run keeps the controller active, or the
+    observer once the observer's steps have begun. A finished run moves on to the approval, then to the verdicts
+    once any proposed rule is approved. A finished run that proposed nothing has no active node.
     """
     if run is None:
         return "capture", []
     proposed = run.get("proposed") or []
     if run.get("status") != "done":
-        return "agent", ["capture", "skill", *(["rules"] if proposed else [])]
-    done = ["capture", "skill", "agent"]
+        steps = run.get("steps") or []
+        if steps and steps[-1].get("role") == "observer":
+            return "observer", ["capture", "skill", "controller", *(["rules"] if proposed else [])]
+        return "controller", ["capture", "skill", *(["rules"] if proposed else [])]
+    done = ["capture", "skill", "controller"]
     if not proposed:
         return None, done
     done.append("rules")
+    if run.get("observations"):
+        done.append("observer")
     if any(r.get("status") == "approved" for r in proposed):
         return "verdicts", [*done, "approval"]
     return "approval", done
@@ -305,9 +320,105 @@ def narrate_step(step: dict) -> dict:
     return card
 
 
+def _controller_steps(run: dict) -> list[dict]:
+    """The steps of the controller's tool loop. Observer steps and decisions have their own lanes."""
+    return [
+        s
+        for s in run.get("steps") or []
+        if s.get("role", "controller") == "controller" and s["kind"] in ("model", "tool", "error")
+    ]
+
+
 def narrate_run(run: dict) -> list[dict]:
-    """Narrates every step of an agent run, in order."""
-    return [narrate_step(s) for s in run.get("steps") or []]
+    """Narrates the steps of the controller's tool loop, in order."""
+    return [narrate_step(s) for s in _controller_steps(run)]
+
+
+# Observer and controller lanes
+
+OUTCOME_LABELS = {"fail": "Rule says fail", "pass": "Rule says pass", "not_evaluated": "Rule says not evaluated"}
+ASSESSMENT_LABELS = {"agree": "Agrees", "dispute": "Disputes", "unsupported": "Unsupported", "error": "Error"}
+STANCE_LABELS = {"uphold": "Upholds", "challenge": "Challenges"}
+ACTION_LABELS = {
+    "accept": "Accept",
+    "revise_rule": "Revise the rule",
+    "rerun_observer": "Re-run the observer",
+    "stop": "Stop",
+}
+
+
+def narrate_observation(obs: dict) -> dict:
+    """Turns one observation into the labels that an observer card shows.
+
+    The explanation and the critic's reason are the model's own words. `critic` and `revised` are None unless the
+    observation has a critique or a revised first answer.
+    """
+    critique, initial = obs.get("critique"), obs.get("initial")
+    return {
+        "key": f"{obs['round']}-{obs['packet']}-{obs['rule_id']}",
+        "packet": obs["packet"],
+        "rule": f"{obs['rule_id']} v{obs['rule_version']}",
+        "outcome_label": OUTCOME_LABELS.get(obs["outcome"], obs["outcome"]),
+        "assessment": obs["assessment"],
+        "assessment_label": ASSESSMENT_LABELS.get(obs["assessment"], obs["assessment"]),
+        "explanation": obs.get("explanation") or "",
+        "citations": list(obs.get("citations") or []),
+        "critic": None
+        if not critique
+        else {
+            "stance_label": STANCE_LABELS.get(critique["stance"], critique["stance"]),
+            "reason": critique.get("reason") or "",
+            "citations": list(critique.get("citations") or []),
+        },
+        "revised": None
+        if not initial
+        else {
+            "initial_label": ASSESSMENT_LABELS.get(initial.get("assessment"), str(initial.get("assessment"))),
+            "initial_explanation": initial.get("explanation") or "",
+        },
+    }
+
+
+def narrate_decision(d: dict) -> dict:
+    """Turns a controller decision into a `StepTimeline` card. The reason is the model's own words."""
+    label = ACTION_LABELS.get(d["action"], d["action"])
+    return {
+        "key": f"decision-{d['round']}",
+        "kind": "model",
+        "headline": f"Decision: {label}",
+        "actor": "ai",
+        "reasoning": d.get("reason") or None,
+        "evidence": [],
+        "raw": _raw(d),
+    }
+
+
+def narrate_controller(run: dict) -> list[dict]:
+    """Narrates the controller lane: for each round a "Round N" header, its steps, and its decision.
+
+    The decisions come from the run's steps, so a running run shows the rounds so far.
+    """
+    steps = _controller_steps(run)
+    decisions = [
+        s["content"] for s in run.get("steps") or [] if s["kind"] == "decision" and isinstance(s.get("content"), dict)
+    ] or list(run.get("decisions") or [])
+    rounds = sorted({s.get("round", 1) for s in steps} | {d["round"] for d in decisions})
+    cards: list[dict] = []
+    for number in rounds:
+        cards.append(
+            {
+                "key": f"round-{number}",
+                "kind": "tool",
+                "headline": f"Round {number}",
+                "actor": None,
+                "reasoning": None,
+                "evidence": [],
+                "raw": None,
+            }
+        )
+        cards += [narrate_step(s) for s in steps if s.get("round", 1) == number]
+        cards += [narrate_decision(d) for d in decisions if d["round"] == number]
+    return cards
 
 
 # Why chain
@@ -432,7 +543,14 @@ def explain_score(row: dict | None, who: str, labeled: bool = False) -> dict[str
         if false_alarms
         else f"{subject} raised no false alarms."
     )
-    return {"recall": recall, "precision": precision, "false_alarms": alarms}
+    said = {"recall": recall, "precision": precision, "false_alarms": alarms}
+    unsure = row.get("inconclusive") or 0
+    if unsure:
+        said["inconclusive"] = (
+            f"{subject} flagged {_plural(unsure, 'packet')} only in inconclusive findings, whose citations didn't"
+            " check out. They count toward no other score."
+        )
+    return said
 
 
 def percent(value: float | None) -> int | None:

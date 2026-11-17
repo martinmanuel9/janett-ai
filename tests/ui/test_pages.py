@@ -1,5 +1,7 @@
 """The app shell, the page registry, and the AI analysis page."""
 
+import json
+
 import dash
 
 from janett_ai.core.provider import FakeChatProvider
@@ -102,7 +104,7 @@ def _run(**over):
 def test_done_run_without_proposals_shows_a_note_not_an_error():
     state = ai_views.run_state(_run(), [REQUIREMENT])
     assert state["active"] is None
-    assert state["done"] == ["capture", "skill", "agent"]
+    assert state["done"] == ["capture", "skill", "controller"]
     assert ai_views.NO_PROPOSALS in text_of(state["canvas_note"])
     assert "The agent reported no findings." in text_of(state["findings"])
     assert narrate.NO_GROUND_TRUTH in text_of(state["scores"])
@@ -115,13 +117,13 @@ def test_scores_only_for_a_done_run():
     assert not _find(running["scores"], "NumberTicker")
     done = ai_views.run_state(_run(score=score), [REQUIREMENT])
     tickers = _find(done["scores"], "NumberTicker")
-    assert [t.value for t in tickers] == [50, 100, 0]
+    assert [t.value for t in tickers] == [50, 100, 0, 0]
     assert "The agent found 1 of the 2 planted faults." in text_of(done["scores"])
 
 
 def test_failed_run_keeps_the_agent_active_and_says_why():
     state = ai_views.run_state(_run(status="failed", error="Ollama is down"), [REQUIREMENT])
-    assert state["active"] == "agent" and not state["running"]
+    assert state["active"] == "controller" and not state["running"]
     assert "Ollama is down" in text_of(state["status"])
 
 
@@ -139,7 +141,10 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
     requirements = client.get("/requirements").json()
     body = ai_views.run_view(ai_views.run_state(run, requirements))
     (timeline,) = _find(body, "StepTimeline")
-    assert len(timeline.steps) == len(run["steps"])
+    controller = [s for s in run["steps"] if s["kind"] in ("model", "tool", "error")]
+    # Each round adds a header and, when the controller decided, a decision card.
+    assert len(timeline.steps) > len(controller)
+    assert timeline.steps[0]["headline"] == "Round 1"
     (canvas,) = _find(body, "WorkflowCanvas")
     assert canvas.active == "approval"
     cards = [c for c in _find(body, "Div") if getattr(c, "className", "") and "why-card" in c.className]
@@ -1247,3 +1252,193 @@ def test_home_labeled_recall_says_what_the_labels_cover():
     recall, hint = home._recall(_home_client(agent_run={**run, "score": score}), run)
     assert recall == narrate.percent(0.2)
     assert hint.endswith(narrate.labels_scope("IP6.3"))
+
+
+# Controller and observer lanes, run settings, and inconclusive counts
+
+CITE = {
+    "corpus": "rfc",
+    "page": "3",
+    "chunk_id": "c1",
+    "quote": "invented quote",
+    "start": 1,
+    "end": 5,
+    "status": "verified",
+    "reason": "",
+    "label": "RFC 8200 §3",
+}
+
+
+def _observation(**over):
+    return {
+        "round": 1,
+        "packet": 7,
+        "rule_id": "AI-x",
+        "rule_version": 1,
+        "outcome": "fail",
+        "assessment": "dispute",
+        "explanation": "The header is fine.",
+        "citations": [CITE],
+        "fields": [],
+        "initial": {"assessment": "agree", "explanation": "First look."},
+        "critique": {"stance": "challenge", "reason": "Quote the spec.", "citations": []},
+        **over,
+    }
+
+
+def test_observer_lane_cards():
+    run = _run(observations=[_observation(), _observation(packet=9, assessment="agree", initial=None, critique=None)])
+    lane = ai_views.observer_lane(run, 1)
+    text = text_of(lane)
+    assert "Disputes" in text and "Agrees" in text
+    assert "Rule says fail" in text
+    assert "Critic" in text and "Challenges" in text and "Quote the spec." in text
+    assert "Revised answer" in text and "First look." in text
+    assert "the model's words" in text.lower()
+    # Packet chips open the inspector; citation chips use the page's citation panel.
+    assert '"type": "ai-packet", "capture": 1, "index": 7' in text
+    assert '"type": "ai-cite-chip"' in text
+    ids = [c.id for c in _find(lane, "Button")]
+    assert len({str(i) for i in ids}) == len(ids)
+
+
+def test_observer_lane_is_empty_before_any_observation():
+    assert ai_views.NO_OBSERVATIONS in text_of(ai_views.observer_lane(_run(), 1))
+    assert "No observations yet" in text_of(ai_views.observer_lane(_run(status="running"), 1))
+
+
+def test_controller_lane_rounds_and_decision_reason():
+    steps = [
+        {"step": 1, "kind": "model", "role": "controller", "round": 1, "content": {"tool_calls": []}},
+        {"step": 2, "kind": "model", "role": "controller", "round": 2, "content": {"tool_calls": []}},
+    ]
+    decisions = [
+        {"round": 1, "action": "revise_rule", "reason": "The rule is too broad.", "final": False},
+        {"round": 2, "action": "accept", "reason": "Good enough.", "final": True},
+    ]
+    run = _run(steps=steps, decisions=decisions)
+    lane = ai_views.controller_lane(run)
+    headlines = [c["headline"] for c in lane]
+    assert headlines.index("Round 1") < headlines.index("Decision: Revise the rule") < headlines.index("Round 2")
+    assert headlines[-1] == "Decision: Accept"
+    by_headline = {c["headline"]: c for c in lane}
+    assert by_headline["Decision: Revise the rule"]["reasoning"] == "The rule is too broad."
+    assert ai_views.run_state(run, [REQUIREMENT])["steps"][0]["key"].startswith("4:")
+
+
+def test_finding_card_shows_disputed_count_and_inconclusive_reason():
+    finding = {
+        "requirement": "UC1.4",
+        "rule_id": "AI-x",
+        "rule_version": 1,
+        "packets": [7, 8, 9],
+        "note": "n",
+        "status": "confirmed",
+        "reason": "",
+    }
+    unchecked = {**CITE, "status": "unverified"}
+    observations = [
+        _observation(packet=7),
+        _observation(packet=7, round=2),  # The same packet counts once.
+        _observation(packet=8, citations=[unchecked]),  # Disputes without a verified citation.
+        _observation(packet=9, assessment="agree"),
+        _observation(packet=11),  # Not in the finding.
+    ]
+    text = text_of(ai_views.findings_view(_run(findings=[finding], observations=observations), 0))
+    assert "Disputed on 1 packet" in text
+    assert "Inconclusive" not in text
+    unsure = {**finding, "status": "inconclusive", "reason": "Quote not found in RFC 8200 §3"}
+    text = text_of(ai_views.findings_view(_run(findings=[unsure], observations=[]), 0))
+    assert "Inconclusive" in text and json.dumps("Quote not found in RFC 8200 §3")[1:-1] in text
+    assert "Disputed on" not in text
+
+
+def test_score_tiles_show_inconclusive():
+    score = [
+        {
+            "requirement": "UC1.4",
+            "planted": 2,
+            "detected": 1,
+            "false_alarms": 0,
+            "precision": 1.0,
+            "recall": 0.5,
+            "inconclusive": 3,
+        }
+    ]
+    scores = ai_views.run_state(_run(score=score), [REQUIREMENT])["scores"]
+    assert [t.value for t in _find(scores, "NumberTicker")] == [50, 100, 0, 3]
+    text = text_of(scores)
+    assert "Inconclusive" in text and "3 packets" in text
+
+
+def test_canvas_has_controller_and_observer_nodes():
+    page = ai.layout(_page_client(agent_runs=[]))
+    (canvas,) = _find(page, "WorkflowCanvas")
+    assert [n["id"] for n in canvas.nodes] == [
+        "capture",
+        "skill",
+        "controller",
+        "rules",
+        "observer",
+        "approval",
+        "verdicts",
+        "compare",
+    ]
+    assert "ai-observer" in text_of(page)
+    for node in ("controller", "observer"):
+        assert ai_views.stage_card(node).children[0].children[0].children == narrate.STAGE_DETAILS[node]["title"]
+
+
+def test_run_form_has_settings_with_defaults():
+    page = ai.layout(_page_client(agent_runs=[]))
+    fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
+    budget, rounds = fields["agent-observer-budget"], fields["agent-rounds"]
+    assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 20)
+    assert (rounds.type, rounds.min, rounds.max, rounds.value) == ("number", 1, 3, 1)
+    (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
+    assert critic.value == "auto"
+    assert [o["label"] for o in critic.options][:2] == ["Automatic", "None"]
+    assert critic.options[2] == {"label": "M", "value": "m"}
+
+
+def test_run_form_shows_the_settings_of_the_run_it_opens():
+    run = _run(observer_budget=5, rounds=3, critic_model=None, steps=[])
+    page = ai.layout(_page_client(agent_run=run, agent_runs=[]), run_id="4")
+    fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
+    assert (fields["agent-observer-budget"].value, fields["agent-rounds"].value) == (5, 3)
+    (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
+    assert critic.value == "none"
+
+
+def test_run_form_sends_settings():
+    client = FakeClient(start_agent={"id": 9})
+    assert agent_start(client, observer_budget=7, rounds=2, critic="none") == (9, None)
+    assert client.calls == [
+        ("start_agent", (3, "UC1.4", "m", False), {"observer_budget": 7, "rounds": 2, "critic": "none"})
+    ]
+    client = FakeClient(start_agent={"id": 9})
+    agent_start(client, observer_budget=None, rounds=99, critic=None)
+    assert client.calls[0][2] == {"observer_budget": 20, "rounds": 3, "critic": "auto"}
+    agent_start(client, observer_budget=-4, rounds=0, critic="m")
+    assert client.calls[1][2] == {"observer_budget": 0, "rounds": 1, "critic": "m"}
+    app = ui.create_dash(_page_client(agent_runs=[]))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "run_agent"]
+    states = {i["id"] for i in app.callback_map[key]["state"]}
+    assert {"agent-observer-budget", "agent-rounds", "agent-critic"} <= states
+
+
+def agent_start(client, **settings):
+    from janett_ai.ui import agent as agent_module
+
+    return agent_module.start(client, 3, "UC1.4", "m", False, **settings)
+
+
+def test_home_recall_hover_mentions_inconclusive_only_above_zero():
+    from janett_ai.ui.pages import home
+
+    run = {"id": 4, "status": "done", "requirement_id": "UC1.4"}
+    row = {"requirement": "UC1.4", "planted": 2, "detected": 1, "false_alarms": 0, "recall": 0.5, "precision": 1.0}
+    _, plain = home._recall(_home_client(agent_run={**run, "score": [{**row, "inconclusive": 0}]}), run)
+    _, hover = home._recall(_home_client(agent_run={**run, "score": [{**row, "inconclusive": 2}]}), run)
+    assert "nconclusive" not in plain
+    assert "2 packets" in hover and "inconclusive" in hover

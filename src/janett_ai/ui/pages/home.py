@@ -244,11 +244,17 @@ def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
     row = next((s for s in full.get("score") or [] if s.get("requirement") in wanted), None)
     if row is None or row.get("recall") is None:
         return None, narrate.NO_GROUND_TRUTH
+    # The inconclusive count shows only when a finding was inconclusive.
+    unsure = narrate.explain_score(row, "the agent").get("inconclusive")
+    extra = f" {unsure}" if unsure else ""
     if narrate.is_labeled(row["requirement"]):
         return narrate.percent(row["recall"]), (
-            "Noncompliant packets the agent found, by the CSV's labels. " + narrate.labels_scope(run["requirement_id"])
+            "Noncompliant packets the agent found, by the CSV's labels. "
+            + narrate.labels_scope(run["requirement_id"])
+            + extra
         )
-    return narrate.percent(row["recall"]), "Planted faults the agent found"
+    found = "Planted faults the agent found"
+    return narrate.percent(row["recall"]), f"{found}.{extra}" if unsure else found
 
 
 def _run_row(client: ApiClient, run: dict, titles: dict[str, str]) -> dcc.Link:

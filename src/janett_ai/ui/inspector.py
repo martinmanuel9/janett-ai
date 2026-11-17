@@ -83,13 +83,16 @@ def inspector_panel(prefix: str) -> html.Aside:
     )
 
 
-def packet_chips(prefix: str, capture_id: int, packets: list[int]) -> html.Div:
-    """Builds a clickable chip for each packet number, up to 20, that opens the page's inspector."""
+def packet_chips(prefix: str, capture_id: int, packets: list[int], owner: str = "") -> html.Div:
+    """Builds a clickable chip for each packet number, up to 20, that opens the page's inspector.
+
+    `owner` tells apart chips for the same packet in different places on a page, so their IDs stay unique.
+    """
     shown = packets[:MAX_CHIPS]
     chips: list = [
         html.Button(
             str(number),
-            id={"type": chip_type(prefix), "capture": capture_id, "index": number},
+            id={"type": chip_type(prefix), "capture": capture_id, "index": number, "owner": owner},
             n_clicks=0,
             title=f"Inspect packet {number}",
             className=_CHIP,
@@ -185,7 +188,7 @@ def register_inspector(app, client: ApiClient, prefix: str, session_store: str |
     """
     ids = inspector_ids(prefix)
     inputs = [
-        Input({"type": chip_type(prefix), "capture": ALL, "index": ALL}, "n_clicks"),
+        Input({"type": chip_type(prefix), "capture": ALL, "index": ALL, "owner": ALL}, "n_clicks"),
         Input(ids["close"], "n_clicks"),
     ]
     states = []

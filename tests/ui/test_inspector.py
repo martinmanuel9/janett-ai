@@ -141,9 +141,11 @@ def test_manual_inspector_listens_to_the_pick_store_not_to_grid_clicks():
 def test_packet_chips_carry_the_capture_and_the_packet():
     chips = _find(inspector.packet_chips("ai", 3, [1, 5]), lambda c: isinstance(getattr(c, "id", None), dict))
     assert [c.id for c in chips] == [
-        {"type": "ai-packet", "capture": 3, "index": 1},
-        {"type": "ai-packet", "capture": 3, "index": 5},
+        {"type": "ai-packet", "capture": 3, "index": 1, "owner": ""},
+        {"type": "ai-packet", "capture": 3, "index": 5, "owner": ""},
     ]
+    owned = _find(inspector.packet_chips("ai", 3, [1], "obs-1"), lambda c: isinstance(getattr(c, "id", None), dict))
+    assert [c.id["owner"] for c in owned] == ["obs-1"]
 
 
 def test_ai_why_panel_has_clickable_packet_numbers():

@@ -130,8 +130,26 @@ class ApiClient:
     def models(self) -> list[dict]:
         return self._request("GET", "/models").json()
 
-    def start_agent(self, capture_id: int, requirement_id: str, model: str, think: bool) -> dict:
-        body = {"capture_id": capture_id, "requirement_id": requirement_id, "model": model, "think": think}
+    def start_agent(
+        self,
+        capture_id: int,
+        requirement_id: str,
+        model: str,
+        think: bool,
+        observer_budget: int = 20,
+        rounds: int = 1,
+        critic: str = "auto",
+    ) -> dict:
+        """Starts an agent run. `critic` is "auto", "none", or a model ID."""
+        body = {
+            "capture_id": capture_id,
+            "requirement_id": requirement_id,
+            "model": model,
+            "think": think,
+            "observer_budget": observer_budget,
+            "rounds": rounds,
+            "critic": critic,
+        }
         return self._request("POST", "/agent-runs", json=body).json()
 
     def agent_run(self, run_id: int) -> dict:

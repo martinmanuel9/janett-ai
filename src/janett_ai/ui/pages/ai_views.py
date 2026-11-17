@@ -27,6 +27,8 @@ NO_FINDINGS = "The agent reported no findings."
 NO_PROPOSALS = "The run finished without proposing a rule, so there's nothing to approve."
 PICK_STAGE = "Select a stage on the canvas to see what happens there and who does it."
 PICK_FINDING = "Select a finding to see why the agent reported it."
+NO_OBSERVATIONS_YET = "No observations yet. Each appears as the observer reviews a packet."
+NO_OBSERVATIONS = "The observer reviewed no packets in this run."
 WAITING = "Findings appear when the run finishes."
 NOT_SCORED = "Scores appear when the run finishes."
 
@@ -35,6 +37,12 @@ _STATUS_DOT = {
     "done": "bg-emerald-500",
     "failed": "bg-red-500",
     "stopped": "bg-amber-500",
+}
+ASSESSMENT_CLASSES = {
+    "agree": "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    "dispute": "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+    "unsupported": "border-line bg-raised text-muted",
+    "error": "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
 }
 RULE_STATUS_CLASSES = {
     "draft": "border-line bg-raised text-muted",
@@ -87,10 +95,10 @@ def _canvas_note(run: dict | None, active: str | None) -> html.Div:
     if run is None:
         text, tone = "Start a run to move the check along the workflow.", "text-muted"
     elif run["status"] == "running":
-        text, tone = "The agent is working. Each step appears in the timeline as it happens.", "text-muted"
+        text, tone = "The agent is working. Each step appears in the lanes as it happens.", "text-muted"
     elif run["status"] in ("failed", "stopped"):
         text, tone = (
-            f"The run {run['status']} at the agent stage: {run.get('error') or 'no details'}",
+            f"The run {run['status']} at the {active} stage: {run.get('error') or 'no details'}",
             "text-red-600 dark:text-red-400",
         )
     elif active is None:
@@ -149,6 +157,26 @@ def _finding_label(finding: dict) -> str:
     return f"{finding['rule_id']} v{finding['rule_version']}" if finding.get("rule_id") else finding["requirement"]
 
 
+def disputed_packets(finding: dict, observations: list[dict]) -> int:
+    """Counts the packets of `finding` that the observer disputes with at least one verified citation.
+
+    Each packet counts once, by its final observation of the finding's rule, which is the one from the latest round.
+    """
+    final: dict[int, dict] = {}
+    for obs in sorted(observations, key=lambda o: o["round"]):
+        if obs["rule_id"] == finding.get("rule_id") and obs["packet"] in (finding.get("packets") or []):
+            final[obs["packet"]] = obs
+    return sum(
+        1
+        for obs in final.values()
+        if obs["assessment"] == "dispute" and any(c.get("status") == "verified" for c in obs.get("citations") or [])
+    )
+
+
+def _badge(text: str, classes: str) -> html.Span:
+    return html.Span(text, className=f"rounded-md border px-1.5 py-0.5 text-xs font-medium {classes}")
+
+
 def findings_view(run: dict | None, selected: int) -> html.Div:
     """Lists the findings as selectable cards. A running run shows a waiting note."""
     if run is None or run["status"] == "running":
@@ -160,6 +188,8 @@ def findings_view(run: dict | None, selected: int) -> html.Div:
     for index, finding in enumerate(findings):
         packets = finding.get("packets") or []
         chosen = index == selected
+        disputed = disputed_packets(finding, (run or {}).get("observations") or [])
+        unsure = finding.get("status") == "inconclusive"
         cards.append(
             html.Button(
                 [
@@ -176,6 +206,33 @@ def findings_view(run: dict | None, selected: int) -> html.Div:
                     ),
                     html.P(
                         finding.get("note") or "No explanation.", className="mt-1.5 line-clamp-2 text-sm text-muted"
+                    ),
+                    *(
+                        [
+                            html.Div(
+                                [
+                                    *([_badge("Inconclusive", ASSESSMENT_CLASSES["dispute"])] if unsure else []),
+                                    *(
+                                        [
+                                            _badge(
+                                                f"Disputed on {disputed} {'packet' if disputed == 1 else 'packets'}",
+                                                ASSESSMENT_CLASSES["dispute"],
+                                            )
+                                        ]
+                                        if disputed
+                                        else []
+                                    ),
+                                ],
+                                className="mt-2 flex flex-wrap gap-1.5",
+                            )
+                        ]
+                        if unsure or disputed
+                        else []
+                    ),
+                    *(
+                        [html.P(finding["reason"], className="mt-1.5 text-xs text-muted")]
+                        if unsure and finding.get("reason")
+                        else []
                     ),
                 ],
                 id={"type": "ai-finding", "index": index},
@@ -375,8 +432,22 @@ def score_blocks(rows: list[dict], who: str, usecase: str | None = None) -> html
                             _tile("Recall", narrate.percent(row.get("recall")), " %", said["recall"]),
                             _tile("Precision", narrate.percent(row.get("precision")), " %", said["precision"]),
                             _tile("False alarms", row["false_alarms"], "", said["false_alarms"]),
+                            # Only the agent's findings can be inconclusive.
+                            *(
+                                [
+                                    _tile(
+                                        "Inconclusive",
+                                        row.get("inconclusive") or 0,
+                                        "",
+                                        said.get("inconclusive") or "No finding was inconclusive.",
+                                    )
+                                ]
+                                if who == "the agent"
+                                else []
+                            ),
                         ],
-                        className="grid gap-3 sm:grid-cols-3",
+                        className="grid gap-3 sm:grid-cols-2 "
+                        + ("xl:grid-cols-4" if who == "the agent" else "sm:grid-cols-3"),
                     ),
                 ]
             )
@@ -396,6 +467,100 @@ def scores_view(run: dict | None) -> html.Div:
     return score_blocks(rows, "the agent", run.get("requirement_id"))
 
 
+def _words(label: str, text: str) -> html.Div:
+    """Shows text that a model wrote, under a label that says so."""
+    return html.Div(
+        [html.Span(label, className="text-xs font-medium text-muted"), html.P(text, className="text-sm text-fg")],
+        className="flex flex-col gap-0.5",
+    )
+
+
+def _observer_card(obs: dict, capture_id: int) -> html.Div:
+    card = narrate.narrate_observation(obs)
+    owner = f"obs-{card['key']}"
+    nested = "rounded-md border border-line bg-surface px-3 py-2"
+    critic, revised = card["critic"], card["revised"]
+    return html.Div(
+        [
+            html.Div(
+                [
+                    packet_chips("ai", capture_id, [card["packet"]], owner),
+                    html.Span(card["rule"], className="font-mono text-xs text-muted"),
+                    html.Span(f"Round {obs['round']}", className="text-xs text-muted"),
+                    html.Span(card["outcome_label"], className="text-xs text-fg"),
+                    _badge(card["assessment_label"], ASSESSMENT_CLASSES.get(card["assessment"], "border-line")),
+                ],
+                className="flex flex-wrap items-center gap-2",
+            ),
+            _words("Observer's words", card["explanation"]),
+            *([html.Div(citation_chips("ai-cite", card["citations"], owner))] if card["citations"] else []),
+            *(
+                [
+                    html.Div(
+                        [
+                            html.Span("Revised answer", className="text-xs font-semibold text-fg"),
+                            html.P(
+                                f"The observer first answered {revised['initial_label']}, then changed its answer.",
+                                className="text-sm text-muted",
+                            ),
+                            *(
+                                [_words("First answer, in the model's words", revised["initial_explanation"])]
+                                if revised["initial_explanation"]
+                                else []
+                            ),
+                        ],
+                        className=f"{nested} flex flex-col gap-1",
+                    )
+                ]
+                if revised
+                else []
+            ),
+            *(
+                [
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.Span("Critic", className="text-xs font-semibold text-fg"),
+                                    html.Span(critic["stance_label"], className="text-xs text-muted"),
+                                ],
+                                className="flex items-center gap-2",
+                            ),
+                            _words("Critic's words", critic["reason"]),
+                            *(
+                                [html.Div(citation_chips("ai-cite", critic["citations"], f"critic-{card['key']}"))]
+                                if critic["citations"]
+                                else []
+                            ),
+                        ],
+                        className=f"{nested} flex flex-col gap-1.5",
+                    )
+                ]
+                if critic
+                else []
+            ),
+        ],
+        className="flex flex-col gap-2 rounded-lg border border-line bg-raised/40 px-3.5 py-3",
+    )
+
+
+def observer_lane(run: dict | None, capture_id: int) -> html.Div:
+    """Shows one card for each observation: the packet, what the rule said, the observer's assessment, and its words."""
+    observations = (run or {}).get("observations") or []
+    if not observations:
+        done = run is not None and run["status"] != "running"
+        return empty_note(NO_OBSERVATIONS if done else NO_OBSERVATIONS_YET)
+    return html.Div(
+        [_observer_card(o, capture_id) for o in observations],
+        className="flex max-h-[40rem] flex-col gap-2 overflow-y-auto",
+    )
+
+
+def controller_lane(run: dict | None) -> list[dict]:
+    """Returns the controller lane's cards for `StepTimeline`: each round's header, steps, and decision."""
+    return narrate.narrate_controller(run) if run else []
+
+
 def run_state(
     run: dict | None,
     requirements: list[dict],
@@ -411,9 +576,10 @@ def run_state(
     findings = (run or {}).get("findings") or []
     selected = min(max(selected or 0, 0), max(len(findings) - 1, 0))
     active, done = narrate.canvas_state(run)
-    steps = [{**s, "key": f"{run['id']}:{s['key']}"} for s in narrate.narrate_run(run)] if run else []
+    steps = [{**s, "key": f"{run['id']}:{s['key']}"} for s in controller_lane(run)]
     return {
         "steps": steps,
+        "observer": observer_lane(run, (run or {}).get("capture_id", 0)),
         "timeline_empty": None if steps else empty_note(NO_RUN_YET if run is None else "Waiting for the first step…"),
         "active": active,
         "done": done,
@@ -451,12 +617,19 @@ def run_view(state: dict) -> html.Div:
         ),
     )
     timeline = _section(
-        "What the agent did",
-        "Each card is one step, in order. Headlines come from fixed templates; the model's own words are labeled.",
+        "Controller",
+        "The controller proposes rules in rounds, and decides after each one. Each card is one step, in order."
+        " Headlines come from fixed templates; the model's own words are labeled.",
         [
             html.Div(state["timeline_empty"], id="ai-timeline-empty"),
             StepTimeline(id="ai-timeline", steps=state["steps"], open_keys=[]),
         ],
+    )
+    observer = _section(
+        "Observer",
+        "The observer reviews the rules' verdicts, packet by packet. It never changes a verdict, a finding, or a score.",
+        state["observer"],
+        "ai-observer",
     )
     side = html.Div(
         [
@@ -481,7 +654,7 @@ def run_view(state: dict) -> html.Div:
         [
             canvas,
             html.Div(
-                [html.Div(timeline, className="min-w-0"), side],
+                [html.Div([timeline, observer], className="flex min-w-0 flex-col gap-6"), side],
                 className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]",
             ),
         ],

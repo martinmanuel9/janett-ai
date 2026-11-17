@@ -201,18 +201,23 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
     seconds = side.get("seconds")
     time = "Not timed" if key == "rules" else narrate.format_seconds(seconds)
     time_title = _time_title(key, seconds)
+    # The inconclusive count shows only when a finding was inconclusive.
+    unsure = said.get("inconclusive")
+    metrics = [
+        _metric("Recall", narrate.percent(side.get("recall")), said["recall"]),
+        _metric("Precision", narrate.percent(side.get("precision")), precision),
+        _metric("Time", time, time_title),
+        *([_metric("Inconclusive", str(side["inconclusive"]), unsure)] if unsure else []),
+    ]
     return html.Td(
         [
-            html.Div(
-                [
-                    _metric("Recall", narrate.percent(side.get("recall")), said["recall"]),
-                    _metric("Precision", narrate.percent(side.get("precision")), precision),
-                    _metric("Time", time, time_title),
-                ],
-                className="grid grid-cols-3 gap-3",
-            ),
+            html.Div(metrics, className="grid gap-3 " + ("grid-cols-4" if unsure else "grid-cols-3")),
             # Without ground truth, the note under the table already says why there are no scores.
-            _why(([said["recall"], precision] if side.get("planted") is not None else []) + [time_title]),
+            _why(
+                ([said["recall"], precision] if side.get("planted") is not None else [])
+                + ([unsure] if unsure else [])
+                + [time_title]
+            ),
         ],
         className=_TD,
     )

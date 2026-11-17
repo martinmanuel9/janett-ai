@@ -199,7 +199,8 @@ def _real_run(client):
 def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
     run = _real_run(make(chat=FakeChatProvider(happy_turns())))
     steps = narrate.narrate_run(run)
-    assert [s["key"] for s in steps] == [str(s["step"]) for s in run["steps"]]
+    controller = [s for s in run["steps"] if s["kind"] in ("model", "tool", "error")]
+    assert [s["key"] for s in steps] == [str(s["step"]) for s in controller]
     headlines = [s["headline"] for s in steps]
     assert "Proposed rule AI-uc14-len: Length matches" in headlines
     assert any(h.startswith("Tested AI-uc14-len: it failed on") for h in headlines)
@@ -209,17 +210,22 @@ def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
 
 def test_workflow_feeds_canvas(ui):  # noqa: F811
     canvas = ui.WorkflowCanvas(
-        id="c", nodes=narrate.WORKFLOW_NODES, edges=narrate.WORKFLOW_EDGES, active="agent", done=["capture", "skill"]
+        id="c",
+        nodes=narrate.WORKFLOW_NODES,
+        edges=narrate.WORKFLOW_EDGES,
+        active="controller",
+        done=["capture", "skill"],
     )
-    assert len(canvas.nodes) == 7
+    assert len(canvas.nodes) == 8
 
 
 def test_workflow_nodes_and_stage_details():
     assert [(n["id"], n["label"], n["actor"]) for n in narrate.WORKFLOW_NODES] == [
         ("capture", "Capture", "data"),
         ("skill", "Skill", "human"),
-        ("agent", "Agent", "ai"),
+        ("controller", "Controller", "ai"),
         ("rules", "Proposed rules", "ai"),
+        ("observer", "Observer", "ai"),
         ("approval", "Your approval", "human"),
         ("verdicts", "Verdicts", "code"),
         ("compare", "Compare", "data"),
@@ -243,14 +249,18 @@ def _run(status="done", status_of_rule=None, steps=()):
 
 def test_canvas_state_cases():
     assert narrate.canvas_state(None) == ("capture", [])
-    assert narrate.canvas_state(_run("running")) == ("agent", ["capture", "skill"])
-    assert narrate.canvas_state(_run("done", "draft")) == ("approval", ["capture", "skill", "agent", "rules"])
+    assert narrate.canvas_state(_run("running")) == ("controller", ["capture", "skill"])
+    assert narrate.canvas_state(_run("done", "draft")) == ("approval", ["capture", "skill", "controller", "rules"])
     assert narrate.canvas_state(_run("done", "reviewed"))[0] == "approval"
     active, done = narrate.canvas_state(_run("done", "approved"))
-    assert active == "verdicts" and done == ["capture", "skill", "agent", "rules", "approval"]
-    assert narrate.canvas_state(_run("failed"))[0] == "agent"
-    assert narrate.canvas_state(_run("stopped"))[0] == "agent"
-    assert narrate.canvas_state(_run("done")) == (None, ["capture", "skill", "agent"])
+    assert active == "verdicts" and done == ["capture", "skill", "controller", "rules", "approval"]
+    assert narrate.canvas_state(_run("failed"))[0] == "controller"
+    assert narrate.canvas_state(_run("stopped"))[0] == "controller"
+    assert narrate.canvas_state(_run("done")) == (None, ["capture", "skill", "controller"])
+    watching = _run("running", "draft", steps=[{"kind": "observation", "role": "observer", "round": 1}])
+    assert narrate.canvas_state(watching) == ("observer", ["capture", "skill", "controller", "rules"])
+    reviewed = {**_run("done", "approved"), "observations": [{"packet": 1}]}
+    assert narrate.canvas_state(reviewed)[1] == ["capture", "skill", "controller", "rules", "observer", "approval"]
 
 
 # Why chain
@@ -667,3 +677,104 @@ def test_search_spec_passages_cite_their_source():
     missing = {"passages": [], "note": "The IPv6 RFCs aren't indexed yet, so there's nothing to search."}
     card = narrate.narrate_step(tool(6, "search_spec", {"query": "q"}, missing))
     assert card["headline"] == "Tried to search the IPv6 RFCs, but they aren't indexed yet"
+
+
+# Observer and controller narration
+
+
+def _obs(**over):
+    base = {
+        "round": 1,
+        "packet": 7,
+        "rule_id": "AI-x",
+        "rule_version": 1,
+        "outcome": "fail",
+        "assessment": "agree",
+        "explanation": "The length field is wrong.",
+        "citations": [],
+        "fields": [],
+        "initial": None,
+        "critique": None,
+    }
+    return {**base, **over}
+
+
+def test_narrate_observation_labels():
+    card = narrate.narrate_observation(_obs())
+    assert (card["packet"], card["outcome_label"], card["assessment_label"]) == (7, "Rule says fail", "Agrees")
+    assert card["explanation"] == "The length field is wrong."
+    assert card["critic"] is None and card["revised"] is None
+    labels = {
+        (o, a): narrate.narrate_observation(_obs(outcome=o, assessment=a))
+        for o in ("pass", "not_evaluated")
+        for a in ("dispute", "unsupported", "error")
+    }
+    assert labels[("pass", "dispute")]["outcome_label"] == "Rule says pass"
+    assert labels[("not_evaluated", "dispute")]["outcome_label"] == "Rule says not evaluated"
+    assert [labels[("pass", a)]["assessment_label"] for a in ("dispute", "unsupported", "error")] == [
+        "Disputes",
+        "Unsupported",
+        "Error",
+    ]
+
+
+def test_narrate_observation_critic_and_revision():
+    critique = {"stance": "challenge", "reason": "Check the quote.", "citations": []}
+    card = narrate.narrate_observation(
+        _obs(assessment="dispute", critique=critique, initial={"assessment": "agree", "explanation": "First."})
+    )
+    assert card["critic"] == {"stance_label": "Challenges", "reason": "Check the quote.", "citations": []}
+    assert card["revised"] == {"initial_label": "Agrees", "initial_explanation": "First."}
+    upheld = narrate.narrate_observation(_obs(critique={**critique, "stance": "uphold"}))
+    assert upheld["critic"]["stance_label"] == "Upholds"
+    assert upheld["revised"] is None
+
+
+def test_narrate_decision_labels_and_card():
+    labels = {
+        action: narrate.narrate_decision({"round": 1, "action": action, "reason": "Because.", "final": False})
+        for action in ("accept", "revise_rule", "rerun_observer", "stop")
+    }
+    assert [labels[a]["headline"] for a in labels] == [
+        "Decision: Accept",
+        "Decision: Revise the rule",
+        "Decision: Re-run the observer",
+        "Decision: Stop",
+    ]
+    card = labels["accept"]
+    assert card["reasoning"] == "Because." and card["actor"] == "ai" and card["key"] == "decision-1"
+
+
+def test_narrate_controller_groups_steps_by_round_and_skips_observer_steps():
+    run = {
+        "steps": [
+            {"step": 1, "kind": "model", "role": "controller", "round": 1, "content": {"tool_calls": []}},
+            {"step": 2, "kind": "observation", "role": "observer", "round": 1, "content": _obs()},
+            {
+                "step": 3,
+                "kind": "decision",
+                "role": "controller",
+                "round": 1,
+                "content": {"round": 1, "action": "revise_rule", "reason": "Fix it.", "final": False},
+            },
+            {"step": 4, "kind": "model", "role": "controller", "round": 2, "content": {"tool_calls": []}},
+        ],
+        "decisions": [{"round": 1, "action": "revise_rule", "reason": "Fix it.", "final": False}],
+    }
+    cards = narrate.narrate_controller(run)
+    assert [c["headline"] for c in cards] == [
+        "Round 1",
+        "Replied without calling a tool",
+        "Decision: Revise the rule",
+        "Round 2",
+        "Replied without calling a tool",
+    ]
+    assert len({c["key"] for c in cards}) == len(cards)
+    assert [s["key"] for s in narrate.narrate_run(run)] == ["1", "4"]
+
+
+def test_explain_score_mentions_inconclusive_only_above_zero():
+    assert "inconclusive" not in narrate.explain_score(ROW, "the agent")
+    said = narrate.explain_score({**ROW, "inconclusive": 2}, "the agent")
+    assert "2 packets" in said["inconclusive"] and "inconclusive" in said["inconclusive"]
+    assert "1 packet " in narrate.explain_score({**ROW, "inconclusive": 1}, "the agent")["inconclusive"]

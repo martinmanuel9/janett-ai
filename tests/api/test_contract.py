@@ -23,7 +23,10 @@ def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
     state = ai.run_state(run, client.get("/requirements").json())
     assert "AI-uc14-len" in text_of(state["proposed"])
     assert "AI-uc14-len" in text_of(state["findings"])
-    assert len(state["steps"]) == len(run["steps"])
+    controller = [s for s in run["steps"] if s["kind"] in ("model", "tool", "error")]
+    assert len(state["steps"]) > len(controller)
+    assert state["steps"][0]["headline"] == "Round 1"
+    assert "observer" in state
     assert agent.status_line(run).startswith("Done")
     (button,) = ai.rule_buttons(state["proposed"], "review")
     assert button.id["rule"] == "AI-uc14-len" and button.id["version"] == 1

@@ -109,7 +109,8 @@ def test_open_raw_stays_open_while_polling(page, api_url, monkeypatch):
     monkeypatch.setenv("JANETT_SCRIPTED_DELAY_S", SLOW_TURN_S)
     _run_agent(page, _hello_capture(api_url, "UC1.4"))
 
-    first = page.locator("#ai-timeline > li").first
+    # The first card is the "Round 1" header, which has no raw view; the second is the first step.
+    first = page.locator("#ai-timeline > li").nth(1)
     first.get_by_role("button", name="Show raw").click()
     expect(first.locator("pre")).to_be_visible()
     for _ in range(3):

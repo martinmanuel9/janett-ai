@@ -121,7 +121,26 @@ def test_agent_client_paths():
         ("POST", "/agent-runs/5/stop"),
     ]
     assert queries[4:6] == [b"", b"limit=5"]
-    assert json.loads(seen[1][2]) == {"capture_id": 3, "requirement_id": "UC1.1", "model": "m", "think": True}
+    assert json.loads(seen[1][2]) == {
+        "capture_id": 3,
+        "requirement_id": "UC1.1",
+        "model": "m",
+        "think": True,
+        "observer_budget": 20,
+        "rounds": 1,
+        "critic": "auto",
+    }
+
+
+def test_start_agent_sends_run_settings():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    make_client(handler).start_agent(3, "UC1.1", "m", False, observer_budget=5, rounds=2, critic="none")
+    assert seen[0]["observer_budget"] == 5 and seen[0]["rounds"] == 2 and seen[0]["critic"] == "none"
 
 
 def test_skill_paths():

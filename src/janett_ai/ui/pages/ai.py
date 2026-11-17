@@ -28,6 +28,10 @@ from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
 
 _DROPDOWN = "jn-dropdown"
+_NUMBER = (
+    "w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-2"
+    " focus-visible:outline-violet-500"
+)
 
 
 def run_url(run_id: int) -> str:
@@ -127,6 +131,50 @@ def _controls(
                     ),
                 ],
                 className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4",
+            ),
+            html.Div(
+                [
+                    _labeled(
+                        "Observer packets",
+                        dcc.Input(
+                            id="agent-observer-budget",
+                            type="number",
+                            min=0,
+                            max=agent.MAX_OBSERVER_BUDGET,
+                            step=1,
+                            value=(run or {}).get("observer_budget", agent.DEFAULT_OBSERVER_BUDGET),
+                            className=_NUMBER,
+                        ),
+                    ),
+                    _labeled(
+                        "Rounds",
+                        dcc.Input(
+                            id="agent-rounds",
+                            type="number",
+                            min=1,
+                            max=agent.MAX_ROUNDS,
+                            step=1,
+                            value=(run or {}).get("rounds", agent.DEFAULT_ROUNDS),
+                            className=_NUMBER,
+                        ),
+                    ),
+                    _labeled(
+                        "Critic",
+                        dcc.Dropdown(
+                            id="agent-critic",
+                            options=[
+                                {"label": "Automatic", "value": "auto"},
+                                {"label": "None", "value": "none"},
+                                *options["models"],
+                            ],
+                            # A run records the critic it used; the form can't tell that it was automatic.
+                            value=(run.get("critic_model") or "none") if run else "auto",
+                            clearable=False,
+                            className=_DROPDOWN,
+                        ),
+                    ),
+                ],
+                className="mt-4 grid gap-4 sm:grid-cols-3",
             ),
             actions,
         ],
@@ -268,6 +316,7 @@ def layout(
 _RUN_OUTPUTS = [
     ("ai-timeline", "steps", "steps"),
     ("ai-timeline-empty", "children", "timeline_empty"),
+    ("ai-observer", "children", "observer"),
     ("ai-canvas", "active", "active"),
     ("ai-canvas", "done", "done"),
     ("ai-canvas-note", "children", "canvas_note"),
@@ -317,13 +366,16 @@ def register(app, client: ApiClient) -> None:
         State("agent-requirement", "value"),
         State("agent-model", "value"),
         State("agent-think", "value"),
+        State("agent-observer-budget", "value"),
+        State("agent-rounds", "value"),
+        State("agent-critic", "value"),
         State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def run_agent(clicks, capture_id, requirement_id, model, think, wizard):
+    def run_agent(clicks, capture_id, requirement_id, model, think, budget, rounds, critic, wizard):
         if not clicks:
             return no_update, no_update, no_update
-        run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think))
+        run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think), budget, rounds, critic)
         if alert:
             return no_update, alert, no_update
         # A guided check records the run, so the banner's Next step turns on.
