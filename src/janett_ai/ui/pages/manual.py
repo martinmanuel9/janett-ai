@@ -29,7 +29,6 @@ from janett_ai.ui.wizard import record_review
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
 NO_SELECTION = "Select one or more packets first."
 NO_REQUIREMENT = "Choose a use case first."
-NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
 START_FIRST = "Choose a capture and start the review first."
 TRUNCATED = "Showing the first 5000 packets."
 SUBMITTED = "Review submitted. Your score is below. Click Start review to begin another."
@@ -80,7 +79,7 @@ def remove_flag(flags: list[dict], position: int) -> list[dict]:
 def score_view(score: list[dict] | None) -> html.Div:
     """Shows your recall, precision, and false alarms per use case, each with a plain sentence."""
     if score is None:
-        return html.Div(empty_note(NO_GROUND_TRUTH))
+        return html.Div(empty_note(narrate.NO_GROUND_TRUTH))
     return score_blocks(score, "you")
 
 

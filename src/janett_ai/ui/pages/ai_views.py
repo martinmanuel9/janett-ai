@@ -304,10 +304,6 @@ def rule_buttons(view, action: str) -> list[html.Button]:
     return found
 
 
-def _percent(value: float | None) -> float | None:
-    return None if value is None else round(value * 100)
-
-
 def _tile(label: str, value, suffix: str, sentence: str) -> html.Div:
     return html.Div(
         [
@@ -335,8 +331,8 @@ def score_blocks(rows: list[dict], who: str) -> html.Div:
                     ),
                     html.Div(
                         [
-                            _tile("Recall", _percent(row.get("recall")), " %", said["recall"]),
-                            _tile("Precision", _percent(row.get("precision")), " %", said["precision"]),
+                            _tile("Recall", narrate.percent(row.get("recall")), " %", said["recall"]),
+                            _tile("Precision", narrate.percent(row.get("precision")), " %", said["precision"]),
                             _tile("False alarms", row["false_alarms"], "", said["false_alarms"]),
                         ],
                         className="grid gap-3 sm:grid-cols-3",

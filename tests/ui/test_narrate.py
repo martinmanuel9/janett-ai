@@ -294,7 +294,8 @@ def test_explain_score_with_false_alarms_and_misses():
 
 
 def test_explain_score_without_ground_truth():
-    expected = dict.fromkeys(("recall", "precision", "false_alarms"), "No planted faults to score against.")
+    expected = dict.fromkeys(("recall", "precision", "false_alarms"), narrate.NO_GROUND_TRUTH)
+    assert narrate.NO_GROUND_TRUTH == "This capture has no planted faults, so there's nothing to score against."
     assert narrate.explain_score(None, "you") == expected
     assert narrate.explain_score(dict.fromkeys(ROW) | {"requirement": "UC1.4"}, "you") == expected
 
@@ -304,6 +305,26 @@ def test_explain_score_nothing_flagged():
     text = narrate.explain_score(row, "you")
     assert "found 0 of the 2" in text["recall"]
     assert "no flags" in text["precision"].lower()
+
+
+def test_explain_score_with_one_planted_fault():
+    one = {**ROW, "planted": 1, "detected": 1, "false_alarms": 0, "precision": 1.0, "recall": 1.0}
+    assert narrate.explain_score(one, "you")["recall"] == "You found the planted fault."
+    missed = {**one, "detected": 0, "precision": None, "recall": 0.0}
+    assert narrate.explain_score(missed, "the agent")["recall"] == "The agent missed the planted fault."
+
+
+def test_explain_score_with_nothing_planted():
+    row = {**ROW, "planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
+    text = narrate.explain_score(row, "you")
+    assert text["recall"] == "No fault was planted for this use case, so recall isn't defined."
+    assert "0 of the 0" not in " ".join(text.values())
+
+
+def test_percent():
+    assert narrate.percent(None) is None
+    assert narrate.percent(0.666) == 67
+    assert narrate.percent(1.0) == 100
 
 
 # Compare summary
@@ -336,6 +357,21 @@ def test_compare_summary_not_run_variants():
     assert ai_only == "On UC1.4, the agent found the planted fault in 21 s; manual review hasn't run."
     manual_only = narrate.compare_summary({**base, "manual": _side(1.0, 140), "ai": None})
     assert manual_only == "On UC1.4, the agent hasn't run; manual review found the planted fault in 2 min 20 s."
+
+
+def test_compare_summary_with_nothing_planted():
+    nothing = {"planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
+    row = {
+        "requirement": "UC1.5",
+        "title": "LVC",
+        "manual": {**nothing, "seconds": 11},
+        "ai": {**nothing, "false_alarms": 2, "precision": 0.0, "seconds": 21},
+        "rules": None,
+    }
+    assert narrate.compare_summary(row) == (
+        "On UC1.5, the agent raised 2 false alarms (21 s); manual review raised no flags (11 s)."
+        " No fault was planted for UC1.5."
+    )
 
 
 def test_compare_summary_without_ground_truth():

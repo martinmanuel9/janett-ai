@@ -9,8 +9,6 @@ from janett_ai.ui.client import ApiError
 
 _MUTED = {"color": "#555", "margin": "4px 0"}
 _CELL = {"textAlign": "left", "padding": "6px 10px", "fontFamily": "sans-serif", "whiteSpace": "normal"}
-_FAIL_ROW = {"if": {"filter_query": "{outcome} = fail"}, "backgroundColor": "#fde8e8", "color": "#8a1c1c"}
-_ERROR_ROW = {"if": {"filter_query": "{outcome} = error"}, "backgroundColor": "#fff4d6", "color": "#6b4a00"}
 
 
 def error_alert(message: str) -> html.Div:

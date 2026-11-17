@@ -11,7 +11,7 @@ from janett_ai.core.records import FIELDS
 
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
-NO_GROUND_TRUTH = "No planted faults to score against."
+NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
 
 ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You approve", "data": "Input"}
 
@@ -322,7 +322,12 @@ def explain_score(row: dict | None, who: str) -> dict[str, str]:
     subject = who[:1].upper() + who[1:]
     planted, detected, false_alarms = row["planted"], row["detected"], row["false_alarms"]
     flagged = detected + false_alarms
-    recall = f"{subject} found {detected} of the {planted} planted {'fault' if planted == 1 else 'faults'}."
+    if planted == 1:
+        recall = f"{subject} {'found' if detected else 'missed'} the planted fault."
+    elif planted:
+        recall = f"{subject} found {detected} of the {planted} planted faults."
+    else:
+        recall = "No fault was planted for this use case, so recall isn't defined."
     if flagged:
         precision = f"{detected} of {_plural(flagged, 'flag')} {subject.lower()} raised pointed at a planted fault."
     else:
@@ -333,6 +338,11 @@ def explain_score(row: dict | None, who: str) -> dict[str, str]:
         else f"{subject} raised no false alarms."
     )
     return {"recall": recall, "precision": precision, "false_alarms": alarms}
+
+
+def percent(value: float | None) -> int | None:
+    """Turns a ratio such as a recall of 0.5 into a whole percent, or None when it's unknown."""
+    return None if value is None else round(value * 100)
 
 
 def format_seconds(seconds: float | None) -> str:
@@ -352,10 +362,13 @@ def _outcome(side: dict | None, name: str, first: bool) -> str:
     planted, detected = side.get("planted"), side.get("detected")
     if planted is None:
         return f"{name} took {format_seconds(side['seconds'])}" if timed else f"{name} ran"
+    time = f" ({format_seconds(side['seconds'])})" if timed else ""
+    if planted == 0:
+        alarms = side.get("false_alarms") or 0
+        return f"{name} raised {_plural(alarms, 'false alarm')}{time}" if alarms else f"{name} raised no flags{time}"
     many = planted != 1
     faults = f"the {planted} planted faults" if many else "the planted fault"
     refer = "them" if many else "it"
-    time = f" ({format_seconds(side['seconds'])})" if timed else ""
     if detected == planted and planted > 0:
         if timed and first:
             return f"{name} found {faults} in {format_seconds(side['seconds'])}"
@@ -374,7 +387,9 @@ def compare_summary(row: dict) -> str:
     sentence = f"On {req}, {_outcome(ai, 'the agent', True)}; {_outcome(manual, 'manual review', ai is None)}."
     graded = [s for s in (ai, manual) if s is not None]
     if all(s.get("planted") is None for s in graded):
-        sentence += " This capture has no planted faults to score against."
+        sentence += " " + NO_GROUND_TRUTH
+    elif all(s.get("planted") == 0 for s in graded):
+        sentence += f" No fault was planted for {req}."
     return sentence
 
 

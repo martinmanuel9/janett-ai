@@ -137,7 +137,7 @@ def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
     row = next((s for s in full.get("score") or [] if s.get("requirement") == run["requirement_id"]), None)
     if row is None or row.get("recall") is None:
         return None, narrate.NO_GROUND_TRUTH
-    return round(row["recall"] * 100), "Planted faults the agent found"
+    return narrate.percent(row["recall"]), "Planted faults the agent found"
 
 
 def _run_row(client: ApiClient, run: dict, titles: dict[str, str]) -> dcc.Link:

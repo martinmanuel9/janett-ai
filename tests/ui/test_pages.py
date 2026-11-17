@@ -190,8 +190,7 @@ def test_start_and_replay_go_to_the_run_url():
 
 
 def test_selections_survive_navigation():
-    from janett_ai.ui import compare
-    from janett_ai.ui.pages import manual
+    from janett_ai.ui.pages import compare, manual
 
     ids = {}
     for root in (manual.layout(), compare.layout(), ai.layout(_page_client(agent_runs=[]))):
@@ -217,8 +216,7 @@ def test_debug_mode_makes_no_version_check():
 
 
 def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
-    from janett_ai.ui import compare
-    from janett_ai.ui.pages import manual
+    from janett_ai.ui.pages import compare, manual
 
     capture = {"id": 1, "name": "demo"}
     options, alerts = compare.choices(FakeClient(captures=[capture]))
@@ -710,8 +708,7 @@ def test_guided_banner_moves_the_wizard():
 
 
 def test_guided_pages_preselect_the_capture_and_use_case():
-    from janett_ai.ui import compare
-    from janett_ai.ui.pages import manual
+    from janett_ai.ui.pages import compare, manual
 
     client = FakeClient(captures=[{"id": 9, "name": "hello"}], requirements=[UC14])
     page = manual.page_layout(client, capture="9", usecase="UC1.4")

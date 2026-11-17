@@ -1,8 +1,9 @@
 """Feeds the API's real payloads into the UI helpers, so a key the UI reads but the API doesn't send fails here."""
 
 from janett_ai.core.provider import FakeChatProvider
-from janett_ai.ui import agent, compare, skills
+from janett_ai.ui import agent, narrate, skills
 from janett_ai.ui.pages import ai_views as ai
+from janett_ai.ui.pages import compare_views
 from janett_ai.ui.pages.manual import score_view
 from tests.agent_turns import happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
@@ -31,11 +32,18 @@ def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
 def test_compare_payload_renders_in_the_ui(make):  # noqa: F811
     client = make(chat=FakeChatProvider(happy_turns()))
     capture_id, _ = _finished_run(client)
-    client.post("/runs", json={"capture_id": capture_id})
+    run = client.post("/runs", json={"capture_id": capture_id}).json()
     flag = {"requirement": "UC1.4", "packets": [1], "note": "n"}
     client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]})
     data = client.get(f"/captures/{capture_id}/compare").json()
-    assert "UC1.4" in text_of(compare.comparison_table(data))
+    text = text_of(compare_views.compare_view(data, "UC1.4"))
+    assert "UC1.4" in text and compare_views.HIGHLIGHT in text
+    (uc14,) = [r for r in data["rows"] if r["requirement"] == "UC1.4"]
+    assert narrate.compare_summary(uc14) in text
+    stored = client.get(f"/runs/{run['id']}").json()
+    rows = compare_views.results_rows(stored, client.get("/rules").json())
+    assert len(rows) == len(stored["verdicts"])
+    text_of(compare_views.results_summary(stored))
 
 
 def test_manual_review_payload_renders_in_the_ui(make):  # noqa: F811

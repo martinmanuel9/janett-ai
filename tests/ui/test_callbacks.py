@@ -4,10 +4,9 @@ import json
 import httpx
 
 from janett_ai.ui import app as ui
-from janett_ai.ui import compare
 from janett_ai.ui.client import ApiClient, ApiError
+from janett_ai.ui.pages import compare, rules_views
 from janett_ai.ui.pages import rules as rules_page
-from janett_ai.ui.pages import rules_views
 
 
 class FakeClient:
@@ -34,7 +33,7 @@ def text_of(component) -> str:
 
 def test_run_callback():
     client = FakeClient(run={"id": 7, "capture_id": 3, "verdicts": []})
-    run_id, alert = ui.run_capture(client, 3)
+    run_id, alert = compare.run_capture(client, 3)
     assert client.calls == [("run", (3,))]
     assert run_id == 7
     assert alert is None
@@ -42,7 +41,7 @@ def test_run_callback():
 
 def test_error_alert():
     client = FakeClient(run=ApiError(409, "no manifest loaded"))
-    run_id, alert = ui.run_capture(client, 3)
+    run_id, alert = compare.run_capture(client, 3)
     assert run_id is None
     assert "no manifest loaded" in text_of(alert)
 
@@ -59,31 +58,6 @@ def test_upload_decodes_contents():
     data = base64.b64encode(b"pcapbytes").decode()
     ui.upload_capture(client, f"data:application/octet-stream;base64,{data}", "x.pcap")
     assert client.calls == [("upload", ("x.pcap", b"pcapbytes"))]
-
-
-def test_results_table_flags_failures():
-    run = {
-        "id": 1,
-        "capture_id": 3,
-        "created": "2026-11-16",
-        "verdicts": [
-            {
-                "rule_id": "r1",
-                "rule_version": 1,
-                "outcome": "fail",
-                "checked": 5,
-                "failed": 2,
-                "packets": [1],
-                "detail": "bad",
-                "explanation": None,
-            }
-        ],
-        "score": [{"requirement": "UC1.1", "planted": 1, "detected": 1, "false_alarms": 0}],
-    }
-    rules = [{"id": "r1", "version": 1, "cites": ["UC1.1"]}]
-    s = text_of(ui.results_view(FakeClient(get_run=run, rules=rules), 1))
-    assert "UC1.1" in s and "False alarms" in s
-    assert "style_data_conditional" in s and "{outcome} = fail" in s
 
 
 def test_rules_view_statuses():
@@ -158,30 +132,12 @@ def test_create_dash_builds_layout():
     assert "Janett AI" in text_of(app.layout())
 
 
-def test_score_panel_renders_from_get_run():
-    run = {
-        "id": 1,
-        "capture_id": 3,
-        "created": "x",
-        "verdicts": [],
-        "score": [{"requirement": "UC1.4", "planted": 2, "detected": 2, "false_alarms": 0}],
-    }
-    s = text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
-    assert "score-table" in s and "UC1.4" in s
-
-
-def test_no_score_panel_without_score():
-    run = {"id": 1, "capture_id": 3, "created": "x", "verdicts": []}
-    assert "score-table" not in text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
-
-
 def test_render_errors_go_to_the_shared_alert():
     boom = ApiError(0, "could not reach the API")
     client = FakeClient(captures=boom, requirements=boom, rules=boom, get_run=boom)
     for body, alert in (
         ui.render_captures(client),
         rules_page.render(client),
-        ui.render_results(client, 1),
     ):
         assert "alert-dismiss" not in text_of(body)
         assert "could not reach the API" in text_of(alert)
@@ -191,12 +147,6 @@ def test_render_ok_clears_alert_without_dismiss_conflict():
     client = FakeClient(captures=[])
     _body, alert = ui.render_captures(client)
     assert alert is ui.no_update
-
-
-def test_run_picker_lists_runs():
-    client = FakeClient(runs=[{"id": 2, "capture_id": 1, "created": "t"}, {"id": 1, "capture_id": 1, "created": "t"}])
-    options, alert = ui.run_options(client)
-    assert [o["value"] for o in options] == [2, 1] and alert is ui.no_update
 
 
 def _card_actions(rule: dict) -> set[str]:
@@ -219,12 +169,6 @@ def test_retire_action_calls_api():
     assert client.calls == [("retire", ("r", 3))]
 
 
-def test_results_table_highlights_errors():
-    run = {"id": 1, "capture_id": 3, "created": "x", "verdicts": []}
-    s = text_of(ui.results_view(FakeClient(get_run=run, rules=[]), 1))
-    assert "{outcome} = error" in s
-
-
 def test_client_retire_posts():
     seen = []
 
@@ -236,25 +180,6 @@ def test_client_retire_posts():
     assert seen == [("POST", "/rules/AI-x/2/retire")]
 
 
-def test_run_and_select_returns_options_holding_the_value():
-    """Dash 4.5's Dropdown clears a value that isn't in its options, so both come back together."""
-    client = FakeClient(
-        run={"id": 7, "capture_id": 3, "verdicts": []},
-        runs=[{"id": 7, "capture_id": 3, "created": "t"}, {"id": 6, "capture_id": 3, "created": "t"}],
-    )
-    options, value, alert = ui.run_and_select(client, 3)
-    assert value == 7
-    assert value in [o["value"] for o in options]
-    assert alert is None
-
-
-def test_run_and_select_error_leaves_picker_alone():
-    client = FakeClient(run=ApiError(500, "boom"))
-    options, value, alert = ui.run_and_select(client, 3)
-    assert options is ui.no_update and value is ui.no_update
-    assert "boom" in text_of(alert)
-
-
 def test_callback_that_sets_run_select_value_also_sets_its_options():
     app = ui.create_dash(
         ApiClient("http://api", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
@@ -263,26 +188,6 @@ def test_callback_that_sets_run_select_value_also_sets_its_options():
     assert setters
     for key in setters:
         assert "run-select.options" in key, key
-
-
-def _walk_ids(node, found: list, key: str):
-    node = node.to_plotly_json() if hasattr(node, "to_plotly_json") else node
-    if isinstance(node, dict):
-        props = node.get("props", {})
-        if key == "ids" and "id" in props:
-            found.append(props["id"])
-        _walk_ids(props.get("children"), found, key)
-    elif isinstance(node, list):
-        for n in node:
-            _walk_ids(n, found, key)
-    return found
-
-
-def test_compare_panel_holds_the_run_controls():
-    ids = _walk_ids(compare.layout(), [], "ids")
-    for ident in ("compare-run", "run-select", "results-body", "export-json", "export-csv"):
-        assert ident in ids
-    assert "Approved rules run" in text_of(compare.layout())
 
 
 def test_run_button_moved_off_the_captures_table():
@@ -302,7 +207,7 @@ def _layout_ids(component, found: set) -> set:
 
 
 # Components that callbacks render at run time, so they are not in any page's initial layout.
-_DYNAMIC_IDS = {"alert-dismiss", "explain-btn", "explain-panel", "results-table"}
+_DYNAMIC_IDS = {"alert-dismiss"}
 
 
 def test_every_callback_id_exists_in_some_page_layout():
@@ -363,12 +268,3 @@ def test_no_output_is_claimed_by_two_callbacks():
     app = ui.create_dash(FakeClient())
     outputs = Counter(o for key in app.callback_map for o in key.strip(".").split("..."))
     assert [o for o, n in outputs.items() if n > 1] == []
-
-
-def test_explanation_panel_always_holds_the_explain_button():
-    """The explanation callback reads `explain-btn`, so every panel has it; it shows only when it can help."""
-    from janett_ai.ui.pages.new_check import _walk
-
-    for args, shown in (((None, None, False), False), (("r", "why", True), False), (("r", None, True), True)):
-        (button,) = [c for c in _walk(ui._explanation_panel(*args)) if getattr(c, "id", None) == "explain-btn"]
-        assert button.hidden is (not shown), args
