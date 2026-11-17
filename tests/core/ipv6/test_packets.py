@@ -136,3 +136,50 @@ def test_extra_bytes_in_a_longer_frame_still_fail_ip6_4() -> None:
     (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-PAYLOAD-LENGTH"]
     (verdict,) = evaluate([rule], [record], "ipv6")
     assert verdict.outcome == "fail"
+
+
+def _next_header_verdict(packets: list[Ipv6Packet]):
+    records, _ = ipv6_records(write_ipv6_pcap(packets))
+    (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-NEXT-HEADER"]
+    (verdict,) = evaluate([rule], records, "ipv6")
+    return records, verdict
+
+
+def test_tcp_from_ports_whose_high_byte_is_an_icmpv6_type_passes_ip6_5() -> None:
+    # 443 is 0x01BB and 33000 is 0x80E8; 0x01 and 0x80 are ICMPv6 types.
+    records, verdict = _next_header_verdict(
+        [_packet(6, tcp_segment(443, 51000, b"hello")), _packet(6, tcp_segment(33000, 443))]
+    )
+    assert [r["upper_protocol"] for r in records] == [6, 6]
+    assert (verdict.outcome, verdict.failed, verdict.checked) == ("pass", 0, 2)
+
+
+def test_truncated_udp_is_not_evaluated_for_ip6_5() -> None:
+    records, verdict = _next_header_verdict([_packet(17, udp_segment(4000, 5000, b"x" * 40), snap=20)])
+    assert records[0]["upper_protocol"] is None
+    assert (verdict.outcome, verdict.failed, verdict.not_evaluated) == ("not_evaluated", 0, 1)
+
+
+def _fragment(next_header: int, offset_bytes: int, more: bool) -> bytes:
+    return bytes([next_header, 0]) + struct.pack(">HI", offset_bytes | int(more), 7)
+
+
+def test_fragments_are_not_evaluated_for_ip6_5() -> None:
+    first = _packet(44, _fragment(17, 0, more=True) + udp_segment(4000, 5000, b"x" * 40)[:24])
+    later = _packet(44, _fragment(17, 24, more=False) + b"\x80" + b"y" * 23)  # starts mid-payload
+    records, verdict = _next_header_verdict([first, later])
+    assert [r["final_next_header"] for r in records] == [17, 17]
+    assert [r["upper_protocol"] for r in records] == [None, None]
+    assert (records[0]["src_port"], records[0]["dst_port"]) == (4000, 5000)  # the first fragment holds them
+    assert (records[1]["src_port"], records[1]["dst_port"]) == (None, None)
+    assert (verdict.outcome, verdict.failed, verdict.not_evaluated) == ("not_evaluated", 0, 2)
+
+
+def test_an_atomic_fragment_is_still_inferred() -> None:
+    record = _one(_packet(44, _fragment(17, 0, more=False) + udp_segment(4000, 5000, b"abcd")))
+    assert record["upper_protocol"] == 17
+
+
+def test_a_mismatched_header_still_fails_ip6_5() -> None:
+    _, verdict = _next_header_verdict([_packet(6, udp_segment(4000, 5000, b"abcd"))])
+    assert (verdict.outcome, verdict.failed) == ("fail", 1)

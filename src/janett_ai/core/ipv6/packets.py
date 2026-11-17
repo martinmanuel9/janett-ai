@@ -148,8 +148,13 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> tuple[d
     payload = packet[_BASE_HEADER_LENGTH:]
     if len(frame) == _ETHERNET_MINIMUM_FRAME and len(payload) > payload_length:
         payload = payload[:payload_length]  # drop Ethernet padding
-    final_next_header, transport, _ = walk_extension_headers(next_header, payload)
+    final_next_header, transport, chain = walk_extension_headers(next_header, payload)
     complete = orig_len == len(frame)
+    fragment_offset = _fragment_offset(payload, chain)
+    later_fragment = fragment_offset not in (None, 0)
+    # The bytes can't support a guess when the capture cut the packet, when they're one
+    # fragment of a larger datagram, or when the extension chain ends early.
+    guessable = complete and fragment_offset is None and final_next_header not in _EXTENSION_HEADERS
     record: dict = {
         "index": index,
         "ts_ns": ts_ns,
@@ -164,7 +169,7 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> tuple[d
         "src_port": None,
         "dst_port": None,
         "final_next_header": final_next_header,
-        "upper_protocol": _infer_upper_protocol(transport),
+        "upper_protocol": _infer_upper_protocol(final_next_header, transport) if guessable else None,
         "captured_payload_length": len(payload) if complete else None,
         "capture_complete": int(complete),
         "icmp_type": None,
@@ -172,7 +177,9 @@ def _parse_frame(frame: bytes, index: int, ts_ns: int, orig_len: int) -> tuple[d
         "src_is_multicast": int(ipaddress.IPv6Address(src).is_multicast),
         "dst_is_multicast": int(ipaddress.IPv6Address(dst).is_multicast),
     }
-    if final_next_header in (_TCP, _UDP) and len(transport) >= 4:
+    if later_fragment:
+        pass  # a later fragment starts mid-payload, so it holds no ports or ICMPv6 type
+    elif final_next_header in (_TCP, _UDP) and len(transport) >= 4:
         record["src_port"], record["dst_port"] = struct.unpack_from(">HH", transport)
     elif final_next_header == _ICMPV6 and len(transport) >= 2:
         record["icmp_type"], record["icmp_code"] = transport[0], transport[1]
@@ -198,12 +205,50 @@ def walk_extension_headers(next_header: int, payload: bytes) -> tuple[int, bytes
     return next_header, payload[offset:], chain
 
 
-def _infer_upper_protocol(transport: bytes) -> int | None:
-    """Guess the upper-layer protocol from the bytes of the transport header."""
-    if len(transport) >= 8 and int.from_bytes(transport[4:6], "big") == len(transport):
-        return _UDP
-    if transport and transport[0] in _ICMPV6_TYPES:
-        return _ICMPV6
-    if len(transport) >= 20 and 5 <= transport[12] >> 4 <= 15:
-        return _TCP
+def _fragment_offset(payload: bytes, chain: list[tuple[int, int]]) -> int | None:
+    """Return the fragment offset in bytes, or `None` for a packet that isn't a fragment.
+
+    An atomic fragment (offset 0, no more fragments) holds the whole datagram, so it counts
+    as no fragment. The first fragment of several returns 0.
+    """
+    offset = 0
+    for header, length in chain:
+        if header == _FRAGMENT:
+            word = int.from_bytes(payload[offset + 2 : offset + 4], "big")
+            fragment_offset, more = word & 0xFFF8, word & 1
+            return None if (fragment_offset, more) == (0, 0) else fragment_offset
+        offset += length
+    return None
+
+
+def _looks_like_udp(transport: bytes) -> bool:
+    return len(transport) >= 8 and int.from_bytes(transport[4:6], "big") == len(transport)
+
+
+def _looks_like_tcp(transport: bytes) -> bool:
+    if len(transport) < 20:
+        return False
+    data_offset = transport[12] >> 4
+    return 5 <= data_offset <= 15 and len(transport) >= data_offset * 4
+
+
+def _looks_like_icmpv6(transport: bytes) -> bool:
+    return len(transport) >= 4 and transport[0] in _ICMPV6_TYPES
+
+
+_SHAPES = {_UDP: _looks_like_udp, _TCP: _looks_like_tcp, _ICMPV6: _looks_like_icmpv6}
+
+
+def _infer_upper_protocol(claimed: int, transport: bytes) -> int | None:
+    """Infer the upper-layer protocol from the bytes of a whole, unfragmented transport header.
+
+    The claimed protocol wins when its bytes fit it. The first byte of a TCP or UDP header
+    is the high byte of a port, so checking another shape first would mistake ordinary
+    traffic for ICMPv6. Other shapes are tried, strictest first, only when the claim doesn't fit.
+    """
+    if claimed in _SHAPES and _SHAPES[claimed](transport):
+        return claimed
+    for protocol, fits in _SHAPES.items():
+        if protocol != claimed and fits(transport):
+            return protocol
     return None

@@ -275,8 +275,11 @@ both modes, with a hello world for each.
   A record holds the base header, ports, ICMPv6 type and code, and derived
   fields: `src_is_multicast`, `final_next_header` after the extension-header
   chain, and `upper_protocol`. From a pcap, `upper_protocol` is inferred from
-  the payload. When the frame was cut short by the capture's snap length,
-  `captured_payload_length` is empty.
+  the payload: the claimed protocol wins when the bytes fit it, and other
+  shapes are tried only when they don't. When the frame was cut short by the
+  capture's snap length, `captured_payload_length` and `upper_protocol` are
+  empty. A fragment of a larger datagram has an empty `upper_protocol`, and a
+  later fragment has no ports or ICMPv6 type.
 - **D39. Two input formats.** Generated pcaps plant faults like the DIS
   generator. An uploaded CSV uses the notebook's columns and aliases. A field
   width can't overflow on the wire, so IP6.2's hello world is a CSV. The

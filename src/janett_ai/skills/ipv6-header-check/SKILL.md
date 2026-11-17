@@ -26,7 +26,7 @@ Three fields are computed from the packet. Use them instead of parsing addresses
 
 ## Missing values
 
-A field is `None` when the capture can't show it. For example, a capture cut short by its snap length has no `captured_payload_length`, `final_next_header`, or `upper_protocol`. A missing field is never a pass. The evaluator counts such a packet as not evaluated. Don't report it as a failure, and don't report it as conforming.
+A field is `None` when the capture can't show it. For example, a capture cut short by its snap length has no `captured_payload_length` or `upper_protocol`, and a fragment of a larger datagram has no `upper_protocol`. A missing field is never a pass. The evaluator counts such a packet as not evaluated. Don't report it as a failure, and don't report it as conforming.
 
 ## Hints
 
