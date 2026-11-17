@@ -323,6 +323,74 @@ both modes, with a hello world for each.
   findings and in **Compare**. Like the tables (D34), it never hints at a
   planted fault.
 
+### Slice 5: observer, controller, and citations
+
+Slice 5 brings the notebook's two AI roles and its strict citations into the
+app, and adds local vector search over the specifications.
+
+- **D47. Three roles.** An agent run has a controller, an observer, and a
+  critic. The **controller** is the slice 2 agent loop: it plans, searches the
+  spec, proposes rules, trial-runs them, and reports findings. After each
+  round it makes one decision: accept, revise the rule, re-run the observer,
+  or stop, always with a reason. The **observer** reviews packets one at a
+  time against the rules the controller trial-ran and the spec passages that
+  search returns. The **critic** challenges or upholds each observation on a
+  flagged packet and each dispute, and a challenged observation gets one
+  revision.
+- **D48. The observer explains, code decides.** The observer agrees with a
+  rule's verdict on a packet, or disputes it. A dispute with a verified
+  citation marks that packet's verdict **Disputed**. It never changes a
+  verdict, a finding, or a score. The controller answers disputes in its
+  decision, for example by revising the rule.
+- **D49. Budgets.** The observer reviews at most 20 packets per round by
+  default, 0 to 50, set on the run form. Flagged packets come first, then
+  evenly spaced packets that passed. The controller runs 1 round by default
+  and at most 3. A decision other than accept or stop starts a new round
+  while rounds remain. A run's time limit is 15 minutes.
+- **D50. The critic's model.** The critic uses a different local model
+  family from the controller and observer by default: `qwen3.6` criticizes
+  Ornith, and Ornith 35B criticizes any other model. The run form can pick
+  another critic or none.
+- **D51. Strict citations.** A citation names a passage of the spec and an
+  exact quote. Code checks that the quote appears in that passage, ignoring
+  differences in whitespace. A citation is **verified** when the quote is
+  found, **unverified** when the source isn't indexed, and **invalid** when
+  the quote isn't there. `propose_rule` rejects a rule without a verified
+  citation while the protocol's spec is indexed. An observation with no
+  verified citation, or naming a field the packet lacks, is **unsupported**.
+- **D52. Inconclusive findings.** A finding is **inconclusive** when its
+  rule has no verified citation. Its reason says why, such as "Quote not
+  found in RFC 8200 §3". The score counts an inconclusive finding's packets
+  as neither found nor missed, and shows them as their own count beside "not
+  evaluated" on **AI analysis**, **Compare**, and **Home**.
+- **D53. Seed rule citations.** Every seed rule cites its source. IPv6 seed
+  rules store the RFC quote in git. DIS seed rules store only a location, the
+  page and the passage number, because the standard's text can't enter git.
+  The app reads the quote from the mounted PDF. Without the PDF, the citation
+  is unverified and its chip reads "Quote needs the DIS spec".
+- **D54. Passages and hybrid search.** The specs are split into passages of
+  about one paragraph, at most 800 characters, each with its section or page
+  and its character offsets. Search combines keyword search (FTS5) and vector
+  search (`sqlite-vec`) over the same passages with reciprocal rank fusion.
+  Both indexes live in the app's SQLite file. Without embeddings, search
+  falls back to keywords alone.
+- **D55. Local embeddings.** Ollama's `bge-m3` embeds the passages by
+  default. `JANETT_EMBED_MODEL` selects another model, such as
+  `nomic-embed-text`. The index stores the model's name, so a new model
+  rebuilds the index instead of mixing vectors. Embedding runs in the
+  background at startup, and only from the bundled RFCs and the mounted PDF,
+  so no licensed text enters git or the image.
+- **D56. Showing roles and citations.** **AI analysis** shows a
+  **Controller** lane, with each round's steps and its decision and reason,
+  and an **Observer** lane, with one card per packet: the verdict, the
+  observer's assessment, its citations, and the critic's exchange. Each
+  citation is a chip. Clicking it opens a side panel with the whole RFC
+  section or DIS page and the quote highlighted. The chips appear on **AI
+  analysis**, **Rules**, and **Compare**.
+- **D57. Delivery.** Slice 5 runs like slice 4: a plan, subagents in a
+  separate worktree, a preview stack on port 18050 with the DIS PDF mounted,
+  and a browser walkthrough before merging.
+
 ## Out of scope for v1
 
 - Live UDP capture.
@@ -331,6 +399,8 @@ both modes, with a hello world for each.
 - DIS carried over IPv6.
 - Group 5 enumeration checks.
 - Sandboxed check scripts.
+- An observer that changes verdicts. The observer only explains and
+  disputes.
 - PDF reports.
 - User accounts.
 - Air-gapped deployment.
