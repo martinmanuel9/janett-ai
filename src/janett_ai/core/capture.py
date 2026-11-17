@@ -1,4 +1,8 @@
-"""Read and write classic pcap captures of IPv4 UDP traffic."""
+"""Read and write classic pcap captures.
+
+`iter_frames` yields every Ethernet frame, which the IPv6 reader uses. `read_pcap` and `write_pcap` handle the
+IPv4 UDP datagrams that DIS travels in.
+"""
 
 from __future__ import annotations
 

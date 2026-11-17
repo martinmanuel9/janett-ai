@@ -98,6 +98,12 @@ The standard is licensed, so the repository and the image never contain it.
 Check that `GET /health` reports `spec_indexed: true`. Without the standard,
 Janett AI still works, and AI drafting cites only the requirement text.
 
+**Upgrade from slice 3.** The upgrade rebuilds the spec index so it can hold
+both the DIS standard and the IPv6 RFCs, which clears the DIS pages. The RFCs
+index again at startup, but the DIS standard indexes again only while the PDF
+is mounted. Keep `JANETT_SPEC_PDF` set, or mount the PDF again, and restart.
+Until then, `GET /health` reports `spec_indexed: false`.
+
 ## Check a capture
 
 Janett AI checks a capture by hand, with the AI agent, or both, so you can
@@ -226,7 +232,8 @@ IPv6 upload is either of the following:
   headers. A pcap with IPv4 packets, such as DIS, and no IPv6 packets is
   refused with "This capture holds IPv4 packets, such as DIS, not IPv6. Choose
   DIS." A file with no packets at all is refused with "The upload has no IPv6
-  packets."
+  packets." Capture without the 4-byte Ethernet frame check sequence (FCS);
+  Janett AI reads trailing FCS bytes as payload, so IP6.4 fails each packet.
 - **A CSV in the notebook's format.** Name the file `.csv`. One row is one
   packet, and the file has a header row.
 
@@ -283,6 +290,13 @@ On **Home**, with **IPv6** chosen, click **Try it** on **Notebook example**.
 It is the notebook's 10 packets as a labeled CSV: 5 are labeled noncompliant,
 2 are labeled compliant, and 3 are unlabeled. It covers every IPv6 use case,
 so the wizard opens at **Use case**.
+
+The labels cover all five IPv6 checks, but a guided check covers the one use
+case that you choose, so it can find only the packets that break that use
+case. A check of IP6.1 alone scores 20 %, 1 of the 5 noncompliant packets,
+even when it finds every IP6.1 fault. The score says so wherever it appears.
+In **Manual review**, use **Flag as** to flag a packet under any IPv6 use
+case.
 
 To see the scores without the wizard, open **Compare**, choose the capture,
 and click **Run approved rules**. The approved seed rules find all 5
