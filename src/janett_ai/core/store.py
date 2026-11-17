@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.db import open_pool
+from janett_ai.core.db.backfill import backfill_manual_verdicts, backfill_step_components
 from janett_ai.core.db.migrate import apply_migrations
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
@@ -81,8 +82,14 @@ class Store:
         return self._search_path
 
     def migrate(self) -> list[str]:
-        """Applies the unapplied migrations and returns their names."""
-        return apply_migrations(self._conninfo, search_path=self._search_path)
+        """Applies the unapplied migrations, runs the backfills, and returns the names of the migrations it applied."""
+        applied = apply_migrations(self._conninfo, search_path=self._search_path)
+        options = f"-c search_path={self._search_path}" if self._search_path else None
+        # The connection's context commits on a clean exit and rolls back on an error.
+        with psycopg.connect(self._conninfo, options=options) as conn:
+            backfill_manual_verdicts(conn)
+            backfill_step_components(conn)
+        return applied
 
     def seed(self) -> None:
         """Adds the seed requirements, seed rules, and built-in skills that have no row yet."""

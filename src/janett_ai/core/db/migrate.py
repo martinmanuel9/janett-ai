@@ -9,7 +9,7 @@ MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
 class MigrationError(Exception):
-    """Raised when an applied migration file has changed since it ran."""
+    """Raised when an applied migration file has changed since it ran, or a SQLite import fails its checks."""
 
 
 def apply_migrations(conninfo: str, *, search_path: str | None = None, lock_timeout_s: int = 60) -> list[str]:
