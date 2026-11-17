@@ -170,4 +170,12 @@ def register(app) -> None:
         prevent_initial_call=True,
     )
     app.clientside_callback(_APPLY, Output("theme-toggle", "title"), Input("theme", "data"))
+    # The shared alert sits outside the page container, so a page change clears it. It runs in the browser,
+    # before the new page's callbacks can set a fresh alert.
+    app.clientside_callback(
+        "function (_pathname) { return null; }",
+        Output("alert", "children", allow_duplicate=True),
+        Input("url", "pathname"),
+        prevent_initial_call=True,
+    )
     wizard.register_banner(app)

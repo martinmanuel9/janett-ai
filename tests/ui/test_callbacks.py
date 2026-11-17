@@ -281,3 +281,15 @@ def test_error_alert_is_themed_and_dismiss_is_a_button():
     dismiss = alert.children[-1]
     assert dismiss.id == "alert-dismiss"
     assert dismiss.className == BUTTON
+
+
+def test_navigation_clears_the_shared_alert():
+    """The shared alert sits outside the page container, so a page change must clear it."""
+    app = ui.create_dash(FakeClient())
+    clears = [
+        spec
+        for key, spec in app.callback_map.items()
+        if key.startswith("alert.children") and [i["id"] for i in spec["inputs"]] == ["url"]
+    ]
+    assert len(clears) == 1
+    assert clears[0]["inputs"][0]["property"] == "pathname"
