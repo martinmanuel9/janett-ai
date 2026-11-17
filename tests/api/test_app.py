@@ -1121,7 +1121,7 @@ def test_labeled_capture_scores_one_row(make):
     run = _run(client, capture_id)
     (row,) = run["score"]
     assert (row["requirement"], row["planted"]) == ("IP6.*", 5)
-    assert row["detected"] + row["false_alarms"] >= 1
+    assert (row["detected"], row["false_alarms"]) == (5, 0)  # the approved rules find all five, and nothing else
     assert client.get(f"/runs/{run['id']}").json()["score"] == run["score"]
     flag = {"requirement": "IP6.1", "packets": [1, 2, 7]}  # 7 has no label
     review = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 9, "flags": [flag]}).json()
@@ -1177,7 +1177,8 @@ def test_verdicts_report_not_evaluated(make):
     capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
     verdicts = {v["rule_id"]: v for v in _run(client, capture_id)["verdicts"]}
     assert verdicts["SEED6-HOP-LIMIT"]["not_evaluated"] == 1  # row 4 has no hop limit
-    assert client.get(f"/runs/{_run(client, capture_id)['id']}").json()["verdicts"][0]["not_evaluated"] >= 0
+    stored = {v["rule_id"]: v for v in client.get(f"/runs/{_run(client, capture_id)['id']}").json()["verdicts"]}
+    assert stored["SEED6-HOP-LIMIT"]["not_evaluated"] == 1  # the count survives the store round trip
 
 
 def test_requirements_filter_by_protocol(make):
