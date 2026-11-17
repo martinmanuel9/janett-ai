@@ -14,15 +14,17 @@ from janett_ai.core.records import Protocol, fields_for
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
 NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
-# A labeled IPv6 capture scores under one row that spans every IPv6 use case.
+# A labeled IPv6 capture scores under one row that spans every IPv6 requirement.
 LABELS_REQUIREMENT = "IP6.*"
 LABELS_TITLE = "All IPv6 checks"
 LABELS_NOTE = "The score comes from the CSV's labels, with unlabeled packets left out."
-LABELS_SCOPE = "The labels cover all five IPv6 checks. A check of one use case can find only the packets that break it."
+LABELS_SCOPE = (
+    "The labels cover all five IPv6 checks. A check of one requirement can find only the packets that break it."
+)
 
 
 def labels_scope(usecase: str | None = None) -> str:
-    """Says that a labeled capture's score spans every IPv6 check, so one use case's check can't find them all.
+    """Says that a labeled capture's score spans every IPv6 check, so one requirement's check can't find them all.
 
     With an IPv6 `usecase`, the sentence names it.
     """
@@ -533,7 +535,7 @@ def explain_score(row: dict | None, who: str, labeled: bool = False) -> dict[str
     elif labeled:
         recall = "No labeled packet is noncompliant, so recall isn't defined."
     else:
-        recall = "No fault was planted for this use case, so recall isn't defined."
+        recall = "No fault was planted for this requirement, so recall isn't defined."
     if flagged:
         precision = f"{detected} of {_plural(flagged, 'flag')} {subject.lower()} raised pointed at a {one}."
     else:
@@ -596,7 +598,7 @@ def compare_summary(row: dict, usecase: str | None = None) -> str:
     """Compares manual review with the AI agent for one requirement, in one sentence.
 
     A labeled row adds where its score comes from, and that it spans every IPv6 check; `usecase` names the
-    guided check's use case in that sentence.
+    guided check's requirement in that sentence.
     """
     labeled = is_labeled(row["requirement"])
     req = requirement_name(row["requirement"])

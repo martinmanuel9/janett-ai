@@ -2,7 +2,7 @@
 
 The wizard state lives in the shell's session store `wizard`, so it survives page changes. It holds
 `{protocol, capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
-**Run** you're on), `source` (where the capture comes from), `hello_for` (the use case whose hello world
+**Run** you're on), `source` (where the capture comes from), `hello_for` (the requirement whose hello world
 the wizard created), and `run_status` and `run_error` (how the agent run went, which the AI page records).
 Every helper here is pure, except the banner's layout and wiring.
 """
@@ -19,7 +19,7 @@ HIDDEN = "hidden"
 
 STEPS = [
     {"id": "capture", "label": "Capture"},
-    {"id": "usecase", "label": "Use case"},
+    {"id": "usecase", "label": "Requirement (use case)"},
     {"id": "mode", "label": "Mode"},
     {"id": "run", "label": "Run"},
     {"id": "review", "label": "Review"},
@@ -28,7 +28,7 @@ STEPS = [
 ON_NEW = ("capture", "usecase", "mode")
 
 MODES = {
-    "manual": ("Manual", "You go through the packets and flag the ones that break the use case."),
+    "manual": ("Manual", "You go through the packets and flag the ones that break the requirement."),
     "ai": ("AI", "The agent investigates the capture and proposes rules. You approve the ones you trust."),
     "both": ("Both", "You review by hand first, then the agent runs. Compare shows how you did side by side."),
 }
@@ -47,7 +47,7 @@ def new_state(
     """Builds a fresh wizard state. Without `step`, it starts at the first step that still needs a choice.
 
     With `source="hello"` and a capture, the capture is the hello world of `requirement_id`, as Home's **Try it**
-    makes it, so choosing another use case later drops it. `protocol` is "dis", the default, or "ipv6".
+    makes it, so choosing another requirement later drops it. `protocol` is "dis", the default, or "ipv6".
     """
     if step not in ON_NEW:
         step = "mode" if capture_id and requirement_id else "usecase" if capture_id else "capture"
@@ -218,7 +218,7 @@ def record_review(wizard: dict | None, capture_id: int, review_id: int):
     """Returns the wizard state with your submitted review, or `no_update` when it doesn't belong to the wizard.
 
     It belongs when the wizard is on its manual run and the review is of the wizard's capture: a review of
-    another capture would pair the wizard's use case with packets it never checked.
+    another capture would pair the wizard's requirement with packets it never checked.
     """
     if not wizard or wizard.get("step") != "run" or wizard.get("part") != "manual":
         return no_update
@@ -249,7 +249,7 @@ def record_run(
 ):
     """Returns the wizard state with the started or replayed agent run, or `no_update` outside the wizard's AI run.
 
-    The wizard follows the run you started, so a changed capture or use case carries on to **Compare**. Your
+    The wizard follows the run you started, so a changed capture or requirement carries on to **Compare**. Your
     manual review was of the old pair, so a change drops it rather than compare it against the wrong capture.
     `status` and `error` are the run's: a new run is running, and a replayed run, or one that fails at once, may
     already be done or failed.

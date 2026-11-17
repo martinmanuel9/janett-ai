@@ -348,7 +348,7 @@ def test_explain_score_with_one_planted_fault():
 def test_explain_score_with_nothing_planted():
     row = {**ROW, "planted": 0, "detected": 0, "false_alarms": 0, "precision": None, "recall": None}
     text = narrate.explain_score(row, "you")
-    assert text["recall"] == "No fault was planted for this use case, so recall isn't defined."
+    assert text["recall"] == "No fault was planted for this requirement, so recall isn't defined."
     assert "0 of the 0" not in " ".join(text.values())
 
 
@@ -647,7 +647,7 @@ def test_compare_summary_for_a_labeled_capture():
     assert narrate.compare_summary(row) == (
         "On all IPv6 checks, the agent found 3 of the 4 noncompliant packets (30 s); manual review hasn't run."
         " The score comes from the CSV's labels, with unlabeled packets left out."
-        " The labels cover all five IPv6 checks. A check of one use case can find only the packets that break it."
+        " The labels cover all five IPv6 checks. A check of one requirement can find only the packets that break it."
     )
     guided = narrate.compare_summary(row, "IP6.1")
     assert guided.endswith(

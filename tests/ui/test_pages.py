@@ -635,7 +635,7 @@ def test_new_check_says_a_labeled_capture_scores_every_ipv6_check():
     assert nc.view(state, labeled, ids)["labeled_note"] == nc.LABELED_NOTE_CLASS
     plain = {"captures": [{"id": 7, "name": "Hello world", "labeled": False}], "requirements": []}
     assert nc.view(state, plain, ids)["labeled_note"] == "hidden"
-    assert "A check of one use case can find only the packets that break it." in nc.LABELED_USECASE_NOTE
+    assert "A check of one requirement can find only the packets that break it." in nc.LABELED_USECASE_NOTE
 
 
 def test_ai_score_on_a_labeled_capture_says_one_use_case_finds_only_its_packets():
@@ -1403,6 +1403,9 @@ def test_run_form_has_settings_with_defaults():
     budget, rounds = fields["agent-observer-budget"], fields["agent-rounds"]
     assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 8)
     assert (rounds.type, rounds.min, rounds.max, rounds.value) == ("number", 1, 3, 1)
+    assert "jn-number" in budget.className and "jn-number" in rounds.className
+    hints = {c.children for c in _find(page, "P")}
+    assert {"Packets the observer reviews, 0–50", "Times the controller can revise, 1–3"} <= hints
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "auto"
     assert [o["label"] for o in critic.options][:2] == ["Automatic", "None"]

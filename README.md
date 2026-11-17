@@ -1,7 +1,7 @@
 # Janett AI
 
-Janett AI checks DIS and IPv6 network captures against a set of use cases. It
-runs as two services from one image: a FastAPI `api` and a Dash `ui`.
+Janett AI checks DIS and IPv6 network captures against a set of requirements (use cases).
+It runs as two services from one image: a FastAPI `api` and a Dash `ui`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
@@ -114,13 +114,13 @@ capture has planted faults, which are the ground truth for the scores. An
 uploaded capture has none, so its checks show findings without recall or
 precision.
 
-![The Home page, with a hello world card for each use case](docs/screenshots/home.png)
+![The Home page, with a hello world card for each requirement](docs/screenshots/home.png)
 
 ### Start from a hello world
 
-**Home** lists the use cases. Each card names the fields that the use case
-checks. A use case with a hello world has a **Try it** button: it generates a
-small capture with one planted fault for that use case and opens the
+**Home** lists the requirements. Each card names the fields that the requirement
+checks. A requirement with a hello world has a **Try it** button: it generates a
+small capture with one planted fault for that requirement and opens the
 **New check** wizard on it. **Recent activity** shows the latest agent runs,
 captures, and skills.
 
@@ -130,12 +130,12 @@ The wizard walks you through a whole check. Click **New check** in the
 sidebar, or **Try it** on a hello world.
 
 1. **Capture**: start from a hello world, or pick an existing capture.
-2. **Use case**: choose the use case to check.
+2. **Requirement (requirement)**: choose the requirement to check.
 3. **Mode**: choose **Manual**, **AI**, or **Both**, and then click
    **Start**.
 4. **Run**: a banner guides you through the pages that the mode needs.
    - On **Manual review**, click **Start review**, click the rows that break
-     the use case, click **Flag selected**, and then click
+     the requirement, click **Flag selected**, and then click
      **Submit review**.
    - On **AI analysis**, click **Run agent**.
 
@@ -234,8 +234,8 @@ model in `JANETT_EMBED_MODEL`.
 ### Read the rules
 
 **Rules** shows each rule as a plain-language sentence, such as "Declared
-length (bytes) must equal captured length (bytes).", grouped by use case.
-Filter by use case and status, or search by ID, title, or sentence. To see a
+length (bytes) must equal captured length (bytes).", grouped by requirement.
+Filter by requirement and status, or search by ID, title, or sentence. To see a
 rule as the API stores it, click **Show JSON**.
 
 To stop an approved rule from running, click **Retire** on it. Retiring is
@@ -247,9 +247,9 @@ edits rules through `PUT /rules/{id}/{version}`.
 ![Compare, with manual review, the AI agent, and the approved rules side by side](docs/screenshots/compare.png)
 
 **Compare** puts manual review, the AI agent, and the approved rules side by
-side for one capture, with a one-sentence summary for each use case. Click
+side for one capture, with a one-sentence summary for each requirement. Click
 **Run approved rules** to fill the third column. To read what a number means
-for that use case, hold the pointer over it or open **Why these scores**.
+for that requirement, hold the pointer over it or open **Why these scores**.
 **Export JSON** and **Export CSV** download the verdicts of the selected
 rules run, the one that **Run approved rules** made or that you picked from
 the earlier runs. They don't export the comparison.
@@ -262,19 +262,19 @@ example ships with the app.
 
 ![Home with the IPv6 hello worlds](docs/screenshots/home-ipv6.png)
 
-### Choose a use case
+### Choose a requirement
 
 On **Home**, click **IPv6** in the **DIS / IPv6** switch to show the IPv6
 hello worlds. Open `/?protocol=ipv6` to start on IPv6. Each hello world
 generates a small capture with one planted fault:
 
-| Use case | What the hello world plants                                   |
-| -------- | ------------------------------------------------------------- |
-| `IP6.1`  | A packet whose version isn't 6.                               |
-| `IP6.2`  | A field that overflows its width, such as Hop Limit.          |
-| `IP6.3`  | A multicast source address.                                   |
-| `IP6.4`  | A payload length that doesn't match the captured payload.     |
-| `IP6.5`  | A Next Header that doesn't match the upper-layer protocol.    |
+| Requirement | What the hello world plants                                   |
+| ----------- | ------------------------------------------------------------- |
+| `IP6.1`     | A packet whose version isn't 6.                               |
+| `IP6.2`     | A field that overflows its width, such as Hop Limit.          |
+| `IP6.3`     | A multicast source address.                                   |
+| `IP6.4`     | A payload length that doesn't match the captured payload.     |
+| `IP6.5`     | A Next Header that doesn't match the upper-layer protocol.    |
 
 `IP6.2` is a CSV, because a field's width can't overflow on the wire. The
 others are pcaps. The wizard, **Manual review**, **AI analysis**, and
@@ -345,8 +345,8 @@ column of the **Compare** results table.
 
 On **Home**, with **IPv6** chosen, click **Try it** on **Notebook example**.
 It is the notebook's 10 packets as a labeled CSV: 5 are labeled noncompliant,
-2 are labeled compliant, and 3 are unlabeled. It covers every IPv6 use case,
-so the wizard opens at **Use case**.
+2 are labeled compliant, and 3 are unlabeled. It covers every IPv6 requirement,
+so the wizard opens at **Requirement (requirement)**.
 
 The labels cover all five IPv6 checks, but a guided check covers the one use
 case that you choose, so it can find only the packets that break that use

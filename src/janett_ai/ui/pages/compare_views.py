@@ -31,12 +31,12 @@ NOTHING_TO_SUMMARIZE = (
 # Each side of the comparison: its key in the API row, its column heading, a hint, and who `explain_score` names.
 SIDES = (
     ("manual", "Manual review", "You flag packets by hand.", "you"),
-    ("ai", "AI agent", "The agent investigates one use case.", "the agent"),
+    ("ai", "AI agent", "The agent investigates one requirement.", "the agent"),
     ("rules", "Approved rules", "Code runs the rules you approved.", "the approved rules"),
 )
 NOT_RUN_HINTS = {
     "manual": "Nobody has reviewed this capture by hand yet.",
-    "ai": "The agent hasn't checked this use case on this capture yet.",
+    "ai": "The agent hasn't checked this requirement on this capture yet.",
     "rules": "The approved rules haven't run on this capture yet. Select Run approved rules below.",
 }
 LEGEND = (
@@ -60,14 +60,14 @@ _ROW_ON = f"{HIGHLIGHT} bg-violet-500/[0.07] shadow-[inset_3px_0_0_var(--color-v
 
 
 def _is_this_check(requirement: str, usecase: str | None) -> bool:
-    """True when a row is the guided check's: its use case, or the labeled row for any IPv6 use case."""
+    """True when a row is the guided check's: its requirement, or the labeled row for any IPv6 requirement."""
     if usecase is None:
         return False
     return requirement == usecase or (narrate.is_labeled(requirement) and usecase.startswith("IP6."))
 
 
 def _checked(row: dict, usecase: str | None) -> bool:
-    """True when someone checked this use case: the agent ran it, or the review by hand had something to say."""
+    """True when someone checked this requirement: the agent ran it, or the review by hand had something to say."""
     if row["ai"] is not None:
         return True
     manual = row["manual"]
@@ -79,14 +79,14 @@ def _checked(row: dict, usecase: str | None) -> bool:
 
 
 def summary_sentences(data: dict, usecase: str | None = None) -> list[dict]:
-    """Returns `{requirement, text}` for each checked use case, with the wizard's use case first."""
+    """Returns `{requirement, text}` for each checked requirement, with the wizard's requirement first."""
     rows = [r for r in data["rows"] if _checked(r, usecase)]
     rows.sort(key=lambda r: not _is_this_check(r["requirement"], usecase))
     return [{"requirement": r["requirement"], "text": narrate.compare_summary(r, usecase)} for r in rows]
 
 
 def summary_view(data: dict, usecase: str | None = None) -> html.Section:
-    """Builds the card at the top: one plain sentence per checked use case."""
+    """Builds the card at the top: one plain sentence per checked requirement."""
     sentences = summary_sentences(data, usecase)
     if sentences:
         items = [
@@ -104,7 +104,7 @@ def summary_view(data: dict, usecase: str | None = None) -> html.Section:
     return html.Section(
         [
             html.H2("What the comparison says", className=SECTION_TITLE),
-            html.P("One sentence for each use case that you or the agent checked.", className=SECTION_HINT),
+            html.P("One sentence for each requirement that you or the agent checked.", className=SECTION_HINT),
             html.Div(body, className="mt-4"),
         ],
         id="compare-summary",
@@ -271,7 +271,7 @@ def _colgroup() -> html.Colgroup:
 def _table(rows: list[dict], usecase: str | None, ident: str | None = None) -> html.Table:
     head = html.Tr(
         [
-            html.Th("Use case", className=f"{_TH} text-xs text-muted"),
+            html.Th("Requirement (use case)", className=f"{_TH} text-xs text-muted"),
             *(
                 html.Th(
                     [
@@ -299,10 +299,10 @@ def _planted(row: dict) -> bool:
 
 
 def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
-    """Builds one row per use case, with recall, precision, and time for manual review, the agent, and the rules.
+    """Builds one row per requirement, with recall, precision, and time for manual review, the agent, and the rules.
 
-    Each number explains itself on hover. Use cases with no planted fault and no run of the agent fold away
-    under the table; the wizard's use case is highlighted and never folds away. A short legend sits underneath.
+    Each number explains itself on hover. Requirements with no planted fault and no run of the agent fold away
+    under the table; the wizard's requirement is highlighted and never folds away. A short legend sits underneath.
     """
     rows = data["rows"]
     labeled = any(narrate.is_labeled(r["requirement"]) for r in rows)
@@ -319,7 +319,7 @@ def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
             html.Details(
                 [
                     html.Summary(
-                        f"{len(rest)} more use cases, with no planted fault in this capture",
+                        f"{len(rest)} more requirements, with no planted fault in this capture",
                         className="cursor-pointer py-2 text-sm text-muted hover:text-fg",
                     ),
                     html.Div(_table(rest, usecase), className="overflow-hidden rounded-lg border border-line"),
@@ -338,7 +338,7 @@ def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
             ]
             + [
                 html.Div(
-                    "Hold the pointer over a number to read what it means for that use case.", className="text-muted"
+                    "Hold the pointer over a number to read what it means for that requirement.", className="text-muted"
                 )
             ],
             id="compare-legend",
@@ -348,7 +348,7 @@ def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
     return html.Section(
         [
             html.H2("Side by side", className=SECTION_TITLE),
-            html.P("How each way of checking did on each use case.", className=SECTION_HINT),
+            html.P("How each way of checking did on each requirement.", className=SECTION_HINT),
             html.Div(parts, className="mt-4"),
         ],
         className=f"{CARD} p-5",
@@ -391,7 +391,7 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
 
 def _score_table(score: list[dict]) -> html.Div:
     labeled = any(narrate.is_labeled(row["requirement"]) for row in score)
-    heads = ("Use case", "Noncompliant" if labeled else "Planted", "Detected", "False alarms")
+    heads = ("Requirement (use case)", "Noncompliant" if labeled else "Planted", "Detected", "False alarms")
     keys = ("requirement", "planted", "detected", "false_alarms")
     return html.Div(
         [

@@ -1,4 +1,4 @@
-"""The Rules page: every rule as a plain sentence, grouped by use case, with filters and a search box.
+"""The Rules page: every rule as a plain sentence, grouped by requirement, with filters and a search box.
 
 The layout renders the rules when the page opens. The filters, the search box, and each rule action re-render them.
 """
@@ -33,9 +33,9 @@ def render(
 
 
 def use_case_choices(requirements: list[dict], protocol: str | None, current: str | None) -> tuple[list[dict], str]:
-    """Returns the use-case filter's `(options, value)` for a protocol.
+    """Returns the requirement filter's `(options, value)` for a protocol.
 
-    The options are the protocol's use cases, or every use case for `ALL`. A chosen use case of another protocol
+    The options are the protocol's requirements, or every requirement for `ALL`. A chosen requirement of another protocol
     falls back to `ALL`, so the filters never combine into an empty page.
     """
     shown = [
@@ -43,7 +43,7 @@ def use_case_choices(requirements: list[dict], protocol: str | None, current: st
         for r in requirements
         if not protocol or protocol == rules_views.ALL or (r.get("protocol") or "dis") == protocol
     ]
-    options = [{"label": "All use cases", "value": rules_views.ALL}] + [
+    options = [{"label": "All requirements", "value": rules_views.ALL}] + [
         {"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in shown
     ]
     value = current if any(o["value"] == current for o in options) else rules_views.ALL
@@ -103,7 +103,7 @@ def _filters(requirements: list[dict]) -> html.Div:
                 ),
             ),
             _labeled(
-                "Use case",
+                "Requirement (use case)",
                 dcc.Dropdown(
                     id="rules-use-case", options=use_cases, value=rules_views.ALL, clearable=False, className=_DROPDOWN
                 ),
@@ -142,7 +142,7 @@ def layout(client: ApiClient, **_query) -> html.Div:
                 [
                     html.H1("Rules", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "The rules that decide verdicts, in plain language and grouped by use case."
+                        "The rules that decide verdicts, in plain language and grouped by requirement."
                         " Code runs only the approved ones.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),
@@ -152,7 +152,7 @@ def layout(client: ApiClient, **_query) -> html.Div:
             html.Div(body, id="rules-body"),
             citation_panel("rules-cite"),
             dcc.Store(id="rules-refresh", data=0),
-            # Only what the use-case filter needs, so the page carries no rule fields.
+            # Only what the requirement filter needs, so the page carries no rule fields.
             dcc.Store(
                 id="rules-requirements",
                 data=[{k: r.get(k) for k in ("id", "title", "protocol")} for r in requirements or []],

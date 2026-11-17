@@ -15,7 +15,7 @@ def test_add_flag_needs_selection():
 def test_add_flag_needs_requirement():
     flags, message = manual.add_flag([], None, [1], "")
     assert flags == []
-    assert message == "Choose a use case first."
+    assert message == "Choose a requirement first."
 
 
 def test_add_flag_appends():
@@ -156,7 +156,7 @@ def test_start_review_refuses_a_use_case_of_the_other_protocol():
     client = FakeClient()
     reqs = [{"id": "UC1.4", "protocol": "dis"}, {"id": "IP6.1", "protocol": "ipv6"}]
     *_, alert = manual.start_review(client, 3, "UC1.4", 5.0, reqs, {"3": "ipv6"})
-    assert "UC1.4 is a use case for DIS, but this capture is IPv6" in text_of(alert)
+    assert "UC1.4 is a DIS requirement, but this capture is IPv6" in text_of(alert)
     assert client.calls == []
 
 

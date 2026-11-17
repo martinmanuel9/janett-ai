@@ -17,7 +17,7 @@ ALL = "all"
 CURRENT = "current"  # every status except retired: the default filter
 STATUSES = ("draft", "reviewed", "approved", "retired")
 NO_MATCH = "No rules match these filters."
-NO_RULES = "No rules for this use case yet."
+NO_RULES = "No rules for this requirement yet."
 
 _BADGE = "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium"
 _AUTHOR_CLASSES = {
@@ -85,7 +85,7 @@ def rule_json(rule: dict) -> html.Pre:
 
 
 def rule_card(rule: dict) -> html.Div:
-    """Shows one rule as a sentence with its status, author, use cases, and the PDUs it applies to."""
+    """Shows one rule as a sentence with its status, author, requirements, and the PDUs it applies to."""
     said = narrate.describe_rule(rule)
     ident = {"rule": rule["id"], "version": rule["version"]}
     status = rule["status"]
@@ -104,7 +104,7 @@ def rule_card(rule: dict) -> html.Div:
     badges = [
         _badge(said["status"], RULE_STATUS_CLASSES.get(status, RULE_STATUS_CLASSES["draft"])),
         _badge(said["author"], _AUTHOR_CLASSES.get(said["author"], _NEUTRAL), title="Who wrote the rule"),
-        *(_badge(c, f"{_NEUTRAL} font-mono", title="The use case the rule checks") for c in said["cites"]),
+        *(_badge(c, f"{_NEUTRAL} font-mono", title="The requirement the rule checks") for c in said["cites"]),
         _badge(said["kind_label"], _NEUTRAL),
     ]
     critiques = [
@@ -183,7 +183,7 @@ def _use_case_section(req: dict, status_text: str, cards: list) -> html.Section:
     extra = []
     if status_text == "No rule":
         if req.get("drafting") == "later":
-            extra.append(html.Span("Drafting comes later for this use case.", className="text-xs text-muted"))
+            extra.append(html.Span("Drafting comes later for this requirement.", className="text-xs text-muted"))
         else:
             extra.append(
                 html.Button("Draft with AI", id={"type": "draft", "req": req["id"]}, n_clicks=0, className=BUTTON)
@@ -209,10 +209,10 @@ def rules_view(
     search: str | None = None,
     protocol: str | None = None,
 ) -> html.Div:
-    """Groups the rules by use case, filtered by protocol, use case, status, and a search over ID, title, and sentence.
+    """Groups the rules by requirement, filtered by protocol, requirement, status, and a search over ID, title, and sentence.
 
     `protocol` is "dis", "ipv6", or `ALL`; None means `ALL`. Retired rules show only when `status` is "retired" or
-    `ALL`. Without a status or search filter, every chosen use case shows, even one with no rules, so you can draft
+    `ALL`. Without a status or search filter, every chosen requirement shows, even one with no rules, so you can draft
     one.
     """
     shown = visible_rules(rules)

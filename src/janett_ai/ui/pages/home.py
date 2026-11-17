@@ -1,6 +1,6 @@
 """The Home page: the hello-world library, a way to start a new check, and what happened lately.
 
-Each use case's hello-world card generates a small capture with one planted fault, then opens the new-check wizard
+Each requirement's hello-world card generates a small capture with one planted fault, then opens the new-check wizard
 on that capture, so a newcomer sees a check end to end in one click. The IPv6 **Notebook example** card instead holds
 10 labeled packets from the notebook, scored against their labels. A **DIS / IPv6** switch picks which protocol's
 cards show. It remembers your choice for the session, and a `?protocol=` query value overrides it.
@@ -25,18 +25,18 @@ NO_SKILLS = "No skills yet."
 SCORE_FAILED = "Couldn't load this run's score."
 
 PROTOCOLS = {"dis": "DIS", "ipv6": "IPv6"}
-# The notebook's labeled demo: a hello world for every IPv6 use case at once.
+# The notebook's labeled demo: a hello world for every IPv6 requirement at once.
 NOTEBOOK = "notebook-example"
 NOTEBOOK_TITLE = "Notebook example"
 NOTEBOOK_TEXT = "10 labeled packets from the AI-Enabled JANETT IPv6 notebook"
 NOTEBOOK_SCORING = "Scored against the packets' labels, not a planted fault."
 HELLO_HINT = (
-    "Each use case's hello world generates a small capture with one planted fault. The notebook example holds"
+    "Each requirement's hello world generates a small capture with one planted fault. The notebook example holds"
     " labeled packets from the notebook instead, scored against their labels. Try one to run a check on it."
 )
 _HELLO_GRID = "mt-4 md:grid-cols-2 xl:grid-cols-4"
 
-# Every use case shows these packet fields for context; a card lists only the fields that it checks.
+# Every requirement shows these packet fields for context; a card lists only the fields that it checks.
 _CONTEXT_FIELDS = {"index", "src"}
 _CHIP = "inline-flex items-center rounded-md border border-line bg-raised/60 px-1.5 py-0.5 text-xs text-fg"
 _ROW = (
@@ -59,8 +59,8 @@ def first_sentence(text: str) -> str:
 def wizard_url(capture_id: int, requirement_id: str) -> str:
     """Returns the URL that opens the new-check wizard on a hello-world capture.
 
-    A use case's hello world opens at the mode step. The notebook example covers every IPv6 use case, so it opens
-    at the use case step, for you to pick one.
+    A requirement's hello world opens at the mode step. The notebook example covers every IPv6 requirement, so it opens
+    at the requirement step, for you to pick one.
     """
     if requirement_id == NOTEBOOK:
         return "/new?" + urlencode({"capture": capture_id, "step": "usecase"})
@@ -82,7 +82,7 @@ def protocol_classes(protocol: str | None) -> tuple[str, str]:
 
 
 def try_hello_world(client: ApiClient, requirement_id: str):
-    """Generates the use case's hello-world capture and returns `(wizard URL, None)`, or `(no_update, alert)`."""
+    """Generates the requirement's hello-world capture and returns `(wizard URL, None)`, or `(no_update, alert)`."""
     capture, alert = _guarded(lambda: client.hello_world(requirement_id))
     if alert is not None:
         return no_update, alert
@@ -125,7 +125,7 @@ def _hello_card(requirement: dict) -> BentoCard:
     else:
         action = html.Span(
             COMING_LATER,
-            title="This use case has no hello world yet.",
+            title="This requirement has no hello world yet.",
             className="inline-flex items-center rounded-full border border-dashed border-zinc-500/60 px-2.5 py-1"
             " text-xs font-medium text-muted",
         )
@@ -142,7 +142,7 @@ def _notebook_card() -> BentoCard:
     checks = html.Div(
         [
             html.Div("Checks", className="mb-1.5 text-[11px] font-semibold tracking-wider text-muted uppercase"),
-            html.Span("Every IPv6 use case", className=_CHIP),
+            html.Span("Every IPv6 requirement", className=_CHIP),
         ]
     )
     action = html.Button(
@@ -239,7 +239,7 @@ def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
     full, alert = _guarded(lambda: client.agent_run(run["id"]))
     if alert is not None:
         return None, SCORE_FAILED
-    # A labeled capture scores the run under one row that spans every IPv6 use case.
+    # A labeled capture scores the run under one row that spans every IPv6 requirement.
     wanted = (run["requirement_id"], narrate.LABELS_REQUIREMENT)
     row = next((s for s in full.get("score") or [] if s.get("requirement") in wanted), None)
     if row is None or row.get("recall") is None:
@@ -406,7 +406,7 @@ def layout(client: ApiClient, protocol: str | None = None, **_query) -> html.Div
                 [
                     html.H1("Welcome to Janett AI", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "Check DIS or IPv6 traffic against each use case, by hand or with the AI agent."
+                        "Check DIS or IPv6 traffic against each requirement, by hand or with the AI agent."
                         " Try a hello world to see a whole check, or start a new one.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),

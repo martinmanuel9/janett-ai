@@ -40,13 +40,13 @@ def status_badge(status: str) -> html.Span:
 
 
 def cover_chips(covers: list[str], requirements: list[dict]) -> list[html.Span]:
-    """Shows each covered use case as a chip with its ID and title."""
+    """Shows each covered requirement as a chip with its ID and title."""
     titles = {r["id"]: r["title"] for r in requirements}
     return [
         html.Span(
             [html.Span(c, className="font-mono font-semibold text-violet-700 dark:text-violet-300"), titles.get(c, "")],
             className=_CHIP,
-            title="A use case this skill covers",
+            title="A requirement this skill covers",
         )
         for c in covers
     ]
@@ -65,7 +65,8 @@ def skill_card(row: dict, requirements: list[dict], selected: bool) -> html.Butt
                 className="flex flex-wrap items-center gap-2",
             ),
             html.Div(
-                cover_chips(covers, requirements) or [html.Span("Covers no use cases", className="text-xs text-muted")],
+                cover_chips(covers, requirements)
+                or [html.Span("Covers no requirements", className="text-xs text-muted")],
                 className="mt-2 flex flex-wrap gap-1.5",
             ),
         ],

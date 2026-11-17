@@ -1,6 +1,6 @@
-"""The AI analysis page: run the agent on one use case and follow every step in plain language.
+"""The AI analysis page: run the agent on one requirement and follow every step in plain language.
 
-The use cases follow the chosen capture's protocol, and the API briefs the agent with that protocol's skill.
+The requirements follow the chosen capture's protocol, and the API briefs the agent with that protocol's skill.
 
 The layout builds every component once, with a stable ID. While a run is running, the poll callback updates only
 their props, so the timeline never remounts and an open **Show raw** expander stays open.
@@ -28,10 +28,8 @@ from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
 
 _DROPDOWN = "jn-dropdown"
-_NUMBER = (
-    "w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-2"
-    " focus-visible:outline-violet-500"
-)
+# `jn-number` draws the value large and centered between the − and + buttons (styles.css).
+_NUMBER = "jn-number w-full rounded-lg border border-line bg-surface text-fg focus-within:outline-2 focus-within:outline-violet-500"
 
 
 def run_url(run_id: int) -> str:
@@ -39,8 +37,11 @@ def run_url(run_id: int) -> str:
     return f"/runs/{run_id}"
 
 
-def _labeled(label: str, control) -> html.Div:
-    return html.Div([html.Label(label, className=LABEL), control], className="min-w-0")
+def _labeled(label: str, control, hint: str | None = None) -> html.Div:
+    children = [html.Label(label, className=LABEL), control]
+    if hint:
+        children.append(html.P(hint, className="mt-1 text-xs text-muted"))
+    return html.Div(children, className="min-w-0")
 
 
 def _controls(
@@ -48,12 +49,12 @@ def _controls(
 ) -> BorderBeam:
     """Builds the controls. Without a run, `preselect` (`{capture_id, requirement_id}`) chooses the dropdowns.
 
-    On `/ai` the capture and use case pickers remember your choice for the session. A run's page turns that
-    off, so the pickers show the run's own capture and use case, never a choice remembered from another one.
+    On `/ai` the capture and requirement pickers remember your choice for the session. A run's page turns that
+    off, so the pickers show the run's own capture and requirement, never a choice remembered from another one.
     """
     picked = {"capture_id": run["capture_id"], "requirement_id": run["requirement_id"]} if run else preselect or {}
     remember = run is None
-    # The use cases are the chosen capture's protocol's. A capture that the session remembers narrows them once
+    # The requirements are the chosen capture's protocol's. A capture that the session remembers narrows them once
     # the page mounts.
     use_cases = use_case_options(options["requirement_rows"], options["protocols"], picked.get("capture_id"))
     think = dcc.Checklist(
@@ -98,12 +99,12 @@ def _controls(
                         ),
                     ),
                     _labeled(
-                        "Use case",
+                        "Requirement (use case)",
                         dcc.Dropdown(
                             id="agent-requirement",
                             options=use_cases,
                             value=picked.get("requirement_id"),
-                            placeholder="Select a use case",
+                            placeholder="Select a requirement",
                             className=_DROPDOWN,
                             persistence=remember,
                             persistence_type="session",
@@ -145,6 +146,7 @@ def _controls(
                             value=(run or {}).get("observer_budget", agent.DEFAULT_OBSERVER_BUDGET),
                             className=_NUMBER,
                         ),
+                        f"Packets the observer reviews, 0–{agent.MAX_OBSERVER_BUDGET}",
                     ),
                     _labeled(
                         "Rounds",
@@ -157,6 +159,7 @@ def _controls(
                             value=(run or {}).get("rounds", agent.DEFAULT_ROUNDS),
                             className=_NUMBER,
                         ),
+                        f"Times the controller can revise, 1–{agent.MAX_ROUNDS}",
                     ),
                     _labeled(
                         "Critic",
@@ -277,7 +280,7 @@ def layout(
                 [
                     html.H1("AI analysis", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "Run the agent on one use case and follow each step in plain language."
+                        "Run the agent on one requirement and follow each step in plain language."
                         " The AI proposes, code decides, and you approve.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),

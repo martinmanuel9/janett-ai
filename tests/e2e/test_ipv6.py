@@ -100,7 +100,7 @@ def test_ipv6_hello_world(page, theme):
 def test_notebook_example(page, theme):
     page.goto("/?protocol=ipv6")
     page.locator("#hello-notebook-example").get_by_role("button", name="Try it").click()
-    # The notebook example covers every IPv6 use case, so the wizard opens at the use case step.
+    # The notebook example covers every IPv6 requirement, so the wizard opens at the requirement step.
     page.wait_for_url("**/new?*step=usecase*")
     capture_id = parse_qs(urlparse(page.url).query)["capture"][0]
 
@@ -143,7 +143,7 @@ SCOPE_IP6_1 = "A check of IP6.1 alone can find only the packets that break IP6.1
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_notebook_guided_check_explains_its_score(page, theme):
-    # The whole guided flow on the notebook: Try it, a use case, Both, Manual review, AI analysis, and Compare.
+    # The whole guided flow on the notebook: Try it, a requirement, Both, Manual review, AI analysis, and Compare.
     page.goto("/?protocol=ipv6")
     page.locator("#hello-notebook-example").get_by_role("button", name="Try it").click()
     page.wait_for_url("**/new?*step=usecase*")
@@ -155,7 +155,7 @@ def test_notebook_guided_check_explains_its_score(page, theme):
     page.locator("button", has_text="Both").first.click()
     page.locator("#new-next").click()
 
-    # Manual review: a labeled capture lets a flag go under any IPv6 use case.
+    # Manual review: a labeled capture lets a flag go under any IPv6 requirement.
     page.wait_for_url("**/manual?*")
     expect(page.locator("#manual-flag-as-box")).to_be_visible()
     page.locator("#manual-start").click()

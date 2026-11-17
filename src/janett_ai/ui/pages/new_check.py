@@ -1,7 +1,7 @@
 """The New check wizard: a guided path through one check, from a capture to the comparison.
 
-The `/new` page hosts the first three steps: **Capture**, **Use case**, and **Mode**. **Capture** asks for the
-protocol first, DIS or IPv6, and the captures and use cases that follow are that protocol's. The later steps open the
+The `/new` page hosts the first three steps: **Capture**, **Requirement (use case)**, and **Mode**. **Capture** asks for the
+protocol first, DIS or IPv6, and the captures and requirements that follow are that protocol's. The later steps open the
 existing pages in guided mode: **Run** opens Manual review, AI analysis, or both in turn; **Review** stays on the
 agent run; and **Compare** opens Compare. A banner in the shell shows the wizard's progress on those pages, with
 **Back** and **Next step**.
@@ -43,11 +43,11 @@ from janett_ai.ui.wizard import (
 from janett_ui import Stepper
 
 PROTOCOLS = {
-    "dis": ("DIS", "Distributed Interactive Simulation traffic, checked against the DIS standard's use cases."),
+    "dis": ("DIS", "Distributed Interactive Simulation traffic, checked against the DIS standard's requirements."),
     "ipv6": ("IPv6", "IPv6 headers and addresses, checked against RFC 8200 and RFC 4291."),
 }
 SOURCES = {
-    "hello": ("Hello world", "A small capture with one planted fault for the use case you pick next. Recommended."),
+    "hello": ("Hello world", "A small capture with one planted fault for the requirement you pick next. Recommended."),
     "existing": ("Existing capture", "A capture you uploaded or generated earlier."),
     "generate": ("Generate a capture", "A new DIS demo capture with the faults you choose."),
 }
@@ -93,7 +93,7 @@ def choose(state: dict, kind: str, value) -> dict:
     """Returns the state after a choice on `/new`: a `protocol`, a capture `source`, a `capture`, a `usecase`, or a
     `mode`.
 
-    A new protocol drops the capture and the use case, since they belong to the old one. Only DIS captures can be
+    A new protocol drops the capture and the requirement, since they belong to the old one. Only DIS captures can be
     generated, so an IPv6 check that was set to generate one starts from a hello world instead.
     """
     if kind == "protocol":
@@ -123,7 +123,7 @@ def choose(state: dict, kind: str, value) -> dict:
 
 
 def covering_skill(skills: list[dict], requirement_id: str) -> dict | None:
-    """Returns the newest approved skill version that covers a use case, or None."""
+    """Returns the newest approved skill version that covers a requirement, or None."""
     approved = [
         s
         for s in skills
@@ -153,7 +153,7 @@ def update(
     """Applies one action on `/new`. Returns `(state, data, alert, wizard, href)`; unchanged parts are `no_update`.
 
     `trigger` is the triggering component's ID and `value` its new value; `picked` is the capture dropdown's
-    value. **Next** on **Use case** creates the hello world when that's the source. **Next** on **Mode** starts
+    value. **Next** on **Requirement (use case)** creates the hello world when that's the source. **Next** on **Mode** starts
     the guided run: it saves the state to the shell's `wizard` store and opens the run's page.
     """
     unchanged = (no_update,) * 5
@@ -356,7 +356,7 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
     body = (
         html.Div(cards, className="grid gap-3 md:grid-cols-2 xl:grid-cols-3")
         if cards
-        else empty_note("No use cases to check yet.")
+        else empty_note("No requirements to check yet.")
     )
     # A labeled capture scores against every IPv6 check, so say so before the person picks one.
     labeled_note = html.P(
@@ -366,9 +366,10 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
     )
     return _panel(
         "new-panel-usecase",
-        "Choose a use case",
-        "A use case is one requirement from the DIS standard or the IPv6 RFCs. Each card names the skill that briefs"
-        " the agent on it.",
+        "Choose a requirement (use case)",
+        "A requirement (use case) is one rule from the DIS standard or the IPv6 RFCs, such as UC1.1. The capture is"
+        " the traffic you check; the requirement is what you check it against. Each card names the skill that"
+        " briefs the agent on it.",
         [labeled_note, body],
     )
 
@@ -397,7 +398,7 @@ def _fact(label: str, value: str) -> html.Div:
 
 
 def summary(state: dict, data: dict) -> html.Dl:
-    """Shows the choices so far: capture, use case, and mode."""
+    """Shows the choices so far: capture, requirement, and mode."""
     captures = data.get("captures", [])
     found = next((c for c in captures if c["id"] == state.get("capture_id")), None)
     if found:
@@ -405,14 +406,14 @@ def summary(state: dict, data: dict) -> html.Dl:
     elif state.get("capture_id"):
         capture_text = f"No capture {state['capture_id']}"
     elif state.get("source") == "hello":
-        capture_text = "A hello world for the use case"
+        capture_text = "A hello world for the requirement"
     else:
         capture_text = "Not chosen"
     req = next((r for r in data.get("requirements", []) if r["id"] == state.get("requirement_id")), None)
     if req:
         usecase_text = f"{req['id']}  {req['title']}"
     elif state.get("requirement_id"):
-        usecase_text = f"No use case {state['requirement_id']}"
+        usecase_text = f"No requirement {state['requirement_id']}"
     else:
         usecase_text = "Not chosen"
     mode = MODES.get(state.get("mode") or "")
@@ -420,7 +421,7 @@ def summary(state: dict, data: dict) -> html.Dl:
         [
             _fact("Protocol", PROTOCOLS[state.get("protocol") or "dis"][0]),
             _fact("Capture", capture_text),
-            _fact("Use case", usecase_text),
+            _fact("Requirement (use case)", usecase_text),
             _fact("Mode", mode[0] if mode else "Not chosen"),
         ],
         className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4",
@@ -428,7 +429,7 @@ def summary(state: dict, data: dict) -> html.Dl:
 
 
 def starting_protocol(protocol: str | None, capture: dict | None, requirement: dict | None) -> str:
-    """Picks the protocol `/new` opens on: a preselected capture's, then a use case's, then the query string's."""
+    """Picks the protocol `/new` opens on: a preselected capture's, then a requirement's, then the query string's."""
     if capture is not None:
         return protocol_of(capture)
     if requirement is not None:
@@ -448,8 +449,8 @@ def layout(
 ) -> html.Div:
     """Builds `/new`. It reads `capture`, `usecase`, `mode`, `step`, `source`, and `protocol` from the query string.
 
-    `source=hello` says that the capture is the use case's hello world, as Home's **Try it** makes it. A preselected
-    capture or use case sets the protocol; otherwise `protocol=ipv6` does, as Home's **New check** sends it.
+    `source=hello` says that the capture is the requirement's hello world, as Home's **Try it** makes it. A preselected
+    capture or requirement sets the protocol; otherwise `protocol=ipv6` does, as Home's **New check** sends it.
     """
     captures, capture_alert = _guarded(client.captures)
     requirements, requirement_alert = _guarded(client.requirements)
@@ -469,7 +470,7 @@ def layout(
                 [
                     html.H1("New check", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "Pick a capture, a use case, and how to check it. The wizard then walks you through the"
+                        "Pick a capture, a requirement, and how to check it. The wizard then walks you through the"
                         " run, the agent's rules, and the comparison.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),
@@ -580,7 +581,7 @@ def view(state: dict, data: dict, outputs: dict) -> dict:
     step = state["step"]
     protocol = state.get("protocol") or "dis"
     hello_ok = {r["id"]: bool(r.get("hello_world")) for r in data.get("requirements", [])}
-    # A use case of the other protocol hides, so the cards are the chosen protocol's only.
+    # A requirement of the other protocol hides, so the cards are the chosen protocol's only.
     other = {r["id"] for r in data.get("requirements", []) if protocol_of(r) != protocol}
     on_mode = step == "mode"
     chosen = next((c for c in data.get("captures", []) if c["id"] == state.get("capture_id")), None)

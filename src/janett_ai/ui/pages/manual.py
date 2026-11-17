@@ -1,7 +1,7 @@
-"""The Manual review page: pick a use case and a capture, flag packets, then score the flags against planted faults.
+"""The Manual review page: pick a requirement and a capture, flag packets, then score the flags against planted faults.
 
-You pick the use case first, so the packet table shows the fields that matter for it. Once a capture is chosen, the
-use cases are its protocol's, and the table's columns are that protocol's fields. The table never hints at which
+You pick the requirement first, so the packet table shows the fields that matter for it. Once a capture is chosen, the
+requirements are its protocol's, and the table's columns are that protocol's fields. The table never hints at which
 packets hold a planted fault.
 """
 
@@ -32,12 +32,12 @@ from janett_ai.ui.pages.ai_views import empty_note, score_blocks
 from janett_ai.ui.wizard import HIDDEN, record_review, review_mismatch
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
-# The columns an IPv6 capture shows before you choose a use case.
+# The columns an IPv6 capture shows before you choose a requirement.
 IPV6_DEFAULT_FIELDS = ["index", "src", "dst", "version"]
 NO_SELECTION = "Select one or more packets first."
-NO_REQUIREMENT = "Choose a use case first."
+NO_REQUIREMENT = "Choose a requirement first."
 OTHER_PROTOCOL = (
-    "{req} is a use case for {req_protocol}, but this capture is {capture_protocol}. Choose another use case."
+    "{req} is a {req_protocol} requirement, but this capture is {capture_protocol}. Choose another requirement."
 )
 _PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 START_FIRST = "Choose a capture and start the review first."
@@ -58,7 +58,7 @@ _INPUT = (
 
 
 def requirement_fields(requirements: list[dict], requirement_id: str | None, protocol: str = "dis") -> list[str]:
-    """Returns the fields that matter for a use case, or `protocol`'s default fields when none is chosen."""
+    """Returns the fields that matter for a requirement, or `protocol`'s default fields when none is chosen."""
     req = next((r for r in requirements if r["id"] == requirement_id), None)
     if req and req.get("fields"):
         return list(req["fields"])
@@ -68,11 +68,11 @@ def requirement_fields(requirements: list[dict], requirement_id: str | None, pro
 def grid_columns(
     requirements: list[dict], requirement_id: str | None, show_all: bool, protocol: str | None = None
 ) -> list[dict]:
-    """Builds the packet table's column groups, one per protocol section, for the chosen use case.
+    """Builds the packet table's column groups, one per protocol section, for the chosen requirement.
 
-    The use case's protocol picks the columns; before you choose one, `protocol`, the capture's, does. The use
-    case's fields are the visible columns, and a section with none of them hides. With `show_all`, every section
-    shows all its fields: the use case's fields stay in view when a section folds, and the rest show when it opens.
+    The requirement's protocol picks the columns; before you choose one, `protocol`, the capture's, does. The
+    requirement's fields are the visible columns, and a section with none of them hides. With `show_all`, every section
+    shows all its fields: the requirement's fields stay in view when a section folds, and the rest show when it opens.
     The header section starts open.
     """
     req = next((r for r in requirements if r["id"] == requirement_id), None)
@@ -120,7 +120,7 @@ def add_flag(
 
 
 def flag_requirement(chosen: str | None, flag_as: str | None) -> str | None:
-    """Returns the use case a new flag goes under: the **Flag as** choice on a labeled capture, else the review's."""
+    """Returns the requirement a new flag goes under: the **Flag as** choice on a labeled capture, else the review's."""
     return flag_as or chosen
 
 
@@ -137,7 +137,7 @@ def remove_flag(flags: list[dict], position: int) -> list[dict]:
 
 
 def score_view(score: list[dict] | None) -> html.Div:
-    """Shows your recall, precision, and false alarms per use case, each with a plain sentence."""
+    """Shows your recall, precision, and false alarms per requirement, each with a plain sentence."""
     if score is None:
         return html.Div(empty_note(narrate.NO_GROUND_TRUTH))
     return score_blocks(score, "you")
@@ -173,7 +173,7 @@ def guided_submit(body, wizard: dict | None, capture_id: int, review_id: int):
 
 
 def flags_view(flags: list[dict]) -> html.Div:
-    """Shows each flag as a chip with its use case, packets, note, and a remove button."""
+    """Shows each flag as a chip with its requirement, packets, note, and a remove button."""
     if not flags:
         return html.P(NO_FLAGS, className="text-sm text-muted")
     chips = []
@@ -224,7 +224,7 @@ def start_review(
 ):
     """Loads the packets; returns `(session, rows, truncated_text, alert)`.
 
-    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture. A remembered use case of
+    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture. A remembered requirement of
     the other protocol than the capture's is refused before any time is spent on it.
     """
     if not requirement_id:
@@ -275,7 +275,7 @@ def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | No
 
 
 def choices(client: ApiClient) -> tuple[list[dict], list[dict], list, dict[str, str]]:
-    """Loads the capture options and the use cases you can review.
+    """Loads the capture options and the requirements you can review.
 
     Returns `(captures, requirements, alerts, protocols, labeled)`, where `protocols` maps each capture's ID to its
     protocol and `labeled` lists the IDs of labeled captures.
@@ -308,7 +308,7 @@ def _section(title: str, hint: str, body: list, extra=None) -> html.Section:
 
 def requirement_text(requirements: list[dict], requirement_id: str | None) -> str:
     req = next((r for r in requirements if r["id"] == requirement_id), None)
-    return req["text"] if req else "Choose a use case to see what to look for. The table shows the fields it needs."
+    return req["text"] if req else "Choose a requirement to see what to look for. The table shows the fields it needs."
 
 
 def _grid() -> dag.AgGrid:
@@ -360,8 +360,8 @@ def layout(
 ) -> html.Div:
     """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does.
 
-    `protocols` maps each capture's ID to its protocol, so the use cases follow the chosen capture. `labeled` lists
-    the labeled captures, where **Flag as** lets a flag go under any IPv6 use case.
+    `protocols` maps each capture's ID to its protocol, so the requirements follow the chosen capture. `labeled` lists
+    the labeled captures, where **Flag as** lets a flag go under any IPv6 requirement.
     """
     requirements = requirements or []
     capture_options = capture_options or []
@@ -376,17 +376,17 @@ def layout(
         requirement_id = None
     setup = _section(
         "Choose what to check",
-        "Pick the use case first. The packet table then shows the fields that matter for it.",
+        "Pick the requirement first. The packet table then shows the fields that matter for it.",
         [
             html.Div(
                 [
                     _labeled(
-                        "Use case",
+                        "Requirement (use case)",
                         dcc.Dropdown(
                             id="manual-requirement",
                             options=use_cases,
                             value=requirement_id,
-                            placeholder="Select a use case",
+                            placeholder="Select a requirement",
                             className=_DROPDOWN,
                             persistence=True,
                             persistence_type="session",
@@ -426,7 +426,7 @@ def layout(
     )
     packets = _section(
         "Packets",
-        "Select the packets that break the use case: click a row, or use its checkbox."
+        "Select the packets that break the requirement: click a row, or use its checkbox."
         " Select a packet number to inspect the packet section by section.",
         [
             html.P(id="manual-truncated", className="mb-2 text-xs text-muted"),
@@ -463,7 +463,7 @@ def layout(
                                 if r.get("protocol") == "ipv6"
                             ],
                             value=None,
-                            placeholder="The use case you chose",
+                            placeholder="The requirement you chose",
                             className=_DROPDOWN,
                         ),
                         className="w-72 max-w-full",
@@ -479,7 +479,7 @@ def layout(
     )
     flags = _section(
         "Your flags",
-        "Each flag names a use case and the packets you think break it.",
+        "Each flag names a requirement and the packets you think break it.",
         [
             html.Div(id="manual-flags-list"),
             html.Div(

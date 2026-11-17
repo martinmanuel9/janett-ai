@@ -22,7 +22,7 @@ from janett_ai.ui.common import (
 from janett_ai.ui.inspector import packet_chips
 from janett_ui import NumberTicker, StepTimeline, WorkflowCanvas
 
-NO_RUN_YET = "No run yet. Choose a capture, a use case, and a model, then select Run agent."
+NO_RUN_YET = "No run yet. Choose a capture, a requirement, and a model, then select Run agent."
 NO_FINDINGS = "The agent reported no findings."
 NO_PROPOSALS = "The run finished without proposing a rule, so there's nothing to approve."
 PICK_STAGE = "Select a stage on the canvas to see what happens there and who does it."
@@ -408,7 +408,7 @@ def score_blocks(rows: list[dict], who: str, usecase: str | None = None) -> html
     """Shows recall, precision, and false alarms per requirement, each with a sentence from `explain_score`.
 
     `who` is "you", "the agent", or "the approved rules". A labeled row says that its labels span every IPv6
-    check; `usecase`, the use case of the check, names it in that sentence.
+    check; `usecase`, the requirement of the check, names it in that sentence.
     """
     blocks = []
     for row in rows:

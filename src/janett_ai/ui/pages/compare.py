@@ -1,6 +1,6 @@
-"""The Compare page: manual review, the AI agent, and the approved rules side by side, per use case.
+"""The Compare page: manual review, the AI agent, and the approved rules side by side, per requirement.
 
-A summary card says how each checked use case went, in one sentence. The table under it shows recall, precision,
+A summary card says how each checked requirement went, in one sentence. The table under it shows recall, precision,
 and time for each side, and every number explains itself on hover. The approved rules run section runs the rules
 and shows each verdict, with an explanation for a failing row.
 
@@ -51,7 +51,7 @@ _ERROR_ROW = {
 }
 _COLUMNS = [
     {"name": "Rule", "id": "rule_id"},
-    {"name": "Use case", "id": "cites"},
+    {"name": "Requirement (use case)", "id": "cites"},
     {"name": "Outcome", "id": "outcome"},
     {"name": "Checked", "id": "checked"},
     {"name": "Failed", "id": "failed"},

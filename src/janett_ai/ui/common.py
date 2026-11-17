@@ -59,9 +59,9 @@ def capture_protocols(captures: list[dict]) -> dict[str, str]:
 
 
 def use_case_options(requirements: list[dict], protocols: dict | None, capture_id: int | None) -> list[dict]:
-    """Lists the use cases you can check, as dropdown options, for the capture's protocol.
+    """Lists the requirements you can check, as dropdown options, for the capture's protocol.
 
-    Without a capture, or for one of unknown protocol, every use case is listed.
+    Without a capture, or for one of unknown protocol, every requirement is listed.
     """
     protocol = (protocols or {}).get(str(capture_id)) if capture_id is not None else None
     return [

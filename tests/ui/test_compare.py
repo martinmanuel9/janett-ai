@@ -67,7 +67,15 @@ def test_table_scores_are_tickers_with_explanations():
     assert any(t.startswith("2 of 2 flags you raised pointed at a planted fault.") for t in titles)
     text = text_of(table)
     assert "2 min 20 s" in text
-    for heading in ("Use case", "Manual review", "AI agent", "Approved rules", "Recall", "Precision", "Time"):
+    for heading in (
+        "Requirement (use case)",
+        "Manual review",
+        "AI agent",
+        "Approved rules",
+        "Recall",
+        "Precision",
+        "Time",
+    ):
         assert heading in text
 
 

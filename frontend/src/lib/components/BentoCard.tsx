@@ -12,7 +12,7 @@ type Props = {
   name: string;
   /** One or two sentences under the title. */
   description?: string;
-  /** A short label above the title, for example a use case ID. */
+  /** A short label above the title, for example a requirement ID. */
   eyebrow?: string;
   /**
    * Where the card's link goes. The link shows under the description at all

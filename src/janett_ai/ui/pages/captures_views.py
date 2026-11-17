@@ -32,7 +32,7 @@ _LINKS = (("Manual review", "/manual"), ("AI analysis", "/ai"), ("Compare", "/co
 def split_name(name: str) -> tuple[str, str, list[str]]:
     """Reads a capture name into `(kind, title, fault keys)`.
 
-    `kind` is "hello", "generated", or "uploaded". A hello world's title is its use case ID and title. A generated
+    `kind` is "hello", "generated", or "uploaded". A hello world's title is its requirement ID and title. A generated
     capture's name lists its planted faults after the seed, so those come back as keys of `new_check.FAULTS`.
     """
     if name.startswith(HELLO_PREFIX):
@@ -73,7 +73,7 @@ def capture_card(capture: dict) -> html.Div:
     chips = [_chip(_PROTOCOL_NAMES.get(protocol, protocol), title="The protocol of the capture's packets")]
     if kind == "hello" and _USE_CASE_ID.match(title):
         use_case, _, title = title.partition(" ")
-        chips.append(_chip(use_case, title="The use case this hello world shows", mono=True))
+        chips.append(_chip(use_case, title="The requirement this hello world shows", mono=True))
     elif kind == "hello":
         title = title[:1].upper() + title[1:]
     names = {**FAULTS, **IPV6_FAULTS}
@@ -138,7 +138,7 @@ def captures_view(captures: list[dict]) -> html.Div:
     for c in sorted(captures, key=lambda c: c["id"], reverse=True):
         groups[split_name(c["name"])[0]].append(c)
     meta = {
-        "hello": ("Hello world captures", "One small capture per use case, with a fault planted for you to find."),
+        "hello": ("Hello world captures", "One small capture per requirement, with a fault planted for you to find."),
         "generated": ("Generated captures", "Demo captures that you made with the faults you chose."),
         "uploaded": ("Uploaded captures", "Recordings that you uploaded. Only a labeled CSV has ground truth."),
     }
