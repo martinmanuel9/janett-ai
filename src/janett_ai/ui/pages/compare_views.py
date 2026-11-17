@@ -12,6 +12,8 @@ from janett_ai.ui.pages.ai_views import empty_note
 from janett_ui import NumberTicker
 
 HIDDEN = "hidden"
+# How the results table names an outcome. "fail" and "error" stay as they are, since the row highlights match them.
+OUTCOME_LABELS = {"not_evaluated": "not evaluated", "not_applicable": "not applicable"}
 HIGHLIGHT = "compare-highlight"
 NOT_RUN = "Not run"
 NOTHING_TO_FIND = "Nothing to find"
@@ -38,6 +40,12 @@ LEGEND = (
     ("Precision", "the share of the flags that pointed at a planted fault. Higher means fewer false alarms."),
     ("Time", "how long the review by hand or the agent's run took. The approved rules aren't timed."),
 )
+# A labeled capture scores against its CSV's labels, so its legend counts noncompliant packets.
+LABELED_LEGEND = (
+    ("Recall", "the share of the packets labeled noncompliant that were found. Higher means fewer misses."),
+    ("Precision", "the share of the flags that pointed at a noncompliant packet. Higher means fewer false alarms."),
+    LEGEND[2],
+)
 
 _TH = "px-4 py-3 text-left align-bottom font-medium"
 _TD = "px-4 py-3 align-top border-t border-line"
@@ -47,6 +55,13 @@ _ROW_ON = f"{HIGHLIGHT} bg-violet-500/[0.07] shadow-[inset_3px_0_0_var(--color-v
 # The summary
 
 
+def _is_this_check(requirement: str, usecase: str | None) -> bool:
+    """True when a row is the guided check's: its use case, or the labeled row for any IPv6 use case."""
+    if usecase is None:
+        return False
+    return requirement == usecase or (narrate.is_labeled(requirement) and usecase.startswith("IP6."))
+
+
 def _checked(row: dict, usecase: str | None) -> bool:
     """True when someone checked this use case: the agent ran it, or the review by hand had something to say."""
     if row["ai"] is not None:
@@ -54,7 +69,7 @@ def _checked(row: dict, usecase: str | None) -> bool:
     manual = row["manual"]
     if manual is None:
         return False
-    if row["requirement"] == usecase:
+    if _is_this_check(row["requirement"], usecase):
         return True
     return bool(manual.get("planted") or manual.get("detected") or manual.get("false_alarms"))
 
@@ -62,7 +77,7 @@ def _checked(row: dict, usecase: str | None) -> bool:
 def summary_sentences(data: dict, usecase: str | None = None) -> list[dict]:
     """Returns `{requirement, text}` for each checked use case, with the wizard's use case first."""
     rows = [r for r in data["rows"] if _checked(r, usecase)]
-    rows.sort(key=lambda r: r["requirement"] != usecase)
+    rows.sort(key=lambda r: not _is_this_check(r["requirement"], usecase))
     return [{"requirement": r["requirement"], "text": narrate.compare_summary(r)} for r in rows]
 
 
@@ -74,7 +89,7 @@ def summary_view(data: dict, usecase: str | None = None) -> html.Section:
             html.Li(
                 s["text"],
                 className="rounded-lg border border-violet-500/40 bg-violet-500/[0.07] px-4 py-3 text-base text-fg"
-                if s["requirement"] == usecase
+                if _is_this_check(s["requirement"], usecase)
                 else "px-4 py-1.5 text-sm text-fg",
             )
             for s in sentences
@@ -164,12 +179,18 @@ def _why(sentences: list[str]) -> html.Details:
 def side_cell(row: dict, key: str, who: str) -> html.Td:
     """Shows one side of a row: recall, precision, and time, or why there's nothing to show."""
     side = row[key]
+    labeled = narrate.is_labeled(row["requirement"])
     if side is None:
         return html.Td(_quiet(NOT_RUN, NOT_RUN_HINTS[key]), className=_TD)
     if side.get("planted") == 0 and not side.get("detected") and not side.get("false_alarms"):
-        title = f"No fault was planted for {row['requirement']}, and no flags were raised, so there's nothing to score."
+        if labeled:
+            title = "No labeled packet is noncompliant, and no flags were raised, so there's nothing to score."
+        else:
+            title = (
+                f"No fault was planted for {row['requirement']}, and no flags were raised, so there's nothing to score."
+            )
         return html.Td(_quiet(NOTHING_TO_FIND, title), className=_TD)
-    said = narrate.explain_score(side, who)
+    said = narrate.explain_score(side, who, labeled)
     precision = said["precision"]
     if said["false_alarms"] != precision:
         precision += " " + said["false_alarms"]
@@ -194,13 +215,20 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
 
 
 def _row(row: dict, usecase: str | None) -> html.Tr:
-    on = row["requirement"] == usecase
+    on = _is_this_check(row["requirement"], usecase)
+    labeled = narrate.is_labeled(row["requirement"])
+    # A labeled capture's one row reads by its title alone, with how it's scored underneath.
+    heading = (
+        html.Span(narrate.LABELS_TITLE, className="text-sm font-semibold text-violet-700 dark:text-violet-300")
+        if labeled
+        else html.Span(
+            row["requirement"], className="font-mono text-sm font-semibold text-violet-700 dark:text-violet-300"
+        )
+    )
     name = [
         html.Div(
             [
-                html.Span(
-                    row["requirement"], className="font-mono text-sm font-semibold text-violet-700 dark:text-violet-300"
-                ),
+                heading,
                 *(
                     [
                         html.Span(
@@ -215,7 +243,10 @@ def _row(row: dict, usecase: str | None) -> html.Tr:
             ],
             className="flex flex-wrap items-center gap-2",
         ),
-        html.Div(row["title"], className="mt-0.5 text-sm text-fg"),
+        html.Div(
+            "Scored against the CSV's labels" if labeled else row["title"],
+            className="mt-0.5 text-sm " + ("text-muted" if labeled else "text-fg"),
+        ),
     ]
     return html.Tr(
         [html.Td(name, className=_TD), *(side_cell(row, key, who) for key, _, _, who in SIDES)],
@@ -265,7 +296,8 @@ def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
     under the table; the wizard's use case is highlighted and never folds away. A short legend sits underneath.
     """
     rows = data["rows"]
-    main = [r for r in rows if r["requirement"] == usecase or r["ai"] is not None or _planted(r)]
+    labeled = any(narrate.is_labeled(r["requirement"]) for r in rows)
+    main = [r for r in rows if _is_this_check(r["requirement"], usecase) or r["ai"] is not None or _planted(r)]
     if not data["has_ground_truth"] or not main:
         main = rows
     rest = [r for r in rows if r not in main]
@@ -293,7 +325,7 @@ def comparison_table(data: dict, usecase: str | None = None) -> html.Section:
                     [html.Dt(term, className="font-medium text-fg"), html.Dd(text, className="text-muted")],
                     className="flex gap-1.5",
                 )
-                for term, text in LEGEND
+                for term, text in (LABELED_LEGEND if labeled else LEGEND)
             ]
             + [
                 html.Div(
@@ -334,10 +366,11 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
             "packets": ", ".join(map(str, v.get("packets") or [])),
             "rule_id": v["rule_id"],
             "cites": ", ".join(cites.get((v["rule_id"], v["rule_version"]), [])),
-            "outcome": v["outcome"],
+            "outcome": OUTCOME_LABELS.get(v["outcome"], v["outcome"]),
             "checked": v["checked"],
             "failed": v["failed"],
             "detail": v["detail"],
+            "not_evaluated": narrate.not_evaluated(v["detail"]) or "",
             "explanation": v.get("explanation") or "",
         }
         for v in run["verdicts"]
@@ -345,11 +378,15 @@ def results_rows(run: dict, rules: list[dict]) -> list[dict]:
 
 
 def _score_table(score: list[dict]) -> html.Div:
-    heads = ("Use case", "Planted", "Detected", "False alarms")
+    labeled = any(narrate.is_labeled(row["requirement"]) for row in score)
+    heads = ("Use case", "Noncompliant" if labeled else "Planted", "Detected", "False alarms")
     keys = ("requirement", "planted", "detected", "false_alarms")
     return html.Div(
         [
-            html.H3("Score against planted faults", className="text-sm font-semibold text-fg"),
+            html.H3(
+                "Score against the CSV's labels" if labeled else "Score against planted faults",
+                className="text-sm font-semibold text-fg",
+            ),
             html.Div(
                 html.Table(
                     [
@@ -363,7 +400,12 @@ def _score_table(score: list[dict]) -> html.Div:
                             [
                                 html.Tr(
                                     [
-                                        html.Td(row[k], className="border-t border-line px-4 py-2 text-sm text-fg")
+                                        html.Td(
+                                            narrate.LABELS_TITLE
+                                            if k == "requirement" and narrate.is_labeled(row[k])
+                                            else row[k],
+                                            className="border-t border-line px-4 py-2 text-sm text-fg",
+                                        )
                                         for k in keys
                                     ]
                                 )

@@ -53,6 +53,24 @@ def query_int(value: str | None) -> int | None:
     return int(value) if value is not None and str(value).isdigit() else None
 
 
+def capture_protocols(captures: list[dict]) -> dict[str, str]:
+    """Maps each capture's ID, as a string, to its protocol, for a store that a callback reads."""
+    return {str(c["id"]): c.get("protocol") or "dis" for c in captures}
+
+
+def use_case_options(requirements: list[dict], protocols: dict | None, capture_id: int | None) -> list[dict]:
+    """Lists the use cases you can check, as dropdown options, for the capture's protocol.
+
+    Without a capture, or for one of unknown protocol, every use case is listed.
+    """
+    protocol = (protocols or {}).get(str(capture_id)) if capture_id is not None else None
+    return [
+        {"label": f"{r['id']}  {r['title']}", "value": r["id"]}
+        for r in requirements
+        if r.get("drafting", "now") == "now" and (protocol is None or (r.get("protocol") or "dis") == protocol)
+    ]
+
+
 def _clicked() -> bool:
     """True when the triggering button was really clicked, not just created."""
     return bool(ctx.triggered and ctx.triggered[0]["value"])

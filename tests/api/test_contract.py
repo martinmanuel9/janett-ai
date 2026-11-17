@@ -125,3 +125,31 @@ def test_packet_payload_keeps_the_keys_the_inspector_reads(make):  # noqa: F811
             assert all({"name", "label", "value", "raw"} <= set(f) for f in section["fields"])
         text = text_of(inspector.packet_view(body))
         assert all(s["title"] in text for s in body["sections"])
+
+
+def test_labeled_compare_and_run_payloads_render_in_the_ui(make):  # noqa: F811
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+    flag = {"requirement": "IP6.1", "packets": [1], "note": "n"}
+    client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]})
+    run = client.post("/runs", json={"capture_id": capture_id}).json()
+    text = text_of(compare_views.compare_view(client.get(f"/captures/{capture_id}/compare").json(), "IP6.1"))
+    assert narrate.LABELS_TITLE in text and narrate.LABELS_NOTE in text
+    stored = client.get(f"/runs/{run['id']}").json()
+    rows = compare_views.results_rows(stored, client.get("/rules").json())
+    assert len(rows) == len(stored["verdicts"]) and all("not_evaluated" in r for r in rows)
+    assert narrate.LABELS_TITLE in text_of(compare_views.results_summary(stored))
+
+
+def test_a_not_evaluated_verdict_detail_reads_as_a_phrase():
+    """The UI reads the evaluator's detail, so a change to its wording fails here."""
+    from janett_ai.core.records import fields_for
+    from janett_ai.core.rules.evaluate import evaluate
+    from janett_ai.core.rules.model import load_seed_rules
+
+    (rule,) = [r for r in load_seed_rules() if r.id == "SEED6-HOP-LIMIT"]
+    record = dict.fromkeys(fields_for("ipv6"))
+    complete = {**record, "index": 0, "hop_limit": 64}
+    for records in ([{**record, "index": 0}], [complete, {**record, "index": 1}]):
+        (verdict,) = evaluate([rule], records, protocol="ipv6")
+        assert narrate.not_evaluated(verdict.detail) == "1 not evaluated (missing hop limit)"

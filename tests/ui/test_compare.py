@@ -229,6 +229,7 @@ def test_results_rows_and_score():
             "checked": 5,
             "failed": 2,
             "detail": "bad",
+            "not_evaluated": "",
             "explanation": "",
         }
     ]
@@ -324,3 +325,55 @@ def test_run_controls_live_on_the_compare_page():
     for ident in ("compare-run", "run-select", "results-body", "export-json", "export-csv", "download"):
         _by_id(page, ident)
     assert "Approved rules run" in text_of(page)
+
+
+# A labeled IPv6 capture
+
+
+def _labeled_data():
+    side = {"planted": 4, "detected": 3, "false_alarms": 1, "precision": 0.75, "recall": 0.75}
+    row = {
+        "requirement": "IP6.*",
+        "title": "All IPv6 checks",
+        "manual": {**side, "seconds": 90, "review_id": 2},
+        "ai": None,
+        "rules": None,
+    }
+    return {"capture_id": 5, "has_ground_truth": True, "rows": [row]}
+
+
+def test_a_labeled_capture_has_one_row_scored_from_its_labels():
+    view = compare_views.compare_view(_labeled_data(), "IP6.3")
+    text = text_of(view)
+    assert "All IPv6 checks" in text and "IP6.*" not in text
+    assert "The score comes from the CSV's labels, with unlabeled packets left out." in text
+    assert "manual review found 3 of the 4 noncompliant packets" in text
+    assert "planted" not in text.lower()
+    (table,) = [c for c in _walk(view) if getattr(c, "id", None) == "compare-table"]
+    assert len(_of_type(table, "Tr")) == 2  # the head and the one row
+    assert compare_views.HIGHLIGHT in text  # the guided check's IPv6 use case lands on the one row
+
+
+def test_a_verdict_that_evaluated_nothing_says_why_and_never_looks_passed():
+    run = {
+        **RUN,
+        "verdicts": [
+            {
+                "rule_id": "SEED6-PAYLOAD-LENGTH",
+                "rule_version": 1,
+                "outcome": "not_evaluated",
+                "checked": 0,
+                "failed": 0,
+                "not_evaluated": 3,
+                "packets": [],
+                "detail": "3 not evaluated: captured_payload_length is missing",
+                "explanation": None,
+            }
+        ],
+        "score": None,
+    }
+    _, rows, _, _ = compare.render_results(FakeClient(get_run=run, rules=[]), 1)
+    assert rows[0]["not_evaluated"] == "3 not evaluated (missing captured payload length)"
+    assert rows[0]["outcome"] == "not evaluated"
+    styles = text_of(compare.layout())
+    assert "{outcome} = pass" not in styles

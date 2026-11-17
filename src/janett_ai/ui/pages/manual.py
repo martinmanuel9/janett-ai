@@ -1,7 +1,8 @@
 """The Manual review page: pick a use case and a capture, flag packets, then score the flags against planted faults.
 
-You pick the use case first, so the packet table shows the fields that matter for it. The table never hints at
-which packets hold a planted fault.
+You pick the use case first, so the packet table shows the fields that matter for it. Once a capture is chosen, the
+use cases are its protocol's, and the table's columns are that protocol's fields. The table never hints at which
+packets hold a planted fault.
 """
 
 import time
@@ -21,14 +22,18 @@ from janett_ai.ui.common import (
     SECTION_TITLE,
     _clicked,
     _guarded,
+    capture_protocols,
     error_alert,
     query_int,
+    use_case_options,
 )
 from janett_ai.ui.inspector import PACKET_COLUMN, inspector_panel, packet_column, register_inspector
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
 from janett_ai.ui.wizard import record_review, review_mismatch
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
+# The columns an IPv6 capture shows before you choose a use case.
+IPV6_DEFAULT_FIELDS = ["index", "src", "dst", "version"]
 NO_SELECTION = "Select one or more packets first."
 NO_REQUIREMENT = "Choose a use case first."
 START_FIRST = "Choose a capture and start the review first."
@@ -46,22 +51,27 @@ _INPUT = (
 # Pure helpers
 
 
-def requirement_fields(requirements: list[dict], requirement_id: str | None) -> list[str]:
-    """Returns the fields that matter for a use case, or the default fields when none is chosen."""
+def requirement_fields(requirements: list[dict], requirement_id: str | None, protocol: str = "dis") -> list[str]:
+    """Returns the fields that matter for a use case, or `protocol`'s default fields when none is chosen."""
     req = next((r for r in requirements if r["id"] == requirement_id), None)
-    return list(req["fields"]) if req and req.get("fields") else list(DEFAULT_FIELDS)
+    if req and req.get("fields"):
+        return list(req["fields"])
+    return list(IPV6_DEFAULT_FIELDS if protocol == "ipv6" else DEFAULT_FIELDS)
 
 
-def grid_columns(requirements: list[dict], requirement_id: str | None, show_all: bool) -> list[dict]:
+def grid_columns(
+    requirements: list[dict], requirement_id: str | None, show_all: bool, protocol: str | None = None
+) -> list[dict]:
     """Builds the packet table's column groups, one per protocol section, for the chosen use case.
 
-    The use case's fields are the visible columns, and a section with none of them hides. With `show_all`, every
-    section shows all its fields: the use case's fields stay in view when a section folds, and the rest show when it
-    opens. The header section starts open.
+    The use case's protocol picks the columns; before you choose one, `protocol`, the capture's, does. The use
+    case's fields are the visible columns, and a section with none of them hides. With `show_all`, every section
+    shows all its fields: the use case's fields stay in view when a section folds, and the rest show when it opens.
+    The header section starts open.
     """
     req = next((r for r in requirements if r["id"] == requirement_id), None)
-    protocol = (req or {}).get("protocol") or "dis"
-    chosen = requirement_fields(requirements, requirement_id)
+    protocol = (req or {}).get("protocol") or protocol or "dis"
+    chosen = requirement_fields(requirements, requirement_id, protocol)
     groups = []
     for key, title, names in GRID_SECTIONS[protocol]:
         shown = [name for name in names if name in chosen]
@@ -223,14 +233,18 @@ def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | No
 # Layout
 
 
-def choices(client: ApiClient) -> tuple[list[dict], list[dict], list]:
-    """Loads the capture options and the use cases you can review; returns `(captures, requirements, alerts)`."""
+def choices(client: ApiClient) -> tuple[list[dict], list[dict], list, dict[str, str]]:
+    """Loads the capture options and the use cases you can review.
+
+    Returns `(captures, requirements, alerts, protocols)`, where `protocols` maps each capture's ID to its protocol.
+    """
     captures, capture_alert = _guarded(client.captures)
     requirements, requirement_alert = _guarded(client.requirements)
     return (
         [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures or []],
         [r for r in requirements or [] if r["drafting"] == "now"],
         [a for a in (capture_alert, requirement_alert) if a],
+        capture_protocols(captures or []),
     )
 
 
@@ -298,16 +312,22 @@ def layout(
     requirements: list[dict] | None = None,
     capture_id: int | None = None,
     requirement_id: str | None = None,
+    protocols: dict[str, str] | None = None,
 ) -> html.Div:
-    """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does."""
+    """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does.
+
+    `protocols` maps each capture's ID to its protocol, so the use cases follow the chosen capture.
+    """
     requirements = requirements or []
     capture_options = capture_options or []
+    protocols = protocols or {}
     # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
     # so options that a callback loads later would lose the remembered choice. A preselected value differs from
     # the persisted original, so it wins over the remembered choice.
     if not any(o["value"] == capture_id for o in capture_options):
         capture_id = None
-    if not any(r["id"] == requirement_id for r in requirements):
+    use_cases = use_case_options(requirements, protocols, capture_id)
+    if not any(o["value"] == requirement_id for o in use_cases):
         requirement_id = None
     setup = _section(
         "Choose what to check",
@@ -319,7 +339,7 @@ def layout(
                         "Use case",
                         dcc.Dropdown(
                             id="manual-requirement",
-                            options=[{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements],
+                            options=use_cases,
                             value=requirement_id,
                             placeholder="Select a use case",
                             className=_DROPDOWN,
@@ -421,6 +441,7 @@ def layout(
             dcc.Store(id="manual-start-time", storage_type="session"),  # {capture_id, start} of the loaded review
             dcc.Store(id="manual-flags", data=[], storage_type="session"),
             dcc.Store(id="manual-requirements", data=requirements),
+            dcc.Store(id="manual-capture-protocols", data=protocols),
             inspector_panel("manual"),
         ],
         className="flex flex-col gap-6",
@@ -429,8 +450,8 @@ def layout(
 
 def page_layout(client: ApiClient, capture: str | None = None, usecase: str | None = None, **_query) -> html.Div:
     """Builds the page; `capture` and `usecase` from the query string preselect the choices."""
-    captures, requirements, alerts = choices(client)
-    return html.Div([*alerts, layout(captures, requirements, query_int(capture), usecase)])
+    captures, requirements, alerts, protocols = choices(client)
+    return html.Div([*alerts, layout(captures, requirements, query_int(capture), usecase, protocols)])
 
 
 # Wiring
@@ -476,15 +497,28 @@ def register(app, client: ApiClient) -> None:
         return resume_review(client, session, rows, capture_id)
 
     @app.callback(
+        Output("manual-requirement", "options"),
+        # Fires when the page mounts too, after the capture picker takes back its remembered choice.
+        Input("manual-capture", "value"),
+        State("manual-requirements", "data"),
+        State("manual-capture-protocols", "data"),
+    )
+    def use_cases(capture_id, requirements, protocols):
+        return use_case_options(requirements or [], protocols, capture_id)
+
+    @app.callback(
         Output("manual-grid", "columnDefs"),
         Output("manual-requirement-text", "children"),
         Input("manual-requirement", "value"),
         Input("manual-show-all", "value"),
+        Input("manual-capture", "value"),
         State("manual-requirements", "data"),
+        State("manual-capture-protocols", "data"),
     )
-    def columns(requirement_id, show_all, requirements):
+    def columns(requirement_id, show_all, capture_id, requirements, protocols):
         requirements = requirements or []
-        return grid_columns(requirements, requirement_id, bool(show_all)), requirement_text(
+        protocol = (protocols or {}).get(str(capture_id))
+        return grid_columns(requirements, requirement_id, bool(show_all), protocol), requirement_text(
             requirements, requirement_id
         )
 

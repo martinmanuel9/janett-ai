@@ -3,13 +3,15 @@
 `janett_ai.ui.pages.captures` lays the page out and wires the callbacks.
 """
 
+import re
+
 from dash import dcc, html
 
 from janett_ai.ui.common import CARD, SECTION_HINT, SECTION_TITLE
 from janett_ai.ui.pages.ai_views import empty_note
-from janett_ai.ui.pages.new_check import FAULTS
+from janett_ai.ui.pages.new_check import FAULTS, IPV6_FAULTS
 
-NO_CAPTURES = "No captures yet. Upload a pcap or generate a demo capture."
+NO_CAPTURES = "No captures yet. Upload a capture or generate a demo capture."
 HELLO_PREFIX = "Hello world: "
 GENERATED_PREFIX = "generated-seed"
 
@@ -20,6 +22,9 @@ _LINK = (
     "inline-flex items-center rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-fg"
     " transition-colors hover:bg-raised focus-visible:outline-2 focus-visible:outline-violet-500"
 )
+_PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
+_FORMAT_NAMES = {"pcap": "pcap", "csv": "CSV"}
+_USE_CASE_ID = re.compile(r"^(UC|IP)\d")
 # Each capture opens three screens, and each reads `?capture=` to preselect it.
 _LINKS = (("Manual review", "/manual"), ("AI analysis", "/ai"), ("Compare", "/compare"))
 
@@ -53,19 +58,40 @@ def _chip(text: str, classes: str = _NEUTRAL, title: str | None = None, mono: bo
     return html.Span(text, className=f"{_CHIP} {classes}" + (" font-mono" if mono else ""), title=title)
 
 
+def _packets(count: int | None) -> str:
+    if count is None:
+        return ""
+    return f"{count} packet" if count == 1 else f"{count} packets"
+
+
 def capture_card(capture: dict) -> html.Div:
-    """Shows one capture: its name, planted faults as chips, when it was made, and links to the screens that use it."""
+    """Shows one capture: its name, its protocol, its planted faults or labels as chips, its packet count and
+    format, when it was made, and links to the screens that use it."""
     kind, title, faults = split_name(capture["name"])
-    chips = []
-    if kind == "hello":
+    faults = capture.get("fault_kinds") or faults
+    protocol = capture.get("protocol") or "dis"
+    chips = [_chip(_PROTOCOL_NAMES.get(protocol, protocol), title="The protocol of the capture's packets")]
+    if kind == "hello" and _USE_CASE_ID.match(title):
         use_case, _, title = title.partition(" ")
         chips.append(_chip(use_case, title="The use case this hello world shows", mono=True))
-    chips.extend(_chip(FAULTS.get(f, f), _FAULT, title="A fault planted in this capture") for f in faults)
-    if capture.get("has_planted") and not faults:
+    elif kind == "hello":
+        title = title[:1].upper() + title[1:]
+    names = {**FAULTS, **IPV6_FAULTS}
+    chips.extend(_chip(names.get(f, f), _FAULT, title="A fault planted in this capture") for f in faults)
+    if capture.get("labeled"):
+        chips.append(_chip("Labeled", _FAULT, title="The CSV's compliance labels are the ground truth"))
+    elif capture.get("has_planted") and not faults:
         chips.append(_chip("Has planted faults", _FAULT, title="Scoring compares findings with these faults"))
     elif not capture.get("has_planted"):
         chips.append(_chip("No ground truth", title="Nothing is planted, so scores aren't available"))
-    meta = [f"Capture {capture['id']}", capture.get("created") or "", format_size(capture.get("size"))]
+    fmt = capture.get("format")
+    meta = [
+        f"Capture {capture['id']}",
+        _packets(capture.get("packets")),
+        _FORMAT_NAMES.get(fmt, fmt or ""),
+        capture.get("created") or "",
+        format_size(capture.get("size")),
+    ]
     return html.Div(
         [
             html.Div(
@@ -114,7 +140,7 @@ def captures_view(captures: list[dict]) -> html.Div:
     meta = {
         "hello": ("Hello world captures", "One small capture per use case, with a fault planted for you to find."),
         "generated": ("Generated captures", "Demo captures that you made with the faults you chose."),
-        "uploaded": ("Uploaded captures", "Recordings that you uploaded. They have no planted faults."),
+        "uploaded": ("Uploaded captures", "Recordings that you uploaded. Only a labeled CSV has ground truth."),
     }
     sections = [_group(*meta[k], [capture_card(c) for c in groups[k]]) for k in meta if groups[k]]
     return html.Div(sections, className="flex flex-col gap-4")

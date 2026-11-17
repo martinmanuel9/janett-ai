@@ -61,8 +61,9 @@ class ApiClient:
     def captures(self) -> list[dict]:
         return self._request("GET", "/captures").json()
 
-    def upload(self, name: str, data: bytes) -> dict:
-        return self._request("POST", "/captures", files={"file": (name, data)}).json()
+    def upload(self, name: str, data: bytes, protocol: str = "dis") -> dict:
+        """Uploads a capture of `protocol`, "dis" or "ipv6". An IPv6 upload may be a notebook-format CSV."""
+        return self._request("POST", "/captures", files={"file": (name, data)}, data={"protocol": protocol}).json()
 
     def generate(self, faults: list[str]) -> dict:
         return self._request("POST", "/captures/generate", json={"faults": faults}).json()

@@ -1,13 +1,14 @@
 """The Home page: the hello-world library, a way to start a new check, and what happened lately.
 
 Each hello-world card generates a small capture with one planted fault for its use case, then opens the new-check
-wizard on that capture, so a newcomer sees a check end to end in one click.
+wizard on that capture, so a newcomer sees a check end to end in one click. A **DIS / IPv6** switch picks which
+protocol's cards show. It remembers your choice for the session, and `?protocol=ipv6` overrides it.
 """
 
 import re
 from urllib.parse import urlencode
 
-from dash import ALL, Input, Output, ctx, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
@@ -21,6 +22,13 @@ NO_CAPTURES = "No captures yet. Try a hello world, or start a new check."
 NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI analysis."
 NO_SKILLS = "No skills yet."
 SCORE_FAILED = "Couldn't load this run's score."
+
+PROTOCOLS = {"dis": "DIS", "ipv6": "IPv6"}
+# The notebook's labeled demo: a hello world for every IPv6 use case at once.
+NOTEBOOK = "notebook-example"
+NOTEBOOK_TITLE = "Notebook example"
+NOTEBOOK_TEXT = "10 labeled packets from the AI-Enabled JANETT IPv6 notebook"
+_HELLO_GRID = "mt-4 md:grid-cols-2 xl:grid-cols-4"
 
 # Every use case shows these packet fields for context; a card lists only the fields that it checks.
 _CONTEXT_FIELDS = {"index", "src"}
@@ -43,8 +51,25 @@ def first_sentence(text: str) -> str:
 
 
 def wizard_url(capture_id: int, requirement_id: str) -> str:
-    """Returns the URL that opens the new-check wizard at the mode step, on the use case's hello-world capture."""
+    """Returns the URL that opens the new-check wizard on a hello-world capture.
+
+    A use case's hello world opens at the mode step. The notebook example covers every IPv6 use case, so it opens
+    at the use case step, for you to pick one.
+    """
+    if requirement_id == NOTEBOOK:
+        return "/new?" + urlencode({"capture": capture_id, "step": "usecase"})
     return "/new?" + urlencode({"capture": capture_id, "usecase": requirement_id, "step": "mode", "source": "hello"})
+
+
+def chosen_protocol(value: str | None) -> str:
+    """Reads a protocol from the query string or the switch: "ipv6", or "dis" for anything else."""
+    return "ipv6" if value == "ipv6" else "dis"
+
+
+def protocol_classes(protocol: str | None) -> tuple[str, str]:
+    """Returns the classes of the DIS and IPv6 hello-world groups: the chosen protocol's shows, the other hides."""
+    ipv6 = chosen_protocol(protocol) == "ipv6"
+    return ("hidden" if ipv6 else ""), ("" if ipv6 else "hidden")
 
 
 # Callback bodies
@@ -58,13 +83,14 @@ def try_hello_world(client: ApiClient, requirement_id: str):
     return wizard_url(capture["id"], requirement_id), None
 
 
-def navigate(client: ApiClient, trigger):
+def navigate(client: ApiClient, trigger, protocol: str | None = "dis"):
     """Handles **New check** and **Try it**. Returns `(href, alert, wizard)`.
 
     Both start a new check, so they clear the wizard store: an abandoned guided check's banner doesn't come back.
+    **New check** opens the wizard on the switch's protocol.
     """
     if trigger == "home-new":
-        return "/new", None, None
+        return ("/new?protocol=ipv6" if chosen_protocol(protocol) == "ipv6" else "/new"), None, None
     href, alert = try_hello_world(client, trigger["req"])
     return href, alert, (no_update if alert is not None else None)
 
@@ -103,6 +129,61 @@ def _hello_card(requirement: dict) -> BentoCard:
         name=requirement["title"],
         eyebrow=requirement["id"],
         description=first_sentence(requirement.get("text") or ""),
+    )
+
+
+def _notebook_card() -> BentoCard:
+    checks = html.Div(
+        [
+            html.Div("Checks", className="mb-1.5 text-[11px] font-semibold tracking-wider text-muted uppercase"),
+            html.Span("Every IPv6 use case", className=_CHIP),
+        ]
+    )
+    action = html.Button(
+        ["Try it", icon("arrow", "size-3.5")],
+        id={"type": "hello-try", "req": NOTEBOOK},
+        n_clicks=0,
+        className=BUTTON_PRIMARY,
+    )
+    return BentoCard(
+        html.Div([checks, html.Div(action, className="mt-4")]),
+        id=f"hello-{NOTEBOOK}",
+        name=NOTEBOOK_TITLE,
+        eyebrow="Notebook",
+        description=NOTEBOOK_TEXT,
+    )
+
+
+def _hello_grids(requirements: list[dict], protocol: str) -> list[html.Div]:
+    """Builds one hello-world group per protocol. Only the chosen protocol's group shows."""
+    classes = dict(zip(PROTOCOLS, protocol_classes(protocol), strict=True))
+    groups = []
+    for key in PROTOCOLS:
+        cards = [_hello_card(r) for r in requirements if (r.get("protocol") or "dis") == key]
+        if key == "ipv6":
+            cards.append(_notebook_card())
+        groups.append(html.Div(BentoGrid(cards, className=_HELLO_GRID), id=f"home-hello-{key}", className=classes[key]))
+    return groups
+
+
+def _protocol_switch(protocol: str) -> html.Div:
+    return html.Div(
+        [
+            html.Span("Protocol", id="home-protocol-label", className="text-xs font-medium text-muted"),
+            html.Div(
+                dcc.RadioItems(
+                    id="home-protocol",
+                    options=[{"label": label, "value": key} for key, label in PROTOCOLS.items()],
+                    value=protocol,
+                    persistence=True,
+                    persistence_type="session",
+                    className="jn-chips flex gap-2",
+                ),
+                role="radiogroup",
+                **{"aria-labelledby": "home-protocol-label"},
+            ),
+        ],
+        className="mt-4 flex items-center gap-3",
     )
 
 
@@ -145,9 +226,13 @@ def _recall(client: ApiClient, run: dict) -> tuple[int | None, str]:
     full, alert = _guarded(lambda: client.agent_run(run["id"]))
     if alert is not None:
         return None, SCORE_FAILED
-    row = next((s for s in full.get("score") or [] if s.get("requirement") == run["requirement_id"]), None)
+    # A labeled capture scores the run under one row that spans every IPv6 use case.
+    wanted = (run["requirement_id"], narrate.LABELS_REQUIREMENT)
+    row = next((s for s in full.get("score") or [] if s.get("requirement") in wanted), None)
     if row is None or row.get("recall") is None:
         return None, narrate.NO_GROUND_TRUTH
+    if narrate.is_labeled(row["requirement"]):
+        return narrate.percent(row["recall"]), "Noncompliant packets the agent found, by the CSV's labels"
     return narrate.percent(row["recall"]), "Planted faults the agent found"
 
 
@@ -279,7 +364,8 @@ def _section_head(title: str, hint: str) -> html.Div:
     )
 
 
-def layout(client: ApiClient, **_query) -> html.Div:
+def layout(client: ApiClient, protocol: str | None = None, **_query) -> html.Div:
+    """Builds Home. `protocol` from the query string picks the hello-world cards, over the remembered choice."""
     alerts = []
 
     def load(fetch):
@@ -299,7 +385,7 @@ def layout(client: ApiClient, **_query) -> html.Div:
                 [
                     html.H1("Welcome to Janett AI", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "Check DIS traffic against each use case, by hand or with the AI agent."
+                        "Check DIS or IPv6 traffic against each use case, by hand or with the AI agent."
                         " Try a hello world to see a whole check, or start a new one.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),
@@ -321,7 +407,9 @@ def layout(client: ApiClient, **_query) -> html.Div:
                 "Each one generates a small capture with one planted fault for its use case."
                 " Try it to run a check on that capture.",
             ),
-            BentoGrid([_hello_card(r) for r in requirements], className="mt-4 md:grid-cols-2 xl:grid-cols-4"),
+            # A query-string protocol differs from the persisted original, so it wins over the remembered choice.
+            _protocol_switch(chosen_protocol(protocol)),
+            *_hello_grids(requirements, chosen_protocol(protocol)),
         ]
     )
     activity = BentoGrid(
@@ -350,11 +438,21 @@ def register(app, client: ApiClient) -> None:
         Output("wizard", "data", allow_duplicate=True),
         Input({"type": "hello-try", "req": ALL}, "n_clicks"),
         Input("home-new", "n_clicks"),
+        State("home-protocol", "value"),
         # Turns every Try it off until the hello world exists, so a double click can't create two captures.
         running=[(Output({"type": "hello-try", "req": ALL}, "disabled"), True, False)],
         prevent_initial_call=True,
     )
-    def home_nav(_tries, _new):
+    def home_nav(_tries, _new, protocol):
         if not _clicked():
             return no_update, no_update, no_update
-        return navigate(client, ctx.triggered_id)
+        return navigate(client, ctx.triggered_id, protocol)
+
+    @app.callback(
+        Output("home-hello-dis", "className"),
+        Output("home-hello-ipv6", "className"),
+        # Fires when the page mounts too, after the switch takes back the session's remembered choice.
+        Input("home-protocol", "value"),
+    )
+    def show_protocol(protocol):
+        return protocol_classes(protocol)

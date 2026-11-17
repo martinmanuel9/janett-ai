@@ -1,6 +1,7 @@
 """The New check wizard: a guided path through one check, from a capture to the comparison.
 
-The `/new` page hosts the first three steps: **Capture**, **Use case**, and **Mode**. The later steps open the
+The `/new` page hosts the first three steps: **Capture**, **Use case**, and **Mode**. **Capture** asks for the
+protocol first, DIS or IPv6, and the captures and use cases that follow are that protocol's. The later steps open the
 existing pages in guided mode: **Run** opens Manual review, AI analysis, or both in turn; **Review** stays on the
 agent run; and **Compare** opens Compare. A banner in the shell shows the wizard's progress on those pages, with
 **Back** and **Next step**.
@@ -40,10 +41,14 @@ from janett_ai.ui.wizard import (
 )
 from janett_ui import Stepper
 
+PROTOCOLS = {
+    "dis": ("DIS", "Distributed Interactive Simulation traffic, checked against the DIS standard's use cases."),
+    "ipv6": ("IPv6", "IPv6 headers and addresses, checked against RFC 8200 and RFC 4291."),
+}
 SOURCES = {
     "hello": ("Hello world", "A small capture with one planted fault for the use case you pick next. Recommended."),
     "existing": ("Existing capture", "A capture you uploaded or generated earlier."),
-    "generate": ("Generate a capture", "A new demo capture with the faults you choose."),
+    "generate": ("Generate a capture", "A new DIS demo capture with the faults you choose."),
 }
 
 # The faults the generator can plant, with plain names.
@@ -57,6 +62,14 @@ FAULTS = {
     "duplicate_site_app": "Duplicate site and application",
     "duplicate_entity": "Duplicate entity ID",
 }
+# The faults that the IPv6 hello worlds plant, with plain names.
+IPV6_FAULTS = {
+    "version_not_6": "IP version isn't 6",
+    "field_overflow": "Header field out of range",
+    "multicast_source": "Multicast source address",
+    "payload_length_mismatch": "Wrong payload length",
+    "next_header_mismatch": "Next header doesn't match the payload",
+}
 
 NO_HELLO_WORLD = "No hello world yet"
 NO_SKILL = "No approved skill yet, so the agent can't run on it."
@@ -66,8 +79,30 @@ GENERATE_FIRST = "Choose at least one fault, and then select Generate capture."
 # Pure helpers for /new
 
 
+def protocol_of(item: dict | None) -> str:
+    """Returns the protocol of a capture or a requirement from the API. One without a protocol is DIS."""
+    return (item or {}).get("protocol") or "dis"
+
+
 def choose(state: dict, kind: str, value) -> dict:
-    """Returns the state after a choice on `/new`: a capture `source`, a `capture`, a `usecase`, or a `mode`."""
+    """Returns the state after a choice on `/new`: a `protocol`, a capture `source`, a `capture`, a `usecase`, or a
+    `mode`.
+
+    A new protocol drops the capture and the use case, since they belong to the old one. Only DIS captures can be
+    generated, so an IPv6 check that was set to generate one starts from a hello world instead.
+    """
+    if kind == "protocol":
+        if value == state.get("protocol"):
+            return state
+        source = "hello" if state.get("source") == "generate" and value == "ipv6" else state.get("source")
+        return {
+            **state,
+            "protocol": value,
+            "source": source,
+            "capture_id": None,
+            "requirement_id": None,
+            "hello_for": None,
+        }
     if kind == "source":
         return {**state, "source": value, "capture_id": None, "hello_for": None}
     if kind == "capture":
@@ -95,14 +130,15 @@ def covering_skill(skills: list[dict], requirement_id: str) -> dict | None:
 # The /new page's actions
 
 
-def _with_capture(client: ApiClient, data: dict, capture_id: int) -> dict:
+def _with_capture(client: ApiClient, data: dict, capture_id: int, protocol: str = "dis") -> dict:
     """Reloads the captures after one is made, since the create calls return no name.
 
     If the reload fails, the new capture is listed under its ID, so the summary still shows it.
     """
     captures, alert = _guarded(client.captures)
     if alert is not None or not any(c["id"] == capture_id for c in captures):
-        captures = [{"id": capture_id, "name": f"Capture {capture_id}"}, *data.get("captures", [])]
+        made = {"id": capture_id, "name": f"Capture {capture_id}", "protocol": protocol}
+        captures = [made, *data.get("captures", [])]
     return {**data, "captures": captures}
 
 
@@ -123,6 +159,8 @@ def update(
         return go_to(state, value), no_update, no_update, no_update, no_update
     if kind == "new-back":
         return prev_step(state), no_update, no_update, no_update, no_update
+    if kind == "new-protocol":
+        return choose(state, "protocol", trigger["protocol"]), no_update, no_update, no_update, no_update
     if kind == "new-source":
         state = choose(state, "source", trigger["source"])
         if trigger["source"] == "existing" and picked is not None:
@@ -150,7 +188,7 @@ def update(
         capture, alert = _guarded(lambda: client.hello_world(state["requirement_id"]))
         if alert:
             return no_update, no_update, alert, no_update, no_update
-        data = _with_capture(client, data, capture["id"])
+        data = _with_capture(client, data, capture["id"], state.get("protocol") or "dis")
         state = {**state, "capture_id": capture["id"], "hello_for": state["requirement_id"]}
         return next_step(state), data, None, no_update, no_update
     following = next_step(state)
@@ -170,8 +208,12 @@ def respond(client: ApiClient, trigger, value, state: dict, data: dict, faults: 
     if trigger is None or (is_button and not value):
         return state, *(no_update,) * 8
     new, new_data, alert, wizard, href = update(client, state, data, trigger, value, faults, picked)
-    options = capture_options(new_data["captures"]) if new_data is not no_update else no_update
     shown = state if new is no_update else new
+    # The capture picker lists the protocol's captures: it changes with a new capture or a new protocol.
+    options = no_update
+    if new_data is not no_update or shown.get("protocol") != state.get("protocol"):
+        captures = (data if new_data is no_update else new_data).get("captures", [])
+        options = capture_options(captures, shown.get("protocol"))
     return shown, new_data, alert, wizard, href, options, *stepper_props(shown)
 
 
@@ -211,7 +253,7 @@ def _panel(ident: str, title: str, hint: str, body: list) -> html.Section:
     )
 
 
-def _capture_panel(captures: list[dict]) -> html.Section:
+def _capture_panel(captures: list[dict], protocol: str) -> html.Section:
     faults = dcc.Checklist(
         id="new-faults",
         options=[{"label": " " + label, "value": key} for key, label in FAULTS.items()],
@@ -220,9 +262,14 @@ def _capture_panel(captures: list[dict]) -> html.Section:
     )
     return _panel(
         "new-panel-capture",
-        "Choose a capture",
-        "A capture is a recording of DIS network traffic. Start from a hello world if you're new.",
+        "Choose a protocol and a capture",
+        "A capture is a recording of network traffic. Pick its protocol first, then where the capture comes from."
+        " Start from a hello world if you're new.",
         [
+            html.Div(
+                [_choice_button({"type": "new-protocol", "protocol": key}, *PROTOCOLS[key]) for key in PROTOCOLS],
+                className="mb-5 grid gap-3 md:grid-cols-2",
+            ),
             html.Div(
                 [_choice_button({"type": "new-source", "source": key}, *SOURCES[key]) for key in SOURCES],
                 className="grid gap-3 md:grid-cols-3",
@@ -232,7 +279,7 @@ def _capture_panel(captures: list[dict]) -> html.Section:
                     html.Label("Capture", className=LABEL, htmlFor="new-capture"),
                     dcc.Dropdown(
                         id="new-capture",
-                        options=capture_options(captures),
+                        options=capture_options(captures, protocol),
                         placeholder="Select a capture",
                         className="jn-dropdown",
                     ),
@@ -253,8 +300,13 @@ def _capture_panel(captures: list[dict]) -> html.Section:
     )
 
 
-def capture_options(captures: list[dict]) -> list[dict]:
-    return [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures]
+def capture_options(captures: list[dict], protocol: str | None = None) -> list[dict]:
+    """Lists the captures for the capture picker; with `protocol`, only that protocol's captures."""
+    return [
+        {"label": f"{c['id']}: {c['name']}", "value": c["id"]}
+        for c in captures
+        if protocol is None or protocol_of(c) == protocol
+    ]
 
 
 def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section:
@@ -304,7 +356,8 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
     return _panel(
         "new-panel-usecase",
         "Choose a use case",
-        "A use case is one requirement from the DIS standard. Each card names the skill that briefs the agent on it.",
+        "A use case is one requirement from the DIS standard or the IPv6 RFCs. Each card names the skill that briefs"
+        " the agent on it.",
         [body],
     )
 
@@ -354,12 +407,22 @@ def summary(state: dict, data: dict) -> html.Dl:
     mode = MODES.get(state.get("mode") or "")
     return html.Dl(
         [
+            _fact("Protocol", PROTOCOLS[state.get("protocol") or "dis"][0]),
             _fact("Capture", capture_text),
             _fact("Use case", usecase_text),
             _fact("Mode", mode[0] if mode else "Not chosen"),
         ],
-        className="grid gap-4 sm:grid-cols-3",
+        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4",
     )
+
+
+def starting_protocol(protocol: str | None, capture: dict | None, requirement: dict | None) -> str:
+    """Picks the protocol `/new` opens on: a preselected capture's, then a use case's, then the query string's."""
+    if capture is not None:
+        return protocol_of(capture)
+    if requirement is not None:
+        return protocol_of(requirement)
+    return "ipv6" if protocol == "ipv6" else "dis"
 
 
 def layout(
@@ -369,11 +432,13 @@ def layout(
     mode: str | None = None,
     step: str | None = None,
     source: str | None = None,
+    protocol: str | None = None,
     **_query,
 ) -> html.Div:
-    """Builds `/new`. It reads `capture`, `usecase`, `mode`, `step`, and `source` from the query string.
+    """Builds `/new`. It reads `capture`, `usecase`, `mode`, `step`, `source`, and `protocol` from the query string.
 
-    `source=hello` says that the capture is the use case's hello world, as Home's **Try it** makes it.
+    `source=hello` says that the capture is the use case's hello world, as Home's **Try it** makes it. A preselected
+    capture or use case sets the protocol; otherwise `protocol=ipv6` does, as Home's **New check** sends it.
     """
     captures, capture_alert = _guarded(client.captures)
     requirements, requirement_alert = _guarded(client.requirements)
@@ -381,7 +446,9 @@ def layout(
     alerts = [a for a in (capture_alert, requirement_alert, skill_alert) if a is not None]
     reviewable = [r for r in requirements or [] if r.get("drafting") == "now"]
     capture_id = query_int(capture)
-    state = new_state(capture_id, usecase or None, mode, step, source)
+    found = next((c for c in captures or [] if c["id"] == capture_id), None)
+    wanted = next((r for r in reviewable if r["id"] == usecase), None)
+    state = new_state(capture_id, usecase or None, mode, step, source, starting_protocol(protocol, found, wanted))
     data = {"captures": captures or [], "requirements": reviewable}
     page = html.Div(
         [
@@ -407,7 +474,11 @@ def layout(
                 className=f"{CARD} px-4 py-5",
             ),
             html.Div(
-                [_capture_panel(data["captures"]), _usecase_panel(reviewable, skills or []), _mode_panel()],
+                [
+                    _capture_panel(data["captures"], state["protocol"]),
+                    _usecase_panel(reviewable, skills or []),
+                    _mode_panel(),
+                ],
                 className=f"{CARD} p-5",
             ),
             html.Section(
@@ -452,10 +523,13 @@ def _walk(node):
 
 def _choice_ids(page) -> dict:
     ids = [n.id for n in _walk(page) if isinstance(getattr(n, "id", None), dict)]
-    return {
-        key: [i for i in ids if i.get("type") == kind]
-        for key, kind in (("sources", "new-source"), ("usecases", "new-usecase"), ("modes", "new-mode"))
-    }
+    kinds = (
+        ("protocols", "new-protocol"),
+        ("sources", "new-source"),
+        ("usecases", "new-usecase"),
+        ("modes", "new-mode"),
+    )
+    return {key: [i for i in ids if i.get("type") == kind] for key, kind in kinds}
 
 
 def _apply_view(page, v: dict) -> None:
@@ -469,7 +543,12 @@ def _apply_view(page, v: dict) -> None:
         "new-next": {"children": v["next"], "disabled": v["next_off"]},
         "new-back": {"disabled": v["back_off"]},
     }
-    lists = {"new-source": ("sources", None), "new-usecase": ("usecases", "usecases_off"), "new-mode": ("modes", None)}
+    lists = {
+        "new-protocol": ("protocols", None),
+        "new-source": ("sources", "sources_off"),
+        "new-usecase": ("usecases", "usecases_off"),
+        "new-mode": ("modes", None),
+    }
     counters = dict.fromkeys(lists, 0)
     for node in _walk(page):
         ident = getattr(node, "id", None)
@@ -488,18 +567,25 @@ def _apply_view(page, v: dict) -> None:
 def view(state: dict, data: dict, outputs: dict) -> dict:
     """Computes every prop the render callback sets, keyed by output name. `outputs` holds the pattern IDs."""
     step = state["step"]
+    protocol = state.get("protocol") or "dis"
     hello_ok = {r["id"]: bool(r.get("hello_world")) for r in data.get("requirements", [])}
+    # A use case of the other protocol hides, so the cards are the chosen protocol's only.
+    other = {r["id"] for r in data.get("requirements", []) if protocol_of(r) != protocol}
     on_mode = step == "mode"
     return {
         "steps": stepper_steps(state.get("mode")),
         "active": step,
         "done": done_steps(state),
         "panels": [HIDDEN if step != s else "" for s in ON_NEW],
+        "protocols": [CHOICE_ON if i["protocol"] == protocol else CHOICE_IDLE for i in outputs.get("protocols", [])],
         "sources": [CHOICE_ON if i["source"] == state.get("source") else CHOICE_IDLE for i in outputs["sources"]],
+        # The generator plants DIS faults only.
+        "sources_off": [i["source"] == "generate" and protocol != "dis" for i in outputs["sources"]],
         "existing": "mt-5" if state.get("source") == "existing" else HIDDEN,
         "generate": "mt-5" if state.get("source") == "generate" else HIDDEN,
         "usecases": [
-            CHOICE_ON if i["req"] == state.get("requirement_id") else CHOICE_IDLE for i in outputs["usecases"]
+            HIDDEN if i["req"] in other else CHOICE_ON if i["req"] == state.get("requirement_id") else CHOICE_IDLE
+            for i in outputs["usecases"]
         ],
         "usecases_off": [
             state.get("source") == "hello" and not hello_ok.get(i["req"], False) for i in outputs["usecases"]
@@ -531,6 +617,7 @@ def register(app, client: ApiClient) -> None:
         Input("new-next", "n_clicks"),
         Input("new-back", "n_clicks"),
         Input("new-stepper", "active"),
+        Input({"type": "new-protocol", "protocol": ALL}, "n_clicks"),
         Input({"type": "new-source", "source": ALL}, "n_clicks"),
         Input({"type": "new-usecase", "req": ALL}, "n_clicks"),
         Input({"type": "new-mode", "mode": ALL}, "n_clicks"),
@@ -553,7 +640,9 @@ def register(app, client: ApiClient) -> None:
         Output("new-panel-capture", "className"),
         Output("new-panel-usecase", "className"),
         Output("new-panel-mode", "className"),
+        Output({"type": "new-protocol", "protocol": ALL}, "className"),
         Output({"type": "new-source", "source": ALL}, "className"),
+        Output({"type": "new-source", "source": ALL}, "disabled"),
         Output("new-existing", "className"),
         Output("new-generate-box", "className"),
         Output({"type": "new-usecase", "req": ALL}, "className"),
@@ -570,14 +659,17 @@ def register(app, client: ApiClient) -> None:
     def new_render(state, data):
         outs = ctx.outputs_list
         ids = {
-            "sources": [o["id"] for o in outs[3]],
-            "usecases": [o["id"] for o in outs[6]],
-            "modes": [o["id"] for o in outs[8]],
+            "protocols": [o["id"] for o in outs[3]],
+            "sources": [o["id"] for o in outs[4]],
+            "usecases": [o["id"] for o in outs[8]],
+            "modes": [o["id"] for o in outs[10]],
         }
         v = view(state, data or {}, ids)
         return (
             *v["panels"],
+            v["protocols"],
             v["sources"],
+            v["sources_off"],
             v["existing"],
             v["generate"],
             v["usecases"],

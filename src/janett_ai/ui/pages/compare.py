@@ -53,6 +53,7 @@ _COLUMNS = [
     {"name": "Outcome", "id": "outcome"},
     {"name": "Checked", "id": "checked"},
     {"name": "Failed", "id": "failed"},
+    {"name": "Not evaluated", "id": "not_evaluated"},
     {"name": "Detail", "id": "detail"},
 ]
 

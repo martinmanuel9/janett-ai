@@ -239,11 +239,14 @@ def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
     (dropdown,) = [d for d in _find(compare.layout(options), "Dropdown") if d.id == "compare-capture"]
     assert dropdown.options == options
     later = {**REQUIREMENT, "id": "UC9", "drafting": "later"}
-    captures, requirements, alerts = manual.choices(FakeClient(captures=[capture], requirements=[REQUIREMENT, later]))
+    captures, requirements, alerts, protocols = manual.choices(
+        FakeClient(captures=[capture], requirements=[REQUIREMENT, later])
+    )
     assert captures == options and [r["id"] for r in requirements] == ["UC1.4"] and alerts == []
+    assert protocols == {"1": "dis"}
     (picker,) = [d for d in _find(manual.layout(captures, requirements), "Dropdown") if d.id == "manual-requirement"]
     assert [o["value"] for o in picker.options] == ["UC1.4"]
-    _, _, alerts = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
+    _, _, alerts, _ = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
     assert "down" in text_of(alerts[0])
 
 
@@ -411,7 +414,7 @@ def _home_client(**over):
 def test_home_has_a_hello_world_card_per_use_case():
     from janett_ai.ui.pages import home
 
-    page = home.layout(_home_client())
+    (page,) = [d for d in _find(home.layout(_home_client()), "Div") if getattr(d, "id", None) == "home-hello-dis"]
     cards = [c for c in _find(page, "BentoCard") if str(getattr(c, "id", "")).startswith("hello-")]
     assert [c.name for c in cards] == [r["title"] for r in HOME_REQUIREMENTS]
     uc11, uc14, uc23 = cards
@@ -663,7 +666,7 @@ def test_new_check_choices_generate_and_stepper():
     made, data, alert, *_ = nc.update(client, state, {"captures": []}, "new-generate", 1, ["bad_length"])
     assert client.calls[0] == ("generate", (["bad_length"],))
     # A failed reload still lists the new capture, by its ID.
-    assert data["captures"] == [{"id": 5, "name": "Capture 5"}]
+    assert data["captures"] == [{"id": 5, "name": "Capture 5", "protocol": "dis"}]
     assert made["capture_id"] == 5 and made["source"] == "generate" and data["captures"][0]["id"] == 5
     # The stepper goes back to a done step, and ignores the others.
     back, *_ = nc.update(FakeClient(), _wizard(), {}, "new-stepper", "capture", [])
@@ -963,3 +966,213 @@ def test_replaying_a_run_in_guided_mode_records_it():
     # A run that can't load still opens; its page says what went wrong.
     broken = FakeClient(agent_run=ApiError(0, "down"))
     assert ai.replay_run(broken, ai_run, 4) == ("/runs/4", ai.no_update)
+
+
+# IPv6 on every screen
+
+
+def _ipv6_requirement(req_id: str, title: str, fields: list[str]) -> dict:
+    return {
+        "id": req_id,
+        "group": 8,
+        "title": title,
+        "text": f"{title}. More detail.",
+        "drafting": "now",
+        "fields": ["index", "src", *fields],
+        "hello_world": "fault",
+        "protocol": "ipv6",
+    }
+
+
+IPV6_REQUIREMENTS = [
+    _ipv6_requirement("IP6.1", "IP version is 6", ["version"]),
+    _ipv6_requirement("IP6.2", "Header field widths", ["traffic_class", "flow_label", "hop_limit"]),
+    _ipv6_requirement("IP6.3", "Source address is not multicast", ["src_is_multicast"]),
+    _ipv6_requirement("IP6.4", "Payload length matches the payload", ["payload_length", "captured_payload_length"]),
+    _ipv6_requirement("IP6.5", "Next header matches the upper-layer protocol", ["final_next_header", "upper_protocol"]),
+]
+
+
+def _hello_cards(grid) -> list:
+    return [c for c in _find(grid, "BentoCard") if str(getattr(c, "id", "")).startswith("hello-")]
+
+
+def test_home_switches_to_ipv6_cards_from_the_query_string():
+    from janett_ai.ui.pages import home
+
+    client = _home_client(requirements=[*HOME_REQUIREMENTS, *IPV6_REQUIREMENTS])
+    page = home.layout(client, protocol="ipv6")
+    (switch,) = [c for c in _find(page, "RadioItems") if c.id == "home-protocol"]
+    assert switch.value == "ipv6" and switch.persistence is True and switch.persistence_type == "session"
+    assert [o["label"] for o in switch.options] == ["DIS", "IPv6"]
+    grids = {g.id: g for g in _find(page, "Div") if str(getattr(g, "id", "")).startswith("home-hello-")}
+    assert "hidden" in grids["home-hello-dis"].className and "hidden" not in grids["home-hello-ipv6"].className
+    cards = _hello_cards(grids["home-hello-ipv6"])
+    assert [c.eyebrow for c in cards] == ["IP6.1", "IP6.2", "IP6.3", "IP6.4", "IP6.5", "Notebook"]
+    notebook = cards[-1]
+    assert notebook.name == "Notebook example"
+    assert notebook.description == "10 labeled packets from the AI-Enabled JANETT IPv6 notebook"
+    assert "Hop limit" in text_of(cards[1]) and "Source is multicast" in text_of(cards[2])
+    assert [c.eyebrow for c in _hello_cards(grids["home-hello-dis"])] == ["UC1.1", "UC1.4", "UC2.3"]
+    # Without the query string, DIS shows, and the switch remembers your choice for the session.
+    plain = home.layout(client)
+    (switch,) = [c for c in _find(plain, "RadioItems") if c.id == "home-protocol"]
+    assert switch.value == "dis"
+    dis_class, ipv6_class = home.protocol_classes("dis")
+    assert "hidden" not in dis_class and "hidden" in ipv6_class
+
+
+def test_home_notebook_example_opens_the_wizard_at_the_use_case():
+    from janett_ai.ui.pages import home
+
+    client = FakeClient(hello_world={"id": 21})
+    href, alert = home.try_hello_world(client, "notebook-example")
+    assert client.calls == [("hello_world", ("notebook-example",))]
+    assert alert is None and href == "/new?capture=21&step=usecase"
+    href, _ = home.try_hello_world(FakeClient(hello_world={"id": 22}), "IP6.3")
+    assert href == "/new?capture=22&usecase=IP6.3&step=mode&source=hello"
+    # New check carries the switch's protocol into the wizard.
+    assert home.navigate(FakeClient(), "home-new", "ipv6") == ("/new?protocol=ipv6", None, None)
+
+
+def test_captures_cards_show_protocol_packets_faults_and_format():
+    from janett_ai.ui.pages import captures_views
+
+    captures = [
+        {
+            "id": 7,
+            "name": "Hello world: notebook example",
+            "created": "t1",
+            "size": 900,
+            "has_planted": False,
+            "protocol": "ipv6",
+            "format": "csv",
+            "packets": 10,
+            "labeled": True,
+            "fault_kinds": [],
+        },
+        {
+            "id": 8,
+            "name": "Hello world: IP6.3 Source address is not multicast",
+            "created": "t2",
+            "size": 1200,
+            "has_planted": True,
+            "protocol": "ipv6",
+            "format": "pcap",
+            "packets": 12,
+            "labeled": False,
+            "fault_kinds": ["multicast_source"],
+        },
+        {
+            "id": 9,
+            "name": "generated-seed7-bad_length",
+            "created": "t3",
+            "size": 50,
+            "has_planted": True,
+            "protocol": "dis",
+            "format": "pcap",
+            "packets": 20,
+            "labeled": False,
+            "fault_kinds": ["bad_length"],
+        },
+    ]
+    cards = {c["id"]: text_of(captures_views.capture_card(c)) for c in captures}
+    for expected in ("IPv6", "Labeled", "CSV", "10 packets", "Notebook example"):
+        assert expected in cards[7], expected
+    assert "Multicast source address" in cards[8] and "12 packets" in cards[8] and "IP6.3" in cards[8]
+    assert '"DIS"' in cards[9] and "Wrong declared length" in cards[9] and "pcap" in cards[9]
+
+
+def test_captures_upload_picks_a_protocol_and_takes_csv_only_for_ipv6():
+    import base64
+
+    from janett_ai.ui.pages import captures
+
+    page = captures.layout()
+    (choice,) = [c for c in _find(page, "RadioItems") if c.id == "upload-protocol"]
+    assert choice.value == "dis"
+    assert captures.upload_accept("dis") == ".pcap,.cap"
+    assert captures.upload_accept("ipv6") == ".pcap,.cap,.csv"
+    data = "data:text/csv;base64," + base64.b64encode(b"a,b").decode()
+    client = FakeClient(upload={"id": 3})
+    assert captures.upload_capture(client, data, "demo.csv", "ipv6") == (3, None)
+    assert client.calls == [("upload", ("demo.csv", b"a,b", "ipv6"))]
+    refused = FakeClient()
+    capture_id, alert = captures.upload_capture(refused, data, "demo.csv", "dis")
+    assert capture_id is None and refused.calls == [] and "IPv6" in text_of(alert)
+
+
+def test_new_check_asks_for_the_protocol_first_and_filters_by_it():
+    reqs = [*WIZARD_REQUIREMENTS, *IPV6_REQUIREMENTS]
+    captures = [
+        {"id": 9, "name": "Hello world: UC1.4 PDU length accuracy", "protocol": "dis"},
+        {"id": 10, "name": "Hello world: notebook example", "protocol": "ipv6"},
+    ]
+    page = nc.layout(_new_client(requirements=reqs, captures=captures), protocol="ipv6")
+    (state,) = [s.data for s in _find(page, "Store") if s.id == "new-state"]
+    assert state["protocol"] == "ipv6"
+    buttons = [b for b in _find(page, "Button") if isinstance(b.id, dict)]
+    kinds = [b.id["type"] for b in buttons]
+    assert kinds.index("new-protocol") < kinds.index("new-source")
+    (picker,) = [d for d in _find(page, "Dropdown") if d.id == "new-capture"]
+    assert [o["value"] for o in picker.options] == [10]
+    usecases = {b.id["req"]: b.className for b in buttons if b.id["type"] == "new-usecase"}
+    assert all("hidden" in usecases[r["id"]] for r in WIZARD_REQUIREMENTS)
+    assert all("hidden" not in usecases[r["id"]] for r in IPV6_REQUIREMENTS)
+    generate = next(b for b in buttons if b.id == {"type": "new-source", "source": "generate"})
+    assert generate.disabled is True
+    # Switching protocol drops choices that belong to the other one.
+    data = {"captures": captures, "requirements": reqs}
+    dis = {**wz.new_state(9, "UC1.4", step="capture"), "protocol": "dis"}
+    moved, _, _, _, _ = nc.update(FakeClient(), dis, data, {"type": "new-protocol", "protocol": "ipv6"}, 1, [])
+    assert moved["protocol"] == "ipv6" and moved["capture_id"] is None and moved["requirement_id"] is None
+    shown = nc.respond(FakeClient(), {"type": "new-protocol", "protocol": "ipv6"}, 1, dis, data, [], None)
+    assert [o["value"] for o in shown[5]] == [10]
+    # The protocol of a preselected capture wins, so Try it lands on IPv6.
+    tried = nc.layout(_new_client(requirements=reqs, captures=captures), capture="10", step="usecase")
+    (state,) = [s.data for s in _find(tried, "Store") if s.id == "new-state"]
+    assert state["protocol"] == "ipv6"
+
+
+def test_rules_filter_by_protocol_and_ipv6_rules_apply_to_packets():
+    from janett_ai.ui.pages import rules, rules_views
+
+    ip63 = {**IPV6_REQUIREMENTS[2], "covered_by_janett": False, "approved_rules": ["SEED6-SRC-NOT-MULTICAST"]}
+    multicast = {
+        "id": "SEED6-SRC-NOT-MULTICAST",
+        "version": 1,
+        "title": "Source address is not multicast",
+        "cites": ["IP6.3"],
+        "applies_to": None,
+        "kind": "field",
+        "protocol": "ipv6",
+        "params": {"field": "src_is_multicast", "op": "eq", "value": 0},
+        "status": "approved",
+        "author": "seed",
+        "critiques": [],
+    }
+    reqs, all_rules = [UC14, ip63], [SEED_LENGTH, multicast]
+    ipv6 = text_of(rules_views.rules_view(reqs, all_rules, protocol="ipv6"))
+    assert "Source address must not be multicast." in ipv6 and "all packets" in ipv6
+    assert "SEED-LENGTH" not in ipv6
+    dis = text_of(rules_views.rules_view(reqs, all_rules, protocol="dis"))
+    assert "SEED-LENGTH" in dis and "SEED6" not in dis
+    (choice,) = [
+        d for d in _find(rules.layout(FakeClient(requirements=reqs, rules=[])), "Dropdown") if d.id == "rules-protocol"
+    ]
+    assert [o["value"] for o in choice.options] == [rules_views.ALL, "dis", "ipv6"]
+
+
+def test_manual_and_ai_use_cases_follow_the_captures_protocol():
+    from janett_ai.ui.pages import manual
+
+    reqs = [UC14, *IPV6_REQUIREMENTS]
+    protocols = {"1": "dis", "2": "ipv6"}
+    assert [o["value"] for o in manual.use_case_options(reqs, protocols, 2)] == [r["id"] for r in IPV6_REQUIREMENTS]
+    assert [o["value"] for o in manual.use_case_options(reqs, protocols, 1)] == ["UC1.4"]
+    assert len(manual.use_case_options(reqs, protocols, None)) == len(reqs)
+    # Before a use case is chosen, an IPv6 capture shows IPv6 columns.
+    groups = manual.grid_columns(reqs, None, True, "ipv6")
+    assert [g["headerName"] for g in groups][:2] == ["Capture", "IPv6 header"]
+    fields = {c["field"]: c["headerName"] for g in groups for c in g["children"]}
+    assert fields["hop_limit"] == "Hop limit" and "pdu_type" not in fields

@@ -5,6 +5,7 @@ Every headline comes from a fixed template, never from an extra model call. Text
 
 import itertools
 import json
+import re
 
 from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
 from janett_ai.core.labels import FIELD_LABELS, field_label  # noqa: F401  (FIELD_LABELS: re-exported)
@@ -13,6 +14,10 @@ from janett_ai.core.records import Protocol, fields_for
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
 NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
+# A labeled IPv6 capture scores under one row that spans every IPv6 use case.
+LABELS_REQUIREMENT = "IP6.*"
+LABELS_TITLE = "All IPv6 checks"
+LABELS_NOTE = "The score comes from the CSV's labels, with unlabeled packets left out."
 
 ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You approve", "data": "Input"}
 
@@ -155,6 +160,18 @@ def _packets(result: dict) -> list:
     return [r["index"] for r in rows if isinstance(r, dict) and "index" in r] if isinstance(rows, list) else []
 
 
+def _citations(result: dict) -> list[dict]:
+    """Cites each spec excerpt: an IPv6 RFC section, such as "RFC 8200 §3", or a page of the DIS standard."""
+    cited = []
+    for excerpt in result.get("excerpts") or []:
+        page = excerpt.get("page") if isinstance(excerpt, dict) else None
+        if isinstance(page, str):
+            cited.append({"label": "Source", "value": f"RFC {page}"})
+        elif isinstance(page, int):
+            cited.append({"label": "Page", "value": str(page)})
+    return cited
+
+
 def _chips(packets: list, arguments: dict, result: dict) -> list[dict]:
     """Builds the evidence chips. The packet chips take the room that the other chips leave, and then say how many more."""
     named: list[str] = []
@@ -170,7 +187,8 @@ def _chips(packets: list, arguments: dict, result: dict) -> list[dict]:
     elif isinstance(arguments.get("rule_id"), str) and "outcome" in result:
         others.append({"label": "Rule", "value": arguments["rule_id"]})
     if "outcome" in result:
-        others.append({"label": "Outcome", "value": str(result["outcome"])})
+        others.append({"label": "Outcome", "value": str(result["outcome"]).replace("_", " ")})
+    others.extend(_citations(result))
     others = others[: MAX_EVIDENCE - 1] if packets else others[:MAX_EVIDENCE]
     room = MAX_EVIDENCE - len(others)
     shown = packets[: room - 1] if len(packets) > room else packets
@@ -195,6 +213,8 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
         return f"Searched the packets: {result.get('matched')} match {_conditions(arguments)}"
     if name == "search_spec":
         if result.get("note") and not result.get("excerpts"):
+            if "RFC" in str(result["note"]):
+                return "Tried to search the IPv6 RFCs, but they aren't indexed yet"
             return "Tried to search the DIS standard, but it isn't mounted"
         found = len(result.get("excerpts") or [])
         sections = [str(e.get("page")) for e in result.get("excerpts") or [] if isinstance(e.get("page"), str)]
@@ -206,9 +226,15 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
     if name == "trial_run":
         rule_id = arguments.get("rule_id")
         checked, failed = result.get("checked"), result.get("failed")
+        skipped = not_evaluated(result.get("detail"))
+        if result.get("outcome") == "not_evaluated":
+            return f"Tested {rule_id}: it checked no packet; {skipped}"
         if result.get("outcome") == "pass":
+            if skipped:
+                return f"Tested {rule_id}: it passed on all {checked} packets it checked; {skipped}"
             return f"Tested {rule_id}: it passed on all {checked} packets"
-        return f"Tested {rule_id}: it failed on {failed} of {checked} packets"
+        tested = f"Tested {rule_id}: it failed on {failed} of {checked} packets"
+        return f"{tested}; {skipped}" if skipped else tested
     if name == "finish":
         count = result.get("accepted") or 0
         return f"Finished with {_plural(count, 'finding')}" if count else "Finished with no findings"
@@ -335,28 +361,47 @@ def why_chain(finding: dict, run: dict, requirement: dict, proposed: list[dict])
 # Score and compare explanations
 
 
-def explain_score(row: dict | None, who: str) -> dict[str, str]:
+def is_labeled(requirement: str | None) -> bool:
+    """True for the one row that scores a labeled capture against its CSV's labels."""
+    return requirement == LABELS_REQUIREMENT
+
+
+def requirement_name(requirement: str) -> str:
+    """Names a score row's requirement mid-sentence: its ID, or "all IPv6 checks" for a labeled capture."""
+    return LABELS_TITLE[:1].lower() + LABELS_TITLE[1:] if is_labeled(requirement) else requirement
+
+
+def _fault_nouns(labeled: bool) -> tuple[str, str]:
+    """Returns the singular and plural of what a score counts: planted faults, or packets labeled noncompliant."""
+    return ("noncompliant packet", "noncompliant packets") if labeled else ("planted fault", "planted faults")
+
+
+def explain_score(row: dict | None, who: str, labeled: bool = False) -> dict[str, str]:
     """Explains a score row in one sentence each for recall, precision, and false alarms.
 
-    `who` is "you", "the agent", or "the approved rules". Without ground truth, every sentence says so.
+    `who` is "you", "the agent", or "the approved rules". With `labeled`, the row scores against a CSV's labels,
+    so the sentences count noncompliant packets. Without ground truth, every sentence says so.
     """
     if row is None or row.get("planted") is None:
         return dict.fromkeys(("recall", "precision", "false_alarms"), NO_GROUND_TRUTH)
+    one, many = _fault_nouns(labeled)
     subject = who[:1].upper() + who[1:]
     planted, detected, false_alarms = row["planted"], row["detected"], row["false_alarms"]
     flagged = detected + false_alarms
     if planted == 1:
-        recall = f"{subject} {'found' if detected else 'missed'} the planted fault."
+        recall = f"{subject} {'found' if detected else 'missed'} the {one}."
     elif planted:
-        recall = f"{subject} found {detected} of the {planted} planted faults."
+        recall = f"{subject} found {detected} of the {planted} {many}."
+    elif labeled:
+        recall = "No labeled packet is noncompliant, so recall isn't defined."
     else:
         recall = "No fault was planted for this use case, so recall isn't defined."
     if flagged:
-        precision = f"{detected} of {_plural(flagged, 'flag')} {subject.lower()} raised pointed at a planted fault."
+        precision = f"{detected} of {_plural(flagged, 'flag')} {subject.lower()} raised pointed at a {one}."
     else:
         precision = f"{subject} raised no flags, so precision isn't defined."
     alarms = (
-        f"{subject} raised {_plural(false_alarms, 'false alarm')}, flags that match no planted fault."
+        f"{subject} raised {_plural(false_alarms, 'false alarm')}, flags that match no {one}."
         if false_alarms
         else f"{subject} raised no false alarms."
     )
@@ -377,7 +422,7 @@ def format_seconds(seconds: float | None) -> str:
     return f"{minutes} min {rest} s" if minutes else f"{rest} s"
 
 
-def _outcome(side: dict | None, name: str, first: bool) -> str:
+def _outcome(side: dict | None, name: str, first: bool, labeled: bool = False) -> str:
     """Describes one side. The first clause names the faults; the second refers back to them."""
     if side is None:
         return f"{name} hasn't run"
@@ -390,7 +435,8 @@ def _outcome(side: dict | None, name: str, first: bool) -> str:
         alarms = side.get("false_alarms") or 0
         return f"{name} raised {_plural(alarms, 'false alarm')}{time}" if alarms else f"{name} raised no flags{time}"
     many = planted != 1
-    faults = f"the {planted} planted faults" if many else "the planted fault"
+    one, plural = _fault_nouns(labeled)
+    faults = f"the {planted} {plural}" if many else f"the {one}"
     refer = "them" if many else "it"
     if detected == planted and planted > 0:
         if timed and first:
@@ -403,17 +449,40 @@ def _outcome(side: dict | None, name: str, first: bool) -> str:
 
 def compare_summary(row: dict) -> str:
     """Compares manual review with the AI agent for one requirement, in one sentence."""
-    req = row["requirement"]
+    labeled = is_labeled(row["requirement"])
+    req = requirement_name(row["requirement"])
     ai, manual = row.get("ai"), row.get("manual")
     if ai is None and manual is None:
         return f"On {req}, neither the agent nor manual review has run."
-    sentence = f"On {req}, {_outcome(ai, 'the agent', True)}; {_outcome(manual, 'manual review', ai is None)}."
+    agent = _outcome(ai, "the agent", True, labeled)
+    sentence = f"On {req}, {agent}; {_outcome(manual, 'manual review', ai is None, labeled)}."
     graded = [s for s in (ai, manual) if s is not None]
     if all(s.get("planted") is None for s in graded):
         sentence += " " + NO_GROUND_TRUTH
+    elif labeled:
+        sentence += " " + LABELS_NOTE
     elif all(s.get("planted") == 0 for s in graded):
         sentence += f" No fault was planted for {req}."
     return sentence
+
+
+# Records that a rule couldn't check
+
+_NOT_EVALUATED = re.compile(r"(\d+) not evaluated: (.+?) (?:is|are) missing")
+
+
+def not_evaluated(detail: str | None) -> str | None:
+    """Reads a verdict's detail into "3 not evaluated (missing hop limit)", or None when it skipped nothing.
+
+    The detail is the evaluator's, such as "3 not evaluated: hop_limit is missing". A unit in a label, such as
+    "(bytes)", drops, so the parentheses don't nest.
+    """
+    match = _NOT_EVALUATED.search(detail or "")
+    if match is None:
+        return None
+    labels = [re.sub(r" \([^)]*\)$", "", _inline(f.strip())) for f in match.group(2).split(",")]
+    joined = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+    return f"{match.group(1)} not evaluated (missing {joined})"
 
 
 # Readable rules and packet columns
@@ -423,8 +492,8 @@ _label = field_label
 
 
 def _inline(field: str) -> str:
-    """Returns a field's label for the middle of a sentence: lowercase, except acronyms such as PDU and ID."""
-    return " ".join(w if w.isupper() else w.lower() for w in _label(field).split(" "))
+    """Returns a field's label for the middle of a sentence: lowercase, except acronyms such as PDU, ID, and ICMPv6."""
+    return " ".join(w if sum(c.isupper() for c in w) > 1 else w.lower() for w in _label(field).split(" "))
 
 
 # Shows each PDU type as its registry name and number; sorting and the number filter still use the number.
@@ -469,7 +538,9 @@ def _value(value: object) -> str:
     return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
-def _applies_to(numbers: list[int] | None) -> str:
+def _applies_to(numbers: list[int] | None, protocol: str = "dis") -> str:
+    if protocol == "ipv6":
+        return "All packets"
     if not numbers:
         return "All PDUs"
     names = []
@@ -480,7 +551,13 @@ def _applies_to(numbers: list[int] | None) -> str:
     return f"{joined} PDUs"
 
 
+# Rules on a yes-or-no derived field read better as their own sentence.
+_FLAG_SENTENCES = {("src_is_multicast", 0): "Source address must not be multicast."}
+
+
 def _sentence(kind: str, params: dict) -> str:
+    if kind == "field" and params.get("op") == "eq" and (params.get("field"), params.get("value")) in _FLAG_SENTENCES:
+        return _FLAG_SENTENCES[(params["field"], params["value"])]
     if kind == "field":
         label, op, value = _label(params["field"]), params["op"], params["value"]
         if op == "range":
@@ -502,13 +579,13 @@ def describe_rule(rule: dict) -> dict:
     """Describes a rule in plain language, from fixed templates.
 
     Returns `{sentence, applies_to, kind_label, status, author, cites}`, for example the sentence "Declared length
-    (bytes) must equal captured length (bytes)." and "All PDUs".
+    (bytes) must equal captured length (bytes)." and "All PDUs". An IPv6 rule applies to "All packets".
     """
     kind = rule.get("kind", "")
     status = rule.get("status", "")
     return {
         "sentence": _sentence(kind, rule.get("params") or {}),
-        "applies_to": _applies_to(rule.get("applies_to")),
+        "applies_to": _applies_to(rule.get("applies_to"), rule.get("protocol") or "dis"),
         "kind_label": _KIND_LABELS.get(kind, kind),
         "status": status[:1].upper() + status[1:],
         "author": _AUTHORS.get(rule.get("author", ""), rule.get("author", "")),

@@ -1,5 +1,7 @@
 """The AI analysis page: run the agent on one use case and follow every step in plain language.
 
+The use cases follow the chosen capture's protocol, and the API briefs the agent with that protocol's skill.
+
 The layout builds every component once, with a stable ID. While a run is running, the poll callback updates only
 their props, so the timeline never remounts and an open **Show raw** expander stays open.
 """
@@ -13,9 +15,11 @@ from janett_ai.ui.common import (
     LABEL,
     _clicked,
     _guarded,
+    capture_protocols,
     error_alert,
     icon,
     query_int,
+    use_case_options,
 )
 from janett_ai.ui.inspector import inspector_panel, register_inspector
 from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
@@ -44,6 +48,9 @@ def _controls(
     """
     picked = {"capture_id": run["capture_id"], "requirement_id": run["requirement_id"]} if run else preselect or {}
     remember = run is None
+    # The use cases are the chosen capture's protocol's. A capture that the session remembers narrows them once
+    # the page mounts.
+    use_cases = use_case_options(options["requirement_rows"], options["protocols"], picked.get("capture_id"))
     think = dcc.Checklist(
         id="agent-think",
         options=[{"label": " Show thinking", "value": "think"}],
@@ -89,7 +96,7 @@ def _controls(
                         "Use case",
                         dcc.Dropdown(
                             id="agent-requirement",
-                            options=options["requirements"],
+                            options=use_cases,
                             value=picked.get("requirement_id"),
                             placeholder="Select a use case",
                             className=_DROPDOWN,
@@ -163,10 +170,8 @@ def _options(client: ApiClient) -> tuple[dict, list]:
     default = next((m["id"] for m in models if m.get("default")), models[0]["id"] if models else None)
     return {
         "captures": [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures],
-        "requirements": [
-            {"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements if r.get("drafting") == "now"
-        ],
         "requirement_rows": requirements,
+        "protocols": capture_protocols(captures),
         "models": [{"label": m["label"], "value": m["id"]} for m in models],
         "default_model": default,
     }, errors
@@ -207,7 +212,8 @@ def layout(
     options, errors = _options(client)
     if not any(o["value"] == preselect["capture_id"] for o in options["captures"]):
         preselect["capture_id"] = None
-    if not any(o["value"] == preselect["requirement_id"] for o in options["requirements"]):
+    allowed = use_case_options(options["requirement_rows"], options["protocols"], preselect["capture_id"])
+    if not any(o["value"] == preselect["requirement_id"] for o in allowed):
         preselect["requirement_id"] = None
     errors = found + errors
     history = []
@@ -247,6 +253,7 @@ def layout(
             dcc.Store(id="agent-stopping"),  # ID of the run that Stop asked to stop
             dcc.Store(id="ai-selected", data=0),
             dcc.Store(id="ai-requirements", data=options["requirement_rows"]),
+            dcc.Store(id="ai-capture-protocols", data=options["protocols"]),
             dcc.Interval(id="agent-poll", interval=1000, disabled=not state["running"]),
             inspector_panel("ai"),
         ],
@@ -273,6 +280,16 @@ _RUN_OUTPUTS = [
 
 def register(app, client: ApiClient) -> None:
     register_inspector(app, client, "ai")
+
+    @app.callback(
+        Output("agent-requirement", "options"),
+        # Fires when the page mounts too, after the capture picker takes back its remembered choice.
+        Input("agent-capture", "value"),
+        State("ai-requirements", "data"),
+        State("ai-capture-protocols", "data"),
+    )
+    def use_cases(capture_id, requirements, protocols):
+        return use_case_options(requirements or [], protocols, capture_id)
 
     @app.callback(
         Output("agent-history", "options"),

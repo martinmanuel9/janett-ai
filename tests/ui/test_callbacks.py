@@ -57,7 +57,7 @@ def test_upload_decodes_contents():
     client = FakeClient(upload={"id": 1})
     data = base64.b64encode(b"pcapbytes").decode()
     captures.upload_capture(client, f"data:application/octet-stream;base64,{data}", "x.pcap")
-    assert client.calls == [("upload", ("x.pcap", b"pcapbytes"))]
+    assert client.calls == [("upload", ("x.pcap", b"pcapbytes", "dis"))]
 
 
 def test_rules_view_statuses():
@@ -258,7 +258,7 @@ def test_rules_page_renders_when_it_opens_and_filters_rerender():
     app = ui.create_dash(FakeClient())
     (key,) = [k for k in app.callback_map if "rules-body.children" in k]
     inputs = [i["id"] for i in app.callback_map[key]["inputs"]]
-    assert inputs == ["rules-refresh", "rules-use-case", "rules-status", "rules-search"]
+    assert inputs == ["rules-refresh", "rules-protocol", "rules-use-case", "rules-status", "rules-search"]
 
 
 def test_no_output_is_claimed_by_two_callbacks():

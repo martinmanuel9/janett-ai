@@ -328,13 +328,17 @@ def score_blocks(rows: list[dict], who: str) -> html.Div:
     """
     blocks = []
     for row in rows:
-        said = narrate.explain_score(row, who)
+        labeled = narrate.is_labeled(row["requirement"])
+        said = narrate.explain_score(row, who, labeled)
+        against = (
+            f"Against the CSV's labels, for {narrate.requirement_name(row['requirement'])}"
+            if labeled
+            else f"Against the planted faults for {row['requirement']}"
+        )
         blocks.append(
             html.Div(
                 [
-                    html.Div(
-                        f"Against the planted faults for {row['requirement']}", className="mb-2 text-xs text-muted"
-                    ),
+                    html.Div(against, className="mb-2 text-xs text-muted"),
                     html.Div(
                         [
                             _tile("Recall", narrate.percent(row.get("recall")), " %", said["recall"]),

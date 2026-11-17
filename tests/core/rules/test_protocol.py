@@ -93,7 +93,14 @@ def test_missing_field_is_not_evaluated():
     records = [ipv6_record(0), ipv6_record(1, hop_limit=None), ipv6_record(2)]
     (v,) = evaluate([ipv6_rule()], records, protocol="ipv6")
     assert (v.checked, v.not_evaluated, v.outcome) == (2, 1, "pass")
-    assert v.detail == "2 checked, none failed; 1 not evaluated"
+    assert v.detail == "2 checked, none failed; 1 not evaluated: hop_limit is missing"
+
+
+def test_a_failure_with_missing_fields_names_them_too():
+    records = [ipv6_record(0, hop_limit=300), ipv6_record(1, hop_limit=None)]
+    (v,) = evaluate([ipv6_rule()], records, protocol="ipv6")
+    assert v.outcome == "fail" and v.not_evaluated == 1
+    assert v.detail.endswith("; 1 not evaluated: hop_limit is missing")
 
 
 def test_all_missing_is_not_evaluated_outcome():

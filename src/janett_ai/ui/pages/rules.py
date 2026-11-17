@@ -20,9 +20,15 @@ _SEARCH = (
 # Callback bodies
 
 
-def render(client: ApiClient, use_case: str | None = None, status: str | None = None, search: str | None = None):
+def render(
+    client: ApiClient,
+    use_case: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    protocol: str | None = None,
+):
     """Renders the filtered rules into `(body, alert)`."""
-    return _render(lambda: rules_view(client.requirements(), client.rules(), use_case, status, search))
+    return _render(lambda: rules_view(client.requirements(), client.rules(), use_case, status, search, protocol))
 
 
 def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
@@ -66,8 +72,19 @@ def _filters(requirements: list[dict]) -> html.Div:
         {"label": "All statuses", "value": rules_views.ALL},
         *({"label": s.capitalize(), "value": s} for s in STATUSES),
     ]
+    protocols = [
+        {"label": "All protocols", "value": rules_views.ALL},
+        {"label": "DIS", "value": "dis"},
+        {"label": "IPv6", "value": "ipv6"},
+    ]
     return html.Div(
         [
+            _labeled(
+                "Protocol",
+                dcc.Dropdown(
+                    id="rules-protocol", options=protocols, value=rules_views.ALL, clearable=False, className=_DROPDOWN
+                ),
+            ),
             _labeled(
                 "Use case",
                 dcc.Dropdown(
@@ -92,7 +109,7 @@ def _filters(requirements: list[dict]) -> html.Div:
                 ),
             ),
         ],
-        className="grid gap-4 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,1.2fr)]",
+        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,0.6fr)_minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,1.2fr)]",
     )
 
 
@@ -130,13 +147,14 @@ def register(app, client: ApiClient) -> None:
         Output("rules-body", "children"),
         Output("alert", "children", allow_duplicate=True),
         Input("rules-refresh", "data"),
+        Input("rules-protocol", "value"),
         Input("rules-use-case", "value"),
         Input("rules-status", "value"),
         Input("rules-search", "value"),
         prevent_initial_call=True,
     )
-    def rules_body(_refresh, use_case, status, search):
-        return render(client, use_case, status, search)
+    def rules_body(_refresh, protocol, use_case, status, search):
+        return render(client, use_case, status, search, protocol)
 
     @app.callback(
         Output("rules-refresh", "data"),

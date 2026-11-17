@@ -482,7 +482,7 @@ def test_describe_rule_uniqueness_with_a_higher_limit():
 def test_field_labels_cover_every_field():
     from janett_ai.core.records import FIELDS
 
-    assert set(narrate.FIELD_LABELS) == set(FIELDS)
+    assert set(FIELDS) <= set(narrate.FIELD_LABELS)
     assert narrate.FIELD_LABELS["length"] == "Declared length (bytes)"
     assert narrate.FIELD_LABELS["status_lvc"] == "LVC"
     assert narrate.FIELD_LABELS["index"] == "#"
@@ -516,3 +516,116 @@ def test_packet_columns_name_pdu_types():
     (column,) = narrate.packet_columns(["pdu_type"], False)
     assert column["refData"]["1"] == "Entity State (1)"
     assert column["filter"] == "agNumberColumnFilter"
+
+
+# IPv6
+
+
+def _ipv6_seed_rules() -> dict[str, dict]:
+    from janett_ai.core.rules.model import load_seed_rules
+
+    return {r.id: r.model_dump() for r in load_seed_rules() if r.protocol == "ipv6"}
+
+
+def test_describe_rule_reads_every_ipv6_seed_rule():
+    expected = {
+        "SEED6-VERSION": "IP version must equal 6.",
+        "SEED6-TRAFFIC-CLASS": "Traffic class must be between 0 and 255.",
+        "SEED6-FLOW-LABEL": "Flow label must be between 0 and 1048575.",
+        "SEED6-HOP-LIMIT": "Hop limit must be between 0 and 255.",
+        "SEED6-SRC-NOT-MULTICAST": "Source address must not be multicast.",
+        "SEED6-PAYLOAD-LENGTH": "Payload length (bytes) must equal captured payload length (bytes).",
+        "SEED6-NEXT-HEADER": "Next header after extensions must equal upper-layer protocol.",
+    }
+    rules = _ipv6_seed_rules()
+    assert set(rules) == set(expected)
+    for rule_id, sentence in expected.items():
+        assert narrate.describe_rule(rules[rule_id])["sentence"] == sentence, rule_id
+    assert narrate.describe_rule(rules["SEED6-VERSION"])["applies_to"] == "All packets"
+
+
+def test_ipv6_field_labels_read_well_mid_sentence():
+    from janett_ai.core.ipv6.fields import IPV6_FIELDS
+
+    assert set(IPV6_FIELDS) <= set(narrate.FIELD_LABELS)
+    assert narrate.FIELD_LABELS["hop_limit"] == "Hop limit"
+    assert narrate.FIELD_LABELS["flow_label"] == "Flow label"
+    assert narrate.FIELD_LABELS["src_is_multicast"] == "Source is multicast"
+    assert narrate.FIELD_LABELS["final_next_header"] == "Next header after extensions"
+    # A field that the agent searches reads in lowercase, but ICMPv6 keeps its capitals.
+    args = {"where": [{"field": "icmp_type", "op": "eq", "value": 128}, {"field": "hop_limit", "op": "gt", "value": 1}]}
+    card = narrate.narrate_step(tool(5, "query_packets", args, {"matched": 2, "rows": []}))
+    assert card["headline"] == "Searched the packets: 2 match ICMPv6 type equals 128 and hop limit is greater than 1"
+
+
+def test_not_evaluated_phrase_names_the_missing_field():
+    assert narrate.not_evaluated("3 not evaluated: captured_payload_length is missing") == (
+        "3 not evaluated (missing captured payload length)"
+    )
+    assert narrate.not_evaluated("2 checked, none failed; 1 not evaluated: hop_limit is missing") == (
+        "1 not evaluated (missing hop limit)"
+    )
+    two = "4 not evaluated: final_next_header, upper_protocol are missing"
+    assert (
+        narrate.not_evaluated(two) == "4 not evaluated (missing next header after extensions and upper-layer protocol)"
+    )
+    assert narrate.not_evaluated("2 checked, none failed") is None
+    assert narrate.not_evaluated(None) is None
+
+
+def test_a_trial_that_evaluated_nothing_never_reads_as_a_pass():
+    result = {
+        "outcome": "not_evaluated",
+        "checked": 0,
+        "failed": 0,
+        "packets": [],
+        "detail": "3 not evaluated: hop_limit is missing",
+    }
+    card = narrate.narrate_step(tool(8, "trial_run", {"rule_id": "AI-x"}, result))
+    assert card["headline"] == "Tested AI-x: it checked no packet; 3 not evaluated (missing hop limit)"
+    assert "passed" not in card["headline"]
+    assert {"label": "Outcome", "value": "not evaluated"} in card["evidence"]
+    partly = {
+        **result,
+        "outcome": "pass",
+        "checked": 9,
+        "detail": "9 checked, none failed; 3 not evaluated: hop_limit is missing",
+    }
+    card = narrate.narrate_step(tool(8, "trial_run", {"rule_id": "AI-x"}, partly))
+    assert card["headline"] == "Tested AI-x: it passed on all 9 packets it checked; 3 not evaluated (missing hop limit)"
+
+
+def test_rfc_search_cites_sections():
+    excerpts = [{"page": "8200 §3", "text": "x"}, {"page": "4291 §2.7", "text": "y"}]
+    card = narrate.narrate_step(tool(6, "search_spec", {"query": "hop limit"}, {"excerpts": excerpts}))
+    assert card["headline"] == "Searched the IPv6 RFCs for “hop limit”: 2 excerpts"
+    assert {"label": "Source", "value": "RFC 8200 §3"} in card["evidence"]
+    assert {"label": "Source", "value": "RFC 4291 §2.7"} in card["evidence"]
+    dis = narrate.narrate_step(tool(6, "search_spec", {"query": "q"}, {"excerpts": [{"page": 12, "text": "x"}]}))
+    assert {"label": "Page", "value": "12"} in dis["evidence"]
+    missing = {"excerpts": [], "note": "The IPv6 RFCs aren't indexed yet, so there's nothing to search."}
+    card = narrate.narrate_step(tool(6, "search_spec", {"query": "q"}, missing))
+    assert card["headline"] == "Tried to search the IPv6 RFCs, but they aren't indexed yet"
+
+
+def _labeled_side(detected, planted=4, false_alarms=0, seconds=30):
+    flagged = detected + false_alarms
+    return {
+        "planted": planted,
+        "detected": detected,
+        "false_alarms": false_alarms,
+        "precision": detected / flagged if flagged else None,
+        "recall": detected / planted if planted else None,
+        "seconds": seconds,
+    }
+
+
+def test_compare_summary_for_a_labeled_capture():
+    row = {"requirement": "IP6.*", "title": "All IPv6 checks", "manual": None, "ai": _labeled_side(3), "rules": None}
+    assert narrate.compare_summary(row) == (
+        "On all IPv6 checks, the agent found 3 of the 4 noncompliant packets (30 s); manual review hasn't run."
+        " The score comes from the CSV's labels, with unlabeled packets left out."
+    )
+    said = narrate.explain_score(_labeled_side(3), "the agent", labeled=True)
+    assert said["recall"] == "The agent found 3 of the 4 noncompliant packets."
+    assert "planted" not in " ".join(said.values())

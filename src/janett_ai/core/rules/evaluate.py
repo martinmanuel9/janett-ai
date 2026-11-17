@@ -76,12 +76,13 @@ def _verdict(rule: Rule, checked: int, failed: int, packets: list[int], detail: 
         outcome, detail = "not_evaluated", _missing_detail(rule, missing)
     elif checked == 0:
         outcome, detail = "not_applicable", "no records in scope"
-    elif failed:
-        outcome = "fail"
     else:
-        outcome, detail = "pass", f"{checked} checked, none failed"
+        if failed:
+            outcome = "fail"
+        else:
+            outcome, detail = "pass", f"{checked} checked, none failed"
         if skipped:
-            detail += f"; {skipped} not evaluated"
+            detail += f"; {_missing_detail(rule, missing)}"
     return Verdict(
         rule_id=rule.id,
         rule_version=rule.version,

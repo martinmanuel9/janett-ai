@@ -1,7 +1,7 @@
 """The New check wizard's state machine and the guided banner that the shell shows on the later steps.
 
 The wizard state lives in the shell's session store `wizard`, so it survives page changes. It holds
-`{capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
+`{protocol, capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
 **Run** you're on), `source` (where the capture comes from), `hello_for` (the use case whose hello world
 the wizard created), and `run_status` and `run_error` (how the agent run went, which the AI page records).
 Every helper here is pure, except the banner's layout and wiring.
@@ -42,16 +42,18 @@ def new_state(
     mode: str | None = None,
     step: str | None = None,
     source: str | None = None,
+    protocol: str | None = None,
 ) -> dict:
     """Builds a fresh wizard state. Without `step`, it starts at the first step that still needs a choice.
 
     With `source="hello"` and a capture, the capture is the hello world of `requirement_id`, as Home's **Try it**
-    makes it, so choosing another use case later drops it.
+    makes it, so choosing another use case later drops it. `protocol` is "dis", the default, or "ipv6".
     """
     if step not in ON_NEW:
         step = "mode" if capture_id and requirement_id else "usecase" if capture_id else "capture"
     hello = source == "hello" and bool(capture_id) and bool(requirement_id)
     return {
+        "protocol": "ipv6" if protocol == "ipv6" else "dis",
         "capture_id": capture_id,
         "requirement_id": requirement_id,
         "mode": mode if mode in MODES else None,

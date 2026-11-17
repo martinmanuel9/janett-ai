@@ -141,7 +141,9 @@ def rule_card(rule: dict) -> html.Div:
                     html.Span(
                         [
                             html.Span("Applies to ", className="text-muted"),
-                            said["applies_to"].replace("All PDUs", "all PDUs"),
+                            said["applies_to"][:1].lower() + said["applies_to"][1:]
+                            if said["applies_to"].startswith("All ")
+                            else said["applies_to"],
                         ],
                         className="ml-1 text-xs text-fg",
                     ),
@@ -194,17 +196,21 @@ def rules_view(
     use_case: str | None = None,
     status: str | None = None,
     search: str | None = None,
+    protocol: str | None = None,
 ) -> html.Div:
-    """Groups the rules by use case, filtered by use case, status, and a search over ID, title, and sentence.
+    """Groups the rules by use case, filtered by protocol, use case, status, and a search over ID, title, and sentence.
 
-    Retired rules show only when `status` is "retired" or `ALL`. Without a status or search filter, every chosen use
-    case shows, even one with no rules, so you can draft one.
+    `protocol` is "dis", "ipv6", or `ALL`; None means `ALL`. Retired rules show only when `status` is "retired" or
+    `ALL`. Without a status or search filter, every chosen use case shows, even one with no rules, so you can draft
+    one.
     """
     shown = visible_rules(rules)
     filtering = bool((status and status not in (ALL, CURRENT)) or (search or "").strip())
     sections = []
     count = 0
     for req in requirements:
+        if protocol and protocol != ALL and (req.get("protocol") or "dis") != protocol:
+            continue
         if use_case and use_case != ALL and req["id"] != use_case:
             continue
         cards = [rule_card(r) for r in shown if req["id"] in r.get("cites", []) and matches(r, status, search)]
