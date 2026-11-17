@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from janett_ai.core.db.from_sqlite import migrate_from_sqlite
 from janett_ai.core.db.migrate import MigrationError
 from janett_ai.core.rules.model import load_seed_rules
 from janett_ai.core.skills import load_builtin_skills, render_skill
+from janett_ai.core.spec import index_pdf, index_rfcs
 from janett_ai.core.store import Store
+from tests.fixtures.pdf import make_pdf
 
 _DDL = Path(__file__).parents[1] / "fixtures" / "sqlite_slice5.sql"
 _PLANTED = [{"fault": "bad_length", "requirement": "UC1.4", "packets": [2, 5]}]
@@ -348,3 +351,72 @@ def test_cli_exits_1_on_error(make_store, tmp_path, pg_conninfo, monkeypatch, ca
 
     assert main(["migrate-sqlite", "--from", str(tmp_path / "missing.db")]) == 1
     assert "no SQLite database" in capsys.readouterr().err
+
+
+def test_text_that_isnt_utf8_aborts_without_values(make_store, tmp_path, pg_conninfo, monkeypatch, capsys):
+    path, conn = _source(tmp_path)
+    marker = b"Invented-marker-text"
+    conn.execute("INSERT INTO captures (id, name, pcap) VALUES (1, CAST(? AS TEXT), x'00')", (marker + b"\xff",))
+    conn.commit()
+    conn.close()
+    store = make_store(seed=False)
+
+    with pytest.raises(MigrationError) as info:
+        migrate_from_sqlite(path, store)
+    assert "captures id=1 name: isn't valid UTF-8" in str(info.value)
+    assert "marker" not in str(info.value)
+    assert store.is_empty()
+
+    monkeypatch.setenv("JANETT_DATABASE_URL", make_conninfo(pg_conninfo, options=f"-c search_path={store.search_path}"))
+    assert main(["migrate-sqlite", "--from", str(path)]) == 1
+    output = capsys.readouterr()
+    assert "isn't valid UTF-8" in output.err
+    assert "marker" not in output.err + output.out
+
+
+def test_nul_in_json_aborts_with_key(make_store, tmp_path):
+    path, conn = _source(tmp_path)
+    _fill(conn)
+    conn.execute("""UPDATE agent_steps SET content = '{"text": "a\\u0000b"}' WHERE step = 2""")
+    conn.commit()
+    conn.close()
+    store = make_store(seed=False)
+
+    with pytest.raises(MigrationError, match=r"agent_steps run_id=11, step=2 content: holds a NUL"):
+        migrate_from_sqlite(path, store)
+    assert store.is_empty()
+
+
+@pytest.mark.parametrize("content", [b"", None])
+def test_source_without_core_tables_aborts(make_store, tmp_path, content):
+    path = tmp_path / "other.db"
+    if content is None:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    else:
+        path.write_bytes(content)
+    store = make_store(seed=False)
+
+    with pytest.raises(MigrationError, match="lacks the requirements, rules, captures tables"):
+        migrate_from_sqlite(path, store)
+    assert store.is_empty()
+
+
+def test_both_corpora_rebuild_after_migration(make_store, tmp_path):
+    path, conn = _source(tmp_path)
+    _fill(conn)
+    conn.execute("INSERT INTO spec_pages (page, corpus, text) VALUES ('1', 'dis', 'An invented page.')")
+    conn.execute("INSERT INTO spec_pages (page, corpus, text) VALUES ('8200 §1', 'ipv6', 'An invented section.')")
+    conn.commit()
+    conn.close()
+    store = make_store(seed=False)
+    pdf = tmp_path / "spec.pdf"
+    pdf.write_bytes(make_pdf(["entity state basics", "the protocol family field"]))
+
+    migrate_from_sqlite(path, store)
+
+    assert index_pdf(store, pdf) == 2
+    assert index_rfcs(store) > 0
+    assert store.spec_page_count("dis") == 2 and store.chunk_count("dis") > 0
+    assert store.spec_page_count("ipv6") > 1 and store.chunk_count("ipv6") > 0
+    assert store.get_meta("spec_sha256") and store.get_meta("rfc_sha256")

@@ -46,9 +46,15 @@ def _migrate_sqlite(source: Path) -> int:
 
 
 def _describe(exc: Exception) -> str:
-    """Returns a message for `exc`. A Postgres error with a SQLSTATE shows only its class and code, never row values."""
+    """Returns a message for `exc` that never holds row values.
+
+    A Postgres error with a SQLSTATE shows only its class and code, and a SQLite error only its name.
+    """
     if isinstance(exc, psycopg.Error) and exc.sqlstate:
         return f"{type(exc).__name__} (SQLSTATE {exc.sqlstate})"
+    if isinstance(exc, sqlite3.Error):
+        # SQLite's message can quote stored text.
+        return f"SQLite couldn't read the source ({getattr(exc, 'sqlite_errorname', None) or type(exc).__name__})"
     return str(exc)
 
 
