@@ -101,3 +101,20 @@ def test_grid_sections_cover_every_field_exactly_once(protocol):
 def test_grid_sections_keep_the_display_order():
     assert [key for key, _, _ in GRID_SECTIONS["dis"]] == ["capture", "header", "body"]
     assert [key for key, _, _ in GRID_SECTIONS["ipv6"]] == ["capture", "header", "extensions", "upper", "derived"]
+
+
+def test_core_never_imports_the_ui():
+    from pathlib import Path
+
+    import janett_ai.core
+
+    core = Path(janett_ai.core.__file__).parent
+    offenders = [str(f.relative_to(core)) for f in core.rglob("*.py") if "janett_ai.ui" in f.read_text()]
+    assert offenders == []
+
+
+def test_section_labels_match_the_grid_labels():
+    from janett_ai.ui import narrate
+
+    header = _by_key(packet_sections("dis", "pcap", _dis_hello_world(), 0))["header"]
+    assert {f.name: f.label for f in header.fields}["length"] == narrate.FIELD_LABELS["length"]

@@ -24,7 +24,7 @@ from janett_ai.ui.common import (
     error_alert,
     query_int,
 )
-from janett_ai.ui.inspector import PACKET_COLUMN, PACKET_LINK, inspector_panel, register_inspector
+from janett_ai.ui.inspector import PACKET_COLUMN, inspector_panel, packet_column, register_inspector
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
 from janett_ai.ui.wizard import record_review, review_mismatch
 
@@ -68,9 +68,7 @@ def grid_columns(requirements: list[dict], requirement_id: str | None, show_all:
         columns = narrate.packet_columns(names if show_all else shown, False, protocol)
         if not columns:
             continue
-        for column in columns:
-            if column["field"] == PACKET_COLUMN:
-                column.update(cellClass=PACKET_LINK, headerTooltip="Select a packet number to inspect the packet.")
+        columns = [packet_column(c, "manual") if c["field"] == PACKET_COLUMN else c for c in columns]
         if show_all:
             # A folded section always keeps one column, so its header stays in the grid.
             keep = set(shown) or {names[0]}
@@ -439,7 +437,7 @@ def page_layout(client: ApiClient, capture: str | None = None, usecase: str | No
 
 
 def register(app, client: ApiClient) -> None:
-    register_inspector(app, client, "manual", grid="manual-grid", session_store="manual-start-time")
+    register_inspector(app, client, "manual", session_store="manual-start-time")
 
     @app.callback(
         Output("manual-start-time", "data"),

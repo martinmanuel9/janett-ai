@@ -1,5 +1,7 @@
 """Tests for the packet inspector: its panel on each page, its view of a packet, and the packet chips."""
 
+from pathlib import Path
+
 import dash
 import pytest
 
@@ -67,7 +69,8 @@ def test_each_inspector_has_its_own_callback(prefix):
     (key,) = [k for k in app.callback_map if f"{body}.children" in k]
     inputs = [i["id"] for i in app.callback_map[key]["inputs"]]
     assert inspector.inspector_ids(prefix)["close"] in inputs
-    assert ("manual-grid" in inputs) == (prefix == "manual")
+    # Only Manual review has a grid, whose packet numbers write to the pick store.
+    assert (inspector.inspector_ids(prefix)["pick"] in inputs) == (prefix == "manual")
 
 
 def test_packet_view_opens_the_header_and_hides_bytes_behind_a_toggle():
@@ -105,19 +108,34 @@ def test_open_packet_shows_an_api_error_in_the_panel():
     assert hidden is False and "no packet 999" in text_of(body)
 
 
-def test_only_a_packet_number_click_opens_the_inspector():
-    """A click elsewhere selects the row, so the panel doesn't cover Flag selected while you pick packets."""
-    assert inspector.clicked_packet({"rowId": "7", "colId": "index"}) == 7
-    assert inspector.clicked_packet({"rowId": "7", "colId": "src"}) is None
-    assert inspector.clicked_packet({"rowId": "7", "colId": "ag-Grid-SelectionColumn"}) is None
+def test_only_a_packet_number_opens_the_inspector():
+    """Only the packet-number links write the pick store; an empty or odd pick opens nothing."""
+    assert inspector.clicked_packet({"index": 7, "timestamp": 1}) == 7
+    assert inspector.clicked_packet({"index": "7"}) is None
+    assert inspector.clicked_packet({}) is None
     assert inspector.clicked_packet(None) is None
 
 
-def test_packet_numbers_in_the_grid_look_like_links_and_alike():
+def test_packet_numbers_in_the_grid_render_as_links_that_dont_select_the_row():
     (capture, *_) = manual.grid_columns([UC14], "UC1.4", False)
     (index,) = [c for c in capture["children"] if c["field"] == "index"]
-    assert index["cellClass"] == inspector.PACKET_LINK
+    assert index["cellRenderer"] == inspector.PACKET_RENDERER
+    # Every packet number looks the same, so the link never hints at a planted fault.
+    pick = inspector.inspector_ids("manual")["pick"]
+    assert index["cellRendererParams"] == {"className": inspector.PACKET_LINK, "pickId": pick}
     assert "cellClassRules" not in index and "cellStyle" not in index
+    script = (Path(ui.__file__).parent / "assets" / "dashAgGridComponentFunctions.js").read_text()
+    assert f"dagcomponentfuncs.{inspector.PACKET_RENDERER} = " in script
+    assert "stopPropagation()" in script and "dash_clientside.set_props(pickId" in script
+
+
+def test_manual_inspector_listens_to_the_pick_store_not_to_grid_clicks():
+    app = _app()
+    body = inspector.inspector_ids("manual")["body"]
+    (key,) = [k for k in app.callback_map if f"{body}.children" in k]
+    props = {(i["id"], i["property"]) for i in app.callback_map[key]["inputs"]}
+    assert (inspector.inspector_ids("manual")["pick"], "data") in props
+    assert not any(ident == "manual-grid" for ident, _ in props)
 
 
 def test_packet_chips_carry_the_capture_and_the_packet():

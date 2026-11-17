@@ -6,7 +6,7 @@ a packet grid row or on a packet-number chip from `packet_chips`. It shows value
 colors, or sorts a value to hint at a planted fault (D34, D46).
 """
 
-from dash import ALL, Input, Output, State, ctx, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.common import BUTTON
@@ -15,13 +15,28 @@ OPEN_SECTIONS = {"header"}
 MAX_CHIPS = 20
 PICK_PACKET = "Select a packet to inspect it."
 _PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
-# The grid column whose cell opens the inspector. A click on any other cell selects the row, so the panel doesn't
-# cover the page while you pick packets to flag.
+# The grid column whose packet numbers open the inspector. Its cell renderer, `PacketLink` in
+# `assets/dashAgGridComponentFunctions.js`, keeps the click from selecting the row, so inspecting a packet never adds
+# it to a flag. It reports the click into the page's pick store with `dash_clientside.set_props`, not through the
+# grid's `cellRendererData`: Dash AG Grid 35.3 passes that prop on to AG Grid, which logs a warning for each click.
 PACKET_COLUMN = "index"
+PACKET_RENDERER = "PacketLink"
 # Every packet number looks the same, so the link style never hints at a planted fault.
 PACKET_LINK = (
-    "font-mono cursor-pointer text-violet-700 underline decoration-dotted underline-offset-2 dark:text-violet-300"
+    "cursor-pointer font-mono text-violet-700 underline decoration-dotted underline-offset-2 dark:text-violet-300"
+    " focus-visible:outline-2 focus-visible:outline-violet-500"
 )
+
+
+def packet_column(column: dict, prefix: str) -> dict:
+    """Turns a grid's packet-number column into links that open the page's inspector, without selecting the row."""
+    return {
+        **column,
+        "cellRenderer": PACKET_RENDERER,
+        "cellRendererParams": {"className": PACKET_LINK, "pickId": inspector_ids(prefix)["pick"]},
+        "headerTooltip": "Select a packet number to inspect the packet.",
+    }
+
 
 _CHIP = (
     "inline-flex min-w-7 items-center justify-center rounded-md border border-line bg-raised px-1.5 py-0.5 font-mono"
@@ -36,7 +51,7 @@ _PANEL = (
 
 def inspector_ids(prefix: str) -> dict[str, str]:
     """Returns the IDs of a page's inspector parts, each starting with the page's `prefix`."""
-    return {part: f"{prefix}-inspector-{part}" for part in ("panel", "title", "body", "close")}
+    return {part: f"{prefix}-inspector-{part}" for part in ("panel", "title", "body", "close", "pick")}
 
 
 def chip_type(prefix: str) -> str:
@@ -55,7 +70,12 @@ def inspector_panel(prefix: str) -> html.Aside:
         className="flex items-start justify-between gap-3 border-b border-line px-5 py-4",
     )
     return html.Aside(
-        [header, html.Div(id=ids["body"], className="flex-1 overflow-y-auto px-5 py-4")],
+        [
+            header,
+            html.Div(id=ids["body"], className="flex-1 overflow-y-auto px-5 py-4"),
+            # A grid's packet-number links write `{index, timestamp}` here.
+            dcc.Store(id=ids["pick"]),
+        ],
         id=ids["panel"],
         hidden=True,
         className=_PANEL,
@@ -151,20 +171,17 @@ def open_packet(client: ApiClient, capture_id: int, index: int) -> tuple[bool, h
     return False, _title(index, packet.get("protocol")), packet_view(packet)
 
 
-def clicked_packet(cell: dict | None) -> int | None:
-    """Reads the packet index from a grid's `cellClicked` on a packet number, or returns None for any other cell."""
-    if not cell or cell.get("colId") != PACKET_COLUMN:
-        return None
-    row_id = cell.get("rowId")
-    return int(row_id) if row_id is not None and str(row_id).lstrip("-").isdigit() else None
+def clicked_packet(pick: dict | None) -> int | None:
+    """Reads the packet index that a grid's packet-number link wrote to the pick store, or None when there's none."""
+    index = (pick or {}).get("index")
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
 
 
-def register_inspector(
-    app, client: ApiClient, prefix: str, grid: str | None = None, session_store: str | None = None
-) -> None:
-    """Wires a page's inspector: its chips and, when `grid` is set, a grid's packet numbers open it; Close closes it.
+def register_inspector(app, client: ApiClient, prefix: str, session_store: str | None = None) -> None:
+    """Wires a page's inspector: its chips and, with `session_store`, its grid's packet numbers open it.
 
-    A grid's packets come from the capture in `session_store`, a store whose data is `{capture_id, ...}`.
+    **Close** closes it. A grid's packets come from the capture in `session_store`, a store whose data is
+    `{capture_id, ...}`; its packet numbers come from `packet_column(column, prefix)`.
     """
     ids = inspector_ids(prefix)
     inputs = [
@@ -172,8 +189,8 @@ def register_inspector(
         Input(ids["close"], "n_clicks"),
     ]
     states = []
-    if grid is not None:
-        inputs.append(Input(grid, "cellClicked"))
+    if session_store is not None:
+        inputs.append(Input(ids["pick"], "data"))
         states.append(State(session_store, "data"))
 
     @app.callback(
@@ -189,9 +206,9 @@ def register_inspector(
         trigger = ctx.triggered_id
         if trigger == ids["close"]:
             return True, no_update, no_update
-        if grid is not None and trigger == grid:
-            cell, session = args[2], args[3]
-            index = clicked_packet(cell)
+        if trigger == ids["pick"]:
+            pick, session = args[2], args[3]
+            index = clicked_packet(pick)
             if index is None or not session:
                 return nothing
             return open_packet(client, session["capture_id"], index)

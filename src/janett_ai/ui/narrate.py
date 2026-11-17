@@ -7,7 +7,8 @@ import itertools
 import json
 
 from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
-from janett_ai.core.records import FIELDS, Protocol, fields_for
+from janett_ai.core.labels import FIELD_LABELS, field_label  # noqa: F401  (FIELD_LABELS: re-exported)
+from janett_ai.core.records import Protocol, fields_for
 
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
@@ -417,42 +418,8 @@ def compare_summary(row: dict) -> str:
 
 # Readable rules and packet columns
 
-_LABELS = {
-    "index": "#",
-    "src": "Sender",
-    "dst": "Destination",
-    "ts_ns": "Capture time (ns)",
-    "pdu_type": "PDU type",
-    "pdu_status": "PDU status",
-    "protocol_version": "Protocol version",
-    "exercise_id": "Exercise ID",
-    "protocol_family": "Protocol family",
-    "expected_family": "Expected family",
-    "length": "Declared length (bytes)",
-    "datagram_length": "Captured length (bytes)",
-    "status_lvc": "LVC",
-    "status_tei": "TEI",
-    "status_cei": "CEI",
-    "entity_site": "Site",
-    "entity_app": "App",
-    "entity_number": "Entity",
-}
-
-
-def _label(field: str) -> str:
-    """Returns a field's readable label; a field without one gets its name in sentence case."""
-    if field in _LABELS:
-        return _LABELS[field]
-    words = field.replace("_", " ")
-    return words[:1].upper() + words[1:]
-
-
-FIELD_LABELS: dict[str, str] = {name: _label(name) for name in FIELDS}
-
-
-def field_label(field: str) -> str:
-    """Returns a record field's readable label, as the packet grid's column header shows it."""
-    return _label(field)
+# The labels live in core, so the packet sections and the packet grid name fields alike.
+_label = field_label
 
 
 def _inline(field: str) -> str:

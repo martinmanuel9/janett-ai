@@ -14,8 +14,8 @@ from janett_ai.core.dis.codec import HEADER_LEN, decode_entity_state
 from janett_ai.core.dis.pdu_types import pdu_type
 from janett_ai.core.ipv6.csv_import import ipv6_csv_records
 from janett_ai.core.ipv6.packets import ipv6_packet, walk_extension_headers
+from janett_ai.core.labels import field_label
 from janett_ai.core.records import Protocol, to_record
-from janett_ai.ui.narrate import field_label
 
 _IPV6_HEADER_LEN = 40
 _ENTITY_STATE = 1
