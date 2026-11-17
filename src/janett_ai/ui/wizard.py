@@ -3,7 +3,8 @@
 The wizard state lives in the shell's session store `wizard`, so it survives page changes. It holds
 `{capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
 **Run** you're on), `source` (where the capture comes from), `hello_for` (the use case whose hello world
-the wizard created), and `run_status` and `run_error` (how the agent run went, which the AI page records). Every helper here is pure, except the banner's layout and wiring.
+the wizard created), and `run_status` and `run_error` (how the agent run went, which the AI page records).
+Every helper here is pure, except the banner's layout and wiring.
 """
 
 from urllib.parse import urlencode
@@ -171,8 +172,8 @@ _REASON_CHARS = 120
 
 def short_reason(error: str | None) -> str:
     """Returns the first line of a run's error, cut to a length that fits the banner."""
-    line = (error or "").strip().splitlines()[0].strip() if (error or "").strip() else "no details"
-    line = line.rstrip(".")
+    lines = (error or "").strip().splitlines()
+    line = lines[0].strip().rstrip(".") if lines else "no details"
     return line if len(line) <= _REASON_CHARS else line[: _REASON_CHARS - 1].rstrip() + "…"
 
 
