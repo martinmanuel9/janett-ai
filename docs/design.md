@@ -134,6 +134,7 @@ The use cases fall into seven groups:
   internet access without changes. Air-gapped sites aren't a requirement.
 - **D14. Storage.** SQLite with `sqlite-vec` on one Docker volume holds runs,
   rules, verdicts, and the spec index. There is no Postgres and no Kafka.
+  *Replaced in slice 6 by D58:* Postgres with `pgvector`.
 - **D15. Licensed files.** IEEE 1278.1-2012 and SISO-REF-010 mount as a
   read-only volume at run time. They never enter git or the image. Without
   them, the app runs on the seed rules alone.
@@ -376,7 +377,8 @@ app, and adds local vector search over the specifications.
   and its character offsets. Search combines keyword search (FTS5) and vector
   search (`sqlite-vec`) over the same passages with reciprocal rank fusion.
   Both indexes live in the app's SQLite file. Without embeddings, search
-  falls back to keywords alone.
+  falls back to keywords alone. *Amended in slice 6 by D61:* Postgres
+  full-text search and `pgvector` replace FTS5 and `sqlite-vec`.
 - **D55. Local embeddings.** Ollama's `bge-m3` embeds the passages by
   default. `JANETT_EMBED_MODEL` selects another model, such as
   `nomic-embed-text`. The index stores the model's name, so a new model
@@ -394,6 +396,131 @@ app, and adds local vector search over the specifications.
   separate worktree, a preview stack on port 18050 with the DIS PDF mounted,
   and a browser walkthrough before merging.
 
+### Slice 6: Postgres, RAG Knowledge, manual verdicts, and the AI Enabler
+
+Slice 6 moves storage to janett-ai's own Postgres with `pgvector`, imports
+dis-janett's standard requirements as RAG Knowledge, adds pass and fail to
+manual review, and makes the app follow the AI Enabler architecture diagram
+(`requirements/architecture.png`). It's built in this order: storage, import,
+manual verdicts, naming, and the architecture view.
+
+#### Storage
+
+- **D58. janett-ai's own Postgres.** A third Compose service, `db`, runs the
+  `supabase/postgres` image, pinned to `17.11.0.006`, the version dis-janett
+  runs. It's Postgres 17 with `pgvector`, not the rest of Supabase. It sits on
+  the Compose network with no published port, and its data lives on its own
+  named volume. Supabase Studio is an optional Compose profile, `studio`,
+  bound to `127.0.0.1`.
+- **D59. Everything moves.** All tables move to Postgres, and SQLite,
+  FTS5, and `sqlite-vec` leave the code. The API reaches the database through
+  `JANETT_DATABASE_URL` with `psycopg` 3. Numbered SQL migrations in the
+  package run at API startup and are recorded in a `schema_migrations` table.
+- **D60. Existing data.** A one-time command, `janett migrate-sqlite`, copies
+  captures, rules, runs, verdicts, explanations, manual reviews, agent runs
+  and steps, critiques, and skills from the SQLite file into Postgres, keeping
+  their IDs. It refuses to run into a database that already holds data. The
+  SQLite file stays on the volume as a backup. The spec index isn't copied;
+  it's rebuilt.
+- **D61. Search.** Passages get a generated `tsvector` with a GIN index and
+  an `embedding vector(1024)` with an HNSW index on cosine distance, as
+  dis-janett does. Reciprocal rank fusion and `bge-m3` stay as in D54 and
+  D55. Every vector row stores the name of the model that made it.
+- **D62. Tests.** `uv run pytest` starts one `supabase/postgres` container per
+  test session through `testcontainers`, and each test gets a fresh schema.
+  Nothing has to be started first, but Docker must be running.
+
+#### RAG Knowledge
+
+- **D63. Importing the standard requirements.**
+  `scripts/import-standard-requirements.sh` runs an export query inside
+  dis-janett's database container and pipes JSON lines into
+  `janett import-requirements` in the `api` container. The text never
+  touches disk outside janett-ai's database volume, and it never enters git
+  or the image. The import skips the 18 duplicates, which leaves 942. Each
+  keeps its ID (such as `1278.1-2012 §4.6.3 R10`), revision, text, context,
+  level (shall, should, may), dis-janett status, PDU types, fields in
+  dis-janett's names, and not-checkable flag. Running it again updates rows
+  by ID and revision. janett-ai doesn't depend on dis-janett after the
+  import.
+- **D64. Embeddings.** janett-ai embeds the imported requirements itself
+  with `bge-m3`, in the background, like the passages. It doesn't copy
+  dis-janett's vectors.
+- **D65. What they're for.** The imported requirements are reference
+  material, called **standard requirements**. They appear on the **RAG
+  Knowledge** page beside the spec passages, searchable and filterable by
+  level and status. The agent gets a `search_requirements` tool. A standard
+  requirement can't be checked on its own. Promoting one into a checkable
+  requirement, by mapping its fields to janett-ai's, is a later slice.
+- **D66. Related standard requirements.** Each requirement (use case) shows
+  its five closest standard requirements by vector similarity, on its card
+  and in the agent's brief. They're computed on request, not stored.
+
+#### Manual verdicts
+
+- **D67. Pass, fail, or not reviewed.** Every packet in a manual review is
+  **Pass**, **Fail**, or **Not reviewed**, the default. You select packets
+  and choose **Pass** or **Fail**. The grid gains a **Verdict** column.
+- **D68. Reasons.** A fail can't be added without a reason: free text, plus
+  an optional **Field** picker that lists the requirement's fields. A pass
+  takes an optional note.
+- **D69. Scoring.** Fails are scored against the planted faults as flags
+  were. A pass counts as correct when the packet has no planted fault.
+  **Compare** shows your reason beside the agent's for the same packet.
+  Existing flags become fails, with the note as the reason, or "No reason
+  recorded" when the note is empty.
+
+#### The AI Enabler
+
+- **D70. The diagram's names.** The app uses the names in
+  `requirements/architecture.png`, with its capitalization exactly:
+  - **AI Enabler** replaces "AI analysis".
+  - **Observer:** **Monitoring**, **RAG Knowledge**, and **Behavioral
+    Analysis Unit (BAU)**, which is the slice 5 observer.
+  - **Controller:** **Planning**, which is the slice 5 controller,
+    **Policies**, which holds the skills and the approved rules, and
+    **Execution**, which runs rules as code.
+  - The critic is shown as **Policy check** under **BAU**, because it
+    reviews observations after Execution.
+
+  Code identifiers such as `observe` and `decide` stay, so stored runs still
+  read correctly.
+- **D71. Sidebar.** A **JANETT Module** heading sits above Home, New check,
+  Captures, Manual review, and Compare. An **AI Enabler** heading sits above
+  **AI Enabler**, **RAG Knowledge**, and **Policies**. **Policies** merges the
+  Skills and Rules pages into one page with **Skills** and **Rules** tabs.
+- **D72. The run follows the diagram.** Each round of an agent run is the
+  diagram's loop: **Monitoring** summarizes the capture, **RAG Knowledge**
+  retrieves passages and standard requirements, **BAU** states what it
+  expects to see, **Planning** drafts rules from that brief, **Policies**
+  checks each one in code before it runs (the skill's allowed rule kinds and
+  fields, and a verified citation), **Execution** runs them, and
+  **BAU** reviews the verdicts. The Controller then decides to accept,
+  revise, re-run the observer, or stop, as in D47. This adds about one model
+  call per round. D47's roles, D48's limits, and D49's budgets still hold.
+- **D73. Component tags.** Every agent step stores its component. Older
+  runs get one from their step kind, so they still draw.
+- **D74. The architecture view.** A new `ArchitectureCanvas` component draws
+  the diagram on the AI Enabler run page and on Home, in place of the
+  slice 3 row of stages. A **JANETT Module** box on the left lists all six
+  services. The four janett-ai doesn't build (Data Management Service, Data
+  Logger Service, Event Alert Service, and Inter Protocol Transformation
+  Service) are greyed and tagged **Not built**. The dashed **Observer** and
+  **Controller** boxes hold their three components, linked as in the
+  diagram. During a run, the active component glows and a beam runs along
+  the arrow it came from. Each finished component shows a count, such as
+  "RAG Knowledge · 6 lookups". Selecting a component filters the step list
+  to its steps.
+- **D75. The diagram in the repo.** `requirements/architecture.png` is
+  committed. `docs/architecture/ai-enabler.md` is its Mermaid version, with
+  all six JANETT Module services and the four not built marked so.
+  `containers.md` gains the `db` service, and `data-model.md` follows the new
+  schema.
+- **D76. Delivery.** One plan, one `/codex-review` round on `PLAN.md`, then
+  subagents in a worktree. A preview stack on port 18050 runs with its own
+  project, image, and database volume, and the DIS PDF mounted. A browser
+  walkthrough comes before the merge, which happens only when you ask.
+
 ## Out of scope for v1
 
 - Live UDP capture.
@@ -405,6 +532,8 @@ app, and adds local vector search over the specifications.
 - An observer that changes verdicts. The observer only explains and
   disputes.
 - PDF reports.
+- Checking a standard requirement on its own, before it's promoted.
+- Hosted Supabase, and Supabase's Auth, REST, Storage, and Kong services.
 - User accounts.
 - Air-gapped deployment.
 - Reading JANETT result files.
