@@ -13,6 +13,7 @@ from typing import Literal
 
 from pypdf import PdfReader
 
+from janett_ai.core.chunks import index_chunks
 from janett_ai.core.store import Store
 
 _META_KEY = "spec_sha256"
@@ -35,10 +36,13 @@ def index_pdf(store: Store, path: Path) -> int:
     """Indexes one row per page and returns the page count. Skips the rewrite when the file is unchanged."""
     digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     if store.get_meta(_META_KEY) == digest and (count := store.spec_page_count("dis")):
+        if not store.chunk_count("dis"):
+            index_chunks(store, "dis")
         return count
     reader = PdfReader(str(path))
     pages = [(i, page.extract_text() or "") for i, page in enumerate(reader.pages, start=1)]
     store.replace_spec_pages(pages, "dis")
+    index_chunks(store, "dis")
     store.set_meta(_META_KEY, digest)
     return len(pages)
 
@@ -63,9 +67,12 @@ def index_rfcs(store: Store) -> int:
     texts = {name: root.joinpath(name).read_text(encoding="utf-8") for name in _RFCS}
     digest = hashlib.sha256("".join(texts[name] for name in _RFCS).encode()).hexdigest()
     if store.get_meta(_RFC_META_KEY) == digest and (count := store.spec_page_count("ipv6")):
+        if not store.chunk_count("ipv6"):
+            index_chunks(store, "ipv6")
         return count
     rows = [row for name in _RFCS for row in _rfc_sections(name.removeprefix("rfc").removesuffix(".txt"), texts[name])]
     store.replace_spec_pages(rows, "ipv6")
+    index_chunks(store, "ipv6")
     store.set_meta(_RFC_META_KEY, digest)
     return len(rows)
 

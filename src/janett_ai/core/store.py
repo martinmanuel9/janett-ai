@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from janett_ai.core.chunks import Chunk
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.records import Protocol
@@ -126,6 +127,17 @@ CREATE TABLE IF NOT EXISTS agent_steps (
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS spec_pages USING fts5(page UNINDEXED, corpus UNINDEXED, text);
+CREATE TABLE IF NOT EXISTS spec_chunks (
+    corpus TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    page TEXT NOT NULL,
+    passage INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    end_ INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (corpus, chunk_id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(corpus UNINDEXED, chunk_id UNINDEXED, text);
 """
 )
 
@@ -306,6 +318,69 @@ class Store:
         """Returns the number of indexed pages in `corpus`."""
         with self._lock:
             row = self._conn.execute("SELECT count(*) FROM spec_pages WHERE corpus = ?", (corpus,)).fetchone()
+        return int(row[0])
+
+    def spec_pages(self, corpus: str) -> list[int | str]:
+        """Returns the page labels of `corpus` in indexed order."""
+        with self._lock:
+            rows = self._conn.execute("SELECT page FROM spec_pages WHERE corpus = ? ORDER BY rowid", (corpus,))
+            return [_page_label(corpus, r["page"]) for r in rows.fetchall()]
+
+    def spec_page(self, corpus: str, page: int | str) -> str | None:
+        """Returns the full text of one page or section, or None when it isn't indexed."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text FROM spec_pages WHERE corpus = ? AND page = ?", (corpus, str(page))
+            ).fetchone()
+        return None if row is None else row["text"]
+
+    # Spec passages
+
+    def replace_chunks(self, corpus: str, chunks: list[Chunk]) -> None:
+        """Replaces the stored passages of one `corpus` with `chunks`."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM spec_chunks WHERE corpus = ?", (corpus,))
+            self._conn.execute("DELETE FROM chunk_fts WHERE corpus = ?", (corpus,))
+            self._conn.executemany(
+                "INSERT INTO spec_chunks (corpus, chunk_id, page, passage, start, end_, text) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(c.corpus, c.chunk_id, str(c.page), c.passage, c.start, c.end, c.text) for c in chunks],
+            )
+            self._conn.executemany(
+                "INSERT INTO chunk_fts (corpus, chunk_id, text) VALUES (?, ?, ?)",
+                [(c.corpus, c.chunk_id, c.text) for c in chunks],
+            )
+
+    def chunk(self, corpus: str, chunk_id: str) -> Chunk | None:
+        """Returns one passage, or None when `chunk_id` isn't stored."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM spec_chunks WHERE corpus = ? AND chunk_id = ?", (corpus, chunk_id)
+            ).fetchone()
+        return None if row is None else _to_chunk(row)
+
+    def chunks_on_page(self, corpus: str, page: int | str) -> list[Chunk]:
+        """Returns the passages of one page or section in order."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM spec_chunks WHERE corpus = ? AND page = ? ORDER BY passage", (corpus, str(page))
+            ).fetchall()
+        return [_to_chunk(r) for r in rows]
+
+    def search_chunks_fts(self, match: str, k: int, corpus: str) -> list[Chunk]:
+        """Returns up to `k` passages of `corpus` for an FTS5 `match` expression, best `bm25` first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.* FROM chunk_fts f JOIN spec_chunks c ON c.corpus = f.corpus AND c.chunk_id = f.chunk_id "
+                "WHERE chunk_fts MATCH ? AND f.corpus = ? ORDER BY bm25(chunk_fts) LIMIT ?",
+                (match, corpus, k),
+            ).fetchall()
+        return [_to_chunk(r) for r in rows]
+
+    def chunk_count(self, corpus: str) -> int:
+        """Returns the number of stored passages in `corpus`."""
+        with self._lock:
+            row = self._conn.execute("SELECT count(*) FROM spec_chunks WHERE corpus = ?", (corpus,)).fetchone()
         return int(row[0])
 
     # Captures
@@ -753,6 +828,22 @@ class Store:
                 (rule_id, version),
             ).fetchall()
         return [{"verdict": r["verdict"], "remarks": json.loads(r["remarks"])} for r in rows]
+
+
+def _page_label(corpus: str, page: str) -> int | str:
+    return int(page) if corpus == "dis" else page
+
+
+def _to_chunk(row: sqlite3.Row) -> Chunk:
+    return Chunk(
+        row["corpus"],
+        row["chunk_id"],
+        _page_label(row["corpus"], row["page"]),
+        row["passage"],
+        row["start"],
+        row["end_"],
+        row["text"],
+    )
 
 
 def _planted(text: str | None) -> list[PlantedFault] | None:
