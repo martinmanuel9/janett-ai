@@ -291,12 +291,47 @@ def test_agent_run_round_trip(store):
     assert run["finished"] is not None
     assert run["findings"] == [finding.model_dump()]
     assert run["steps"] == [
-        {"step": 1, "kind": "model", "content": {"text": "hi"}},
-        {"step": 2, "kind": "tool", "content": {"name": "finish"}},
+        {"step": 1, "kind": "model", "content": {"text": "hi"}, "role": "controller", "round": 1},
+        {"step": 2, "kind": "tool", "content": {"name": "finish"}, "role": "controller", "round": 1},
     ]
     assert store.running_agent_run() is None
     with pytest.raises(KeyError):
         store.agent_run(999)
+
+
+def test_agent_run_keeps_settings_and_step_roles(store):
+    capture_id = store.add_capture("c.pcap", b"x", None)
+    run_id = store.add_agent_run(
+        capture_id, "UC1.4", "header-identification", 1, "fake:m", False, observer_budget=5, rounds=3, critic_model="c"
+    )
+    store.add_agent_step(run_id, "observation", {"packet": 4}, role="observer", round=2)
+    run = store.agent_run(run_id)
+    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (5, 3, "c")
+    assert [(s["kind"], s["role"], s["round"]) for s in run["steps"]] == [("observation", "observer", 2)]
+    default = store.agent_run(_agent_run(store, capture_id))
+    assert (default["observer_budget"], default["rounds"], default["critic_model"]) == (20, 1, None)
+
+
+def test_slice_4_agent_runs_gain_settings_and_step_roles(tmp_path):
+    path = tmp_path / "old.db"
+    store = Store(path)
+    run_id = _agent_run(store)
+    store.add_agent_step(run_id, "model", {"text": "hi"})
+    store.close()
+    with sqlite3.connect(path) as conn:
+        for table, column in [
+            ("agent_steps", "role"),
+            ("agent_steps", "round"),
+            ("agent_runs", "observer_budget"),
+            ("agent_runs", "rounds"),
+            ("agent_runs", "critic_model"),
+        ]:
+            conn.execute(f'ALTER TABLE {table} DROP COLUMN "{column}"')
+    store = Store(path)
+    run = store.agent_run(run_id)
+    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (20, 1, None)
+    assert [(s["role"], s["round"]) for s in run["steps"]] == [("controller", 1)]
+    store.close()
 
 
 def test_agent_runs_newest_first(store):

@@ -17,7 +17,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
 from janett_ai import llm
-from janett_ai.core.agent.loop import AgentResult, run_agent
+from janett_ai.core.agent.loop import AgentResult
+from janett_ai.core.agent.roles import RunSettings, run_roles
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.citations import page_label, resolve, rule_citations
@@ -66,10 +67,15 @@ class SkillRequest(BaseModel):
 
 
 class AgentRunRequest(BaseModel):
+    """`critic` is `auto` for the default critic of `model`, `none` for no critic, or a model ID."""
+
     capture_id: int
     requirement_id: str
     model: str
     think: bool = False
+    observer_budget: int = Field(20, ge=0, le=50)
+    rounds: int = Field(1, ge=1, le=3)
+    critic: str = "auto"
 
 
 class ManualReviewRequest(BaseModel):
@@ -617,15 +623,24 @@ def create_app(
         """Lists the models that agent runs accept, as `{id, label, default}`."""
         return models()
 
-    def finish_agent(run_id: int, provider: ChatProvider, ctx: AgentContext, think: bool) -> None:
+    def finish_agent(
+        run_id: int,
+        provider: ChatProvider,
+        critic: ChatProvider | None,
+        ctx: AgentContext,
+        settings: RunSettings,
+        think: bool,
+    ) -> None:
         stop = stop_events[run_id]
         start = time.monotonic()
         result = AgentResult(status="failed", error="the run ended without a result")
         try:
-            result = run_agent(
+            result = run_roles(
                 provider,
+                critic,
                 ctx,
-                record=lambda kind, content: store.add_agent_step(run_id, kind, content),
+                settings,
+                record=lambda kind, content, role, round: store.add_agent_step(run_id, kind, content, role, round),
                 stop_requested=stop.is_set,
                 think=think,
             )
@@ -650,8 +665,9 @@ def create_app(
         """Starts an agent run in the background and returns `{id}`.
 
         Returns 404 for an unknown capture or requirement, 422 when no approved
-        skill covers the requirement or the model is unknown, 409 while
+        skill covers the requirement or the model or critic is unknown, 409 while
         another agent run is running, and 500 when the run's thread can't start.
+        An `auto` critic is `llm.default_critic` of the model, or none when that model isn't offered.
         """
         capture = get_capture(body.capture_id)
         req = requirement(body.requirement_id)
@@ -665,12 +681,24 @@ def create_app(
         if found is None:
             raise HTTPException(422, f"No approved skill covers {req.id}.")
         skill, skill_version = found
-        if body.model not in {m["id"] for m in models()}:
+        offered = {m["id"] for m in models()}
+        if body.model not in offered:
             raise HTTPException(422, f"Unknown model {body.model}.")
+        if body.critic == "none":
+            critic_model = None
+        elif body.critic == "auto":
+            critic_model = llm.default_critic(body.model)
+            critic_model = critic_model if critic_model in offered else None
+        elif body.critic in offered:
+            critic_model = body.critic
+        else:
+            raise HTTPException(422, f"Unknown critic model {body.critic}.")
         try:
             provider = chat_provider(body.model)
+            critic = None if critic_model is None else chat_provider(critic_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        settings = RunSettings(observer_budget=body.observer_budget, rounds=body.rounds)
         records, non_dis = records_of(capture)
         ctx = AgentContext(
             store=store,
@@ -686,11 +714,24 @@ def create_app(
             running = store.running_agent_run()
             if running is not None:
                 raise HTTPException(409, f"Agent run {running} is still running.")
-            run_id = store.add_agent_run(body.capture_id, req.id, skill.name, skill_version, body.model, body.think)
+            run_id = store.add_agent_run(
+                body.capture_id,
+                req.id,
+                skill.name,
+                skill_version,
+                body.model,
+                body.think,
+                observer_budget=body.observer_budget,
+                rounds=body.rounds,
+                critic_model=critic_model,
+            )
             stop_events[run_id] = threading.Event()
         try:
             threading.Thread(
-                target=finish_agent, args=(run_id, provider, ctx, body.think), name=f"agent-run-{run_id}", daemon=True
+                target=finish_agent,
+                args=(run_id, provider, critic, ctx, settings, body.think),
+                name=f"agent-run-{run_id}",
+                daemon=True,
             ).start()
         except Exception as exc:
             _log.exception("could not start agent run %s", run_id)
@@ -717,6 +758,8 @@ def create_app(
         """Returns an agent run with its steps, a `score` (null while running or without planted faults), and `proposed`.
 
         `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status and `resolved_citations`.
+        `observations` holds the latest observation for each round, packet, and rule, and `decisions` the controller's
+        decisions in order. The run's settings are `observer_budget`, `rounds`, and `critic_model`.
         """
         run = get_agent_run(run_id)
         info = get_info(run["capture_id"])
@@ -742,7 +785,20 @@ def create_app(
             for r in store.rules()
             if (r.id, r.version) in named
         ]
-        return {**run, "score": None if scored is None else [s.model_dump() for s in scored], "proposed": proposed}
+        latest: dict[tuple, dict] = {}
+        for step in run["steps"]:
+            if step["kind"] == "observation":
+                obs = step["content"]
+                latest[(obs["round"], obs["packet"], obs["rule_id"])] = obs
+        observations = [latest[key] for key in sorted(latest)]
+        decisions = [step["content"] for step in run["steps"] if step["kind"] == "decision"]
+        return {
+            **run,
+            "score": None if scored is None else [s.model_dump() for s in scored],
+            "proposed": proposed,
+            "observations": observations,
+            "decisions": decisions,
+        }
 
     @app.get("/captures/{capture_id}/agent-runs")
     def list_agent_runs(capture_id: int) -> list[dict]:

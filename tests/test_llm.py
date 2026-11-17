@@ -454,8 +454,9 @@ def test_available_models_hides_claude_without_key():
     assert models == [
         {"id": "ollama:ornith-1.5:35b", "label": "Ornith 1.5 35B (local)", "default": True},
         {"id": "ollama:ornith-1.5:9b", "label": "Ornith 1.5 9B (local)", "default": False},
+        {"id": "ollama:qwen3.6:latest", "label": "Qwen 3.6 36B (local)", "default": False},
     ]
-    assert len(available_models({"ANTHROPIC_API_KEY": ""})) == 2
+    assert len(available_models({"ANTHROPIC_API_KEY": ""})) == 3
 
 
 def test_available_models_shows_claude_with_key():
@@ -486,7 +487,7 @@ def test_available_models_offers_the_scripted_demo_only_when_enabled():
     assert all(m["id"] != "scripted:demo" for m in available_models({"JANETT_SCRIPTED_MODEL": "0"}))
     models = available_models({"JANETT_SCRIPTED_MODEL": "1"})
     assert models[0] == {"id": "scripted:demo", "label": "Scripted demo (no model)", "default": True}
-    assert [m["default"] for m in models[1:]] == [False, False]
+    assert [m["default"] for m in models[1:]] == [False, False, False]
 
 
 def test_chat_provider_builds_the_scripted_demo():

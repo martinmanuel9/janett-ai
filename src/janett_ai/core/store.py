@@ -148,7 +148,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(corpus UNINDEXED, chunk_
 _log = logging.getLogger(__name__)
 _CORPUS = re.compile(r"[a-z0-9_]+")
 
-# Columns that slice 4 added; a database from slice 3 lacks them.
+# Columns that slices 4 and 5 added; an older database lacks them.
 _ADDED_COLUMNS = (
     ("captures", "protocol", "TEXT NOT NULL DEFAULT 'dis'"),
     ("captures", "format", "TEXT NOT NULL DEFAULT 'pcap'"),
@@ -157,6 +157,12 @@ _ADDED_COLUMNS = (
     # The listing reads these instead of parsing each capture. NULL packets means not counted yet.
     ("captures", "packets", "INTEGER"),
     ("captures", "fault_kinds", "TEXT"),
+    # Slice 5: agent run settings, and each step's role and controller round.
+    ("agent_runs", "observer_budget", "INTEGER NOT NULL DEFAULT 20"),
+    ("agent_runs", "rounds", "INTEGER NOT NULL DEFAULT 1"),
+    ("agent_runs", "critic_model", "TEXT"),
+    ("agent_steps", "role", "TEXT NOT NULL DEFAULT 'controller'"),
+    ("agent_steps", "round", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 # Each status's only allowed next status. `retired` is terminal.
@@ -220,7 +226,7 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = ON")
 
     def _add_columns(self) -> None:
-        """Adds each slice 4 column that an older database lacks."""
+        """Adds each column from `_ADDED_COLUMNS` that an older database lacks."""
         for table, column, ddl in _ADDED_COLUMNS:
             if column not in {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
@@ -761,25 +767,47 @@ class Store:
     # Agent runs
 
     def add_agent_run(
-        self, capture_id: int, requirement_id: str, skill_name: str, skill_version: int, model: str, think: bool
+        self,
+        capture_id: int,
+        requirement_id: str,
+        skill_name: str,
+        skill_version: int,
+        model: str,
+        think: bool,
+        observer_budget: int = 20,
+        rounds: int = 1,
+        critic_model: str | None = None,
     ) -> int:
         """Stores a new agent run with status `running` and returns its ID."""
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO agent_runs (capture_id, requirement_id, skill_name, skill_version, model, think, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'running')",
-                (capture_id, requirement_id, skill_name, skill_version, model, int(think)),
+                "INSERT INTO agent_runs (capture_id, requirement_id, skill_name, skill_version, model, think, status, "
+                "observer_budget, rounds, critic_model) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+                (
+                    capture_id,
+                    requirement_id,
+                    skill_name,
+                    skill_version,
+                    model,
+                    int(think),
+                    observer_budget,
+                    rounds,
+                    critic_model,
+                ),
             )
         return int(cur.lastrowid)  # type: ignore[arg-type]
 
-    def add_agent_step(self, run_id: int, kind: str, content: dict) -> int:
-        """Appends one step to an agent run's trace and returns its number, starting at 1."""
+    def add_agent_step(self, run_id: int, kind: str, content: dict, role: str = "controller", round: int = 1) -> int:
+        """Appends one step to an agent run's trace and returns its number, starting at 1.
+
+        `role` is the agent role that took the step, and `round` is the controller round it belongs to.
+        """
         with self._lock, self._conn:
             row = self._conn.execute("SELECT max(step) FROM agent_steps WHERE run_id = ?", (run_id,)).fetchone()
             step = (row[0] or 0) + 1
             self._conn.execute(
-                "INSERT INTO agent_steps (run_id, step, kind, content) VALUES (?, ?, ?, ?)",
-                (run_id, step, kind, json.dumps(content)),
+                'INSERT INTO agent_steps (run_id, step, kind, content, role, "round") VALUES (?, ?, ?, ?, ?, ?)',
+                (run_id, step, kind, json.dumps(content), role, round),
             )
         return step
 
@@ -801,9 +829,18 @@ class Store:
             if head is None:
                 raise KeyError(f"no agent run {run_id}")
             rows = self._conn.execute(
-                "SELECT step, kind, content FROM agent_steps WHERE run_id = ? ORDER BY step", (run_id,)
+                'SELECT step, kind, content, role, "round" FROM agent_steps WHERE run_id = ? ORDER BY step', (run_id,)
             ).fetchall()
-        steps = [{"step": r["step"], "kind": r["kind"], "content": json.loads(r["content"])} for r in rows]
+        steps = [
+            {
+                "step": r["step"],
+                "kind": r["kind"],
+                "content": json.loads(r["content"]),
+                "role": r["role"],
+                "round": r["round"],
+            }
+            for r in rows
+        ]
         return {**_agent_run_row(head), "steps": steps}
 
     def agent_runs(self, capture_id: int | None = None, limit: int | None = None) -> list[dict]:

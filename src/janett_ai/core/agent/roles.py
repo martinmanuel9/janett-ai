@@ -1,0 +1,555 @@
+"""The observer, the critic, and the controller's rounds around the agent loop.
+
+The controller is the agent loop in `loop.py`. After each of its rounds, the observer reviews packets one at a time
+against the rules the controller trial-ran, the critic upholds or challenges those observations, and the controller
+decides what happens next. Observations explain verdicts. They never change a verdict, a finding, or a score (D48).
+"""
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel
+
+from janett_ai.core.agent.loop import PROTOCOL_NAMES, START_MESSAGE, TIME_LIMIT_S, AgentResult, run_agent
+from janett_ai.core.agent.loop import _parse_arguments as parse_arguments
+from janett_ai.core.agent.tools import AgentContext
+from janett_ai.core.chunks import Chunk
+from janett_ai.core.citations import ResolvedCitation, cite_chunk
+from janett_ai.core.provider import ChatProvider, ProviderError, ToolSpec
+from janett_ai.core.rules.evaluate import referenced_fields
+from janett_ai.core.rules.model import Rule, Verdict
+from janett_ai.core.score import Finding
+from janett_ai.core.search import search_passages
+
+OBSERVER_PASSAGES = 4
+NO_TRIAL = "No rule was trial-run, so there was nothing to observe."
+NO_DECISION = "The controller gave no valid decision."
+NO_OBSERVATION = "The observer gave no observation."
+STOPPED = "stopped by the user"
+TIME_UP = "time limit reached"
+
+Record = Callable[[str, dict, str, int], None]
+
+
+class RunSettings(BaseModel):
+    """How much work an agent run may do. `time_limit_s` covers the whole run."""
+
+    observer_budget: int = 20
+    rounds: int = 1
+    time_limit_s: float = 900
+
+
+class Critique(BaseModel):
+    stance: Literal["uphold", "challenge"]
+    reason: str
+    citations: list[ResolvedCitation] = []
+
+
+class Observation(BaseModel):
+    """The observer's review of one rule's verdict on one packet.
+
+    `outcome` is the rule's verdict on the packet. `initial` holds the first answer when a challenge revised it.
+    """
+
+    round: int
+    packet: int
+    rule_id: str
+    rule_version: int
+    outcome: Literal["fail", "pass", "not_evaluated"]
+    assessment: Literal["agree", "dispute", "unsupported", "error"]
+    explanation: str
+    citations: list[ResolvedCitation] = []
+    fields: list[str] = []
+    initial: dict | None = None
+    critique: Critique | None = None
+
+
+class Decision(BaseModel):
+    """The controller's choice after a round. `final` is true when the run ends here."""
+
+    round: int
+    action: Literal["accept", "revise_rule", "rerun_observer", "stop"]
+    reason: str
+    final: bool
+
+
+_CITATIONS = {
+    "type": "array",
+    "description": "Passages that back your answer. Each names a chunk_id from the prompt and a quote copied exactly.",
+    "items": {
+        "type": "object",
+        "properties": {"chunk_id": {"type": "string"}, "quote": {"type": "string"}},
+        "required": ["chunk_id", "quote"],
+    },
+}
+
+OBSERVE = ToolSpec(
+    name="observe",
+    description="Report your review of the packet: agree with the rule's verdict or dispute it.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "assessment": {"type": "string", "enum": ["agree", "dispute"]},
+            "explanation": {"type": "string", "description": "One or two sentences."},
+            "citations": _CITATIONS,
+            "fields": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The record fields your answer relies on.",
+            },
+        },
+        "required": ["assessment", "explanation", "citations", "fields"],
+    },
+)
+CRITIQUE = ToolSpec(
+    name="critique",
+    description="Uphold the observation, or challenge it with a reason.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "stance": {"type": "string", "enum": ["uphold", "challenge"]},
+            "reason": {"type": "string", "description": "One or two sentences."},
+            "citations": _CITATIONS,
+        },
+        "required": ["stance", "reason"],
+    },
+)
+DECIDE = ToolSpec(
+    name="decide",
+    description="Decide what happens after this round, with a reason.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["accept", "revise_rule", "rerun_observer", "stop"]},
+            "reason": {"type": "string", "description": "One or two sentences."},
+        },
+        "required": ["action", "reason"],
+    },
+)
+
+OBSERVER_SYSTEM = """You are a {protocol} conformance observer.
+A deterministic rule already decided each packet's verdict. You review one packet and say whether you agree with
+the rule's verdict on it or dispute it. Your answer explains the verdict; it never changes it.
+Back your answer with the passages in the prompt: cite a chunk_id and copy the quote exactly.
+Name only record fields that the packet has.
+Call `observe` with your answer."""
+
+CRITIC_SYSTEM = """You are a {protocol} conformance critic.
+An observer reviewed one packet against a rule's verdict. Check the observation against the packet record and the
+passages in the prompt. Uphold it when they support it. Challenge it, with a reason, when they don't.
+Call `critique` with your answer."""
+
+DECIDE_SYSTEM = """You are the controller of a {protocol} conformance check.
+You trial-ran rules, and an observer reviewed packets against their verdicts. Decide what happens next:
+- accept: the findings stand, and the run ends.
+- revise_rule: revise the rule in a new round, and the observer reviews again.
+- rerun_observer: the observer reviews the disputed packets again.
+- stop: end the run.
+Call `decide` with the action and a reason."""
+
+
+@dataclass
+class _Target:
+    """A rule's latest trial verdict and the passages the observer reviews it with."""
+
+    rule: Rule
+    verdict: Verdict
+    passages: list[Chunk]
+
+
+def pick_packets(records: list[dict], flagged: list[int], budget: int) -> list[int]:
+    """Picks up to `budget` packets: the flagged ones first, in index order, then evenly spaced unflagged ones."""
+    if budget <= 0:
+        return []
+    flagged_set = set(flagged)
+    picked = sorted(flagged_set)[:budget]
+    remaining = budget - len(picked)
+    unflagged = [r["index"] for r in records if r["index"] not in flagged_set]
+    if remaining >= len(unflagged):
+        return picked + unflagged
+    return picked + [unflagged[i * len(unflagged) // remaining] for i in range(remaining)]
+
+
+def run_roles(
+    controller: ChatProvider,
+    critic: ChatProvider | None,
+    ctx: AgentContext,
+    settings: RunSettings,
+    record: Record,
+    stop_requested: Callable[[], bool] = lambda: False,
+    think: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+) -> AgentResult:
+    """Runs controller rounds, each followed by the observer, the critic, and the controller's decision.
+
+    `record(kind, content, role, round)` stores each step. The findings come from the last controller loop that
+    called `finish`; observations never edit them.
+    """
+    start = clock()
+    findings: list[Finding] = []
+    summary = ""
+    disputed: list[Observation] = []
+    decision: Decision | None = None
+
+    def halted() -> str | None:
+        if stop_requested():
+            return STOPPED
+        if clock() - start > settings.time_limit_s:
+            return TIME_UP
+        return None
+
+    def end(status: Literal["done", "failed", "stopped"], error: str | None = None) -> AgentResult:
+        return AgentResult(status=status, findings=findings, summary=summary, error=error)
+
+    for round_ in range(1, settings.rounds + 1):
+        if decision is None or decision.action == "revise_rule":
+            ctx.findings = None
+            result = run_agent(
+                controller,
+                ctx,
+                record=lambda kind, content, r=round_: record(kind, content, "controller", r),
+                stop_requested=stop_requested,
+                time_limit_s=min(TIME_LIMIT_S, settings.time_limit_s - (clock() - start)),
+                think=think,
+                clock=clock,
+                start_message=START_MESSAGE if decision is None else _revise_message(round_, disputed, decision),
+            )
+            if ctx.findings is not None:
+                findings, summary = ctx.findings, ctx.summary
+            if result.status != "done":
+                return end(result.status, result.error)
+            if not ctx.trials:
+                stop = Decision(round=round_, action="stop", reason=NO_TRIAL, final=True)
+                record("decision", stop.model_dump(mode="json"), "controller", round_)
+                return end("done")
+        flagged = {p for f in findings for p in f.packets}
+        if decision is None or decision.action == "revise_rule":
+            packets = pick_packets(ctx.records, list(flagged), settings.observer_budget)
+        else:  # rerun_observer reviews the disputed packets again
+            packets = sorted({o.packet for o in disputed})
+        observations, halt = _run_observer(
+            controller, critic, ctx, findings, packets, flagged, round_, record, halted, think
+        )
+        if halt is None:
+            halt = halted()
+        if halt is not None:
+            return end("stopped", halt)
+        disputed = [o for o in observations if o.assessment == "dispute"]
+        decision = _decide(controller, ctx, round_, settings.rounds, findings, observations, think)
+        record("decision", decision.model_dump(mode="json"), "controller", round_)
+        if decision.final:
+            break
+    return end("done")
+
+
+# The observer and the critic
+
+
+def _run_observer(
+    provider: ChatProvider,
+    critic: ChatProvider | None,
+    ctx: AgentContext,
+    findings: list[Finding],
+    packets: list[int],
+    flagged: set[int],
+    round_: int,
+    record: Record,
+    halted: Callable[[], str | None],
+    think: bool,
+) -> tuple[list[Observation], str | None]:
+    """Reviews each packet against each target rule. Returns the observations, and why it halted early, if it did."""
+    if not packets:
+        return [], None
+    targets = _targets(ctx, findings)
+    by_index = {r["index"]: r for r in ctx.records}
+    observations: list[Observation] = []
+    for packet in packets:
+        rec = by_index.get(packet)
+        if rec is None:
+            continue
+        for target in targets:
+            halt = halted()
+            if halt is not None:
+                return observations, halt
+            obs = _observe(provider, ctx, target, rec, round_, think)
+            if critic is not None and obs.assessment != "error" and (obs.assessment == "dispute" or packet in flagged):
+                obs = _criticize(provider, critic, ctx, target, rec, obs, think)
+            record("observation", obs.model_dump(mode="json"), "observer", round_)
+            observations.append(obs)
+    return observations, None
+
+
+def _targets(ctx: AgentContext, findings: list[Finding]) -> list[_Target]:
+    """The rules behind the findings, or every trial-run rule when there are none, with their latest trials."""
+    if findings:
+        rule_ids = [f.rule_id for f in findings if f.rule_id]
+    else:
+        rule_ids = [rule_id for rule_id, _ in ctx.trials]
+    targets = []
+    for rule_id in dict.fromkeys(rule_ids):
+        found = _latest_trial(ctx, rule_id)
+        if found is not None:
+            rule, verdict = found
+            query = f"{ctx.requirement.title} {rule.title}"
+            passages = search_passages(ctx.store, ctx.embedder, query, ctx.corpus, OBSERVER_PASSAGES)
+            targets.append(_Target(rule, verdict, passages))
+    return targets
+
+
+def _latest_trial(ctx: AgentContext, rule_id: str) -> tuple[Rule, Verdict] | None:
+    versions = [version for rid, version in ctx.trials if rid == rule_id]
+    if not versions:
+        return None
+    version = max(versions)
+    rule = ctx.proposed.get(rule_id)
+    if rule is None or rule.version != version:
+        rule = next(r for r in ctx.store.rules() if (r.id, r.version) == (rule_id, version))
+    return rule, ctx.trials[(rule_id, version)]
+
+
+def _outcome(target: _Target, rec: dict) -> Literal["fail", "pass", "not_evaluated"]:
+    if rec["index"] in target.verdict.packets:
+        return "fail"
+    if any(rec.get(name) is None for name in referenced_fields(target.rule)):
+        return "not_evaluated"
+    return "pass"
+
+
+def _packet_prompt(ctx: AgentContext, target: _Target, rec: dict) -> str:
+    req, rule = ctx.requirement, target.rule
+    fields = "\n".join(f"- {name}: {json.dumps(value, default=str)}" for name, value in rec.items())
+    passages = "\n".join(f"[{c.chunk_id}] {' '.join(c.text.split())}" for c in target.passages)
+    return (
+        f"Requirement {req.id}: {req.title}\n{req.text}\n\n"
+        f"Rule {rule.id} v{rule.version}: {rule.title}\n"
+        f"Kind {rule.kind}, parameters {json.dumps(rule.params.model_dump())}\n"
+        f"Trial result: {target.verdict.detail}\n\n"
+        f"Packet {rec['index']}. The rule's verdict on this packet: {_outcome(target, rec)}.\n"
+        f"Record fields:\n{fields}\n\n"
+        f"Passages:\n{passages or '(Search found no passages, so nothing can be cited.)'}"
+    )
+
+
+def _observe(
+    provider: ChatProvider, ctx: AgentContext, target: _Target, rec: dict, round_: int, think: bool, extra: str = ""
+) -> Observation:
+    system = OBSERVER_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+    answer = _ask(provider, system, _packet_prompt(ctx, target, rec) + extra, OBSERVE, _observe_problem, think)
+    base = {
+        "round": round_,
+        "packet": rec["index"],
+        "rule_id": target.rule.id,
+        "rule_version": target.rule.version,
+        "outcome": _outcome(target, rec),
+    }
+    if isinstance(answer, str):
+        return Observation(**base, assessment="error", explanation=f"{NO_OBSERVATION} {answer}")
+    raw = answer.get("citations") or []
+    citations = [cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw]
+    fields = answer.get("fields") or []
+    assessment, explanation = answer["assessment"], answer.get("explanation", "")
+    problem = _support_problem(target, rec, [c["chunk_id"] for c in raw], citations, fields)
+    if problem is not None:
+        assessment = "unsupported"
+        explanation = f"{problem} The observer wrote: {explanation}" if explanation else problem
+    return Observation(**base, assessment=assessment, explanation=explanation, citations=citations, fields=fields)
+
+
+def _support_problem(
+    target: _Target, rec: dict, chunk_ids: list[str], citations: list[ResolvedCitation], fields: list[str]
+) -> str | None:
+    """Says why an observation is unsupported, or returns None when its citations and fields check out."""
+    retrieved = {c.chunk_id for c in target.passages}
+    outside = [chunk_id for chunk_id in chunk_ids if chunk_id not in retrieved]
+    if outside:
+        return f"Citation {outside[0]} isn't one of the passages retrieved for this packet."
+    missing = [name for name in fields if rec.get(name) is None]
+    if missing:
+        return f"Packet {rec['index']} has no value for field {missing[0]}."
+    if not citations:
+        return "The observation cites no passage."
+    if not any(c.status == "verified" for c in citations):
+        return "No citation checks out: " + "; ".join(f"{c.chunk_id}: {c.reason}" for c in citations) + "."
+    return None
+
+
+def _criticize(
+    provider: ChatProvider,
+    critic: ChatProvider,
+    ctx: AgentContext,
+    target: _Target,
+    rec: dict,
+    obs: Observation,
+    think: bool,
+) -> Observation:
+    """Asks the critic about `obs`. A challenge gets one revision from the observer, which keeps `obs` as `initial`."""
+    answer = _summary(obs)
+    system = CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+    prompt = f"{_packet_prompt(ctx, target, rec)}\n\nThe observer's answer:\n{answer}"
+    reply = _ask(critic, system, prompt, CRITIQUE, _critique_problem, think)
+    if isinstance(reply, str):
+        return obs  # without a usable critique the observation stands as it is
+    raw = reply.get("citations") or []
+    critique = Critique(
+        stance=reply["stance"],
+        reason=reply["reason"],
+        citations=[cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw],
+    )
+    if critique.stance == "uphold":
+        return obs.model_copy(update={"critique": critique})
+    extra = (
+        f"\n\nYour first answer:\n{answer}\n\nA critic challenged it: {critique.reason}\n"
+        "Review the packet again and call `observe`."
+    )
+    revised = _observe(provider, ctx, target, rec, obs.round, think, extra)
+    return revised.model_copy(update={"initial": obs.model_dump(mode="json"), "critique": critique})
+
+
+def _summary(obs: Observation) -> str:
+    cited = [{"chunk_id": c.chunk_id, "quote": c.quote, "status": c.status} for c in obs.citations]
+    return json.dumps(
+        {"assessment": obs.assessment, "explanation": obs.explanation, "citations": cited, "fields": obs.fields}
+    )
+
+
+# The controller's decision
+
+
+def _decide(
+    provider: ChatProvider,
+    ctx: AgentContext,
+    round_: int,
+    rounds: int,
+    findings: list[Finding],
+    observations: list[Observation],
+    think: bool,
+) -> Decision:
+    system = DECIDE_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+    reply = _ask(
+        provider, system, _decision_prompt(round_, rounds, findings, observations), DECIDE, _decide_problem, think
+    )
+    if isinstance(reply, str):
+        return Decision(round=round_, action="stop", reason=NO_DECISION, final=True)
+    action = reply["action"]
+    final = action in ("accept", "stop") or round_ >= rounds
+    return Decision(round=round_, action=action, reason=reply["reason"], final=final)
+
+
+def _decision_prompt(round_: int, rounds: int, findings: list[Finding], observations: list[Observation]) -> str:
+    found = "\n".join(
+        f"- {f.rule_id} v{f.rule_version}: {len(f.packets)} packets, {f.status}. {f.note}" for f in findings
+    )
+    counts: dict[str, int] = {}
+    for o in observations:
+        counts[o.assessment] = counts.get(o.assessment, 0) + 1
+    tally = ", ".join(f"{n} {name}" for name, n in counts.items()) or "none"
+    disputes = "\n".join(
+        f"- Packet {o.packet}, rule {o.rule_id} v{o.rule_version} ({o.outcome}): {o.explanation}"
+        for o in observations
+        if o.assessment == "dispute"
+    )
+    left = rounds - round_
+    return (
+        f"Round {round_} of {rounds}. "
+        + (
+            f"{left} more {'round remains' if left == 1 else 'rounds remain'}."
+            if left
+            else "This is the last round, so any action ends the run."
+        )
+        + f"\n\nFindings:\n{found or '(none)'}\n\nObservations: {tally}.\n\nDisputes:\n{disputes or '(none)'}"
+    )
+
+
+def _revise_message(round_: int, disputed: list[Observation], decision: Decision) -> str:
+    """The first message of a controller round after `revise_rule`: the disputes and the reason for revising."""
+    lines = [f"Round {round_}. You decided to revise the rule: {decision.reason}"]
+    if disputed:
+        lines.append("The observer disputes these verdicts:")
+        lines += [
+            f"- Packet {o.packet}, rule {o.rule_id} v{o.rule_version} ({o.outcome}): {o.explanation}" for o in disputed
+        ]
+    else:
+        lines.append("The observer disputed no verdicts.")
+    lines.append("Revise the rule if the disputes hold, trial-run it, and call finish.")
+    return "\n".join(lines)
+
+
+# Asking for one tool call
+
+
+def _ask(
+    provider: ChatProvider,
+    system: str,
+    prompt: str,
+    tool: ToolSpec,
+    problem_of: Callable[[dict], str | None],
+    think: bool,
+) -> dict | str:
+    """Asks `provider` to call `tool`, with one nudge. Returns the call's arguments, or why there were none."""
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    problem = f"Call `{tool.name}` to give your answer."
+    for _ in range(2):
+        try:
+            turn = provider.chat(system, messages, [tool], think)
+        except ProviderError as exc:
+            return f"The model call failed: {exc}"
+        parsed = [(c, parse_arguments(c.arguments)) for c in turn.tool_calls]
+        for call, args in parsed:
+            if call.name != tool.name:
+                continue
+            problem = "arguments must be a JSON object" if args is None else problem_of(args)
+            if problem is None:
+                return args  # type: ignore[return-value]
+            break
+        else:
+            problem = f"Call `{tool.name}` to give your answer."
+        calls = [{"id": c.id, "name": c.name, "arguments": a if a is not None else {}} for c, a in parsed]
+        messages.append({"role": "assistant", "content": turn.text, "tool_calls": calls})
+        if calls:
+            messages += [
+                {"role": "tool", "tool_call_id": c["id"], "name": c["name"], "content": json.dumps({"error": problem})}
+                for c in calls
+            ]
+        else:
+            messages.append({"role": "user", "content": problem})
+    return f"No valid `{tool.name}` call: {problem}"
+
+
+def _citations_problem(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("chunk_id"), str) and isinstance(c.get("quote"), str) for c in raw
+    ):
+        return "citations must be a list of {chunk_id, quote} objects with string values"
+    return None
+
+
+def _observe_problem(args: dict) -> str | None:
+    if args.get("assessment") not in ("agree", "dispute"):
+        return "assessment must be agree or dispute"
+    if not isinstance(args.get("explanation", ""), str):
+        return "explanation must be a string"
+    fields = args.get("fields")
+    if fields is not None and (not isinstance(fields, list) or not all(isinstance(f, str) for f in fields)):
+        return "fields must be a list of field names"
+    return _citations_problem(args.get("citations"))
+
+
+def _critique_problem(args: dict) -> str | None:
+    if args.get("stance") not in ("uphold", "challenge"):
+        return "stance must be uphold or challenge"
+    if not isinstance(args.get("reason"), str):
+        return "reason must be a string"
+    return _citations_problem(args.get("citations"))
+
+
+def _decide_problem(args: dict) -> str | None:
+    if args.get("action") not in ("accept", "revise_rule", "rerun_observer", "stop"):
+        return "action must be accept, revise_rule, rerun_observer, or stop"
+    if not isinstance(args.get("reason"), str):
+        return "reason must be a string"
+    return None

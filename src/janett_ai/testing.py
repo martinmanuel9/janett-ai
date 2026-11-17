@@ -3,6 +3,9 @@
 `ScriptedChat` replays one happy path for any DIS or IPv6 requirement: search the spec, propose a rule that catches the
 requirement's hello world fault and cites the first passage found, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
 results from the messages, so one instance can serve many runs.
+
+When offered the observer, critic, or decision tool, it agrees with the verdict and cites the first passage listed in the
+prompt, upholds the observation, or accepts the findings.
 """
 
 import json
@@ -15,6 +18,7 @@ from janett_ai.core.rules.model import load_seed_rules
 
 DELAY_ENV = "JANETT_SCRIPTED_DELAY_S"
 _TARGET = re.compile(r"^Target requirement (\S+):", re.MULTILINE)
+_PASSAGE = re.compile(r"^\[([^\]]+)\] (.+)$", re.MULTILINE)
 
 # UC1.5 has no seed rule. Its skill's hint checks that each entity keeps one LVC indicator.
 _EXTRA_TEMPLATES = {
@@ -62,13 +66,33 @@ def _call(name: str, arguments: dict) -> ChatTurn:
     )
 
 
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.;:])\s", " ".join(text.split()), maxsplit=1)[0]
+
+
 def _citations(search: dict) -> list[dict]:
     """Cites the first sentence of the first passage that `search_spec` returned, or nothing when it found none."""
     passages = search.get("passages") or []
     if not passages:
         return []
-    text = " ".join(passages[0]["text"].split())
-    return [{"chunk_id": passages[0]["chunk_id"], "quote": re.split(r"(?<=[.;:])\s", text, maxsplit=1)[0]}]
+    return [{"chunk_id": passages[0]["chunk_id"], "quote": _first_sentence(passages[0]["text"])}]
+
+
+def _observe(messages: list[dict]) -> ChatTurn:
+    """Agrees with the verdict, citing the first sentence of the first `[chunk_id] text` passage in the prompt."""
+    found = _PASSAGE.search(messages[0]["content"]) if messages else None
+    citations = [{"chunk_id": found.group(1), "quote": _first_sentence(found.group(2))}] if found else []
+    explanation = "The record matches the rule's verdict."
+    return _call("observe", {"assessment": "agree", "explanation": explanation, "citations": citations, "fields": []})
+
+
+_ROLE_TURNS = {
+    "observe": _observe,
+    "critique": lambda _messages: _call(
+        "critique", {"stance": "uphold", "reason": "The cited passage supports the observation.", "citations": []}
+    ),
+    "decide": lambda _messages: _call("decide", {"action": "accept", "reason": "The observer found no disputes."}),
+}
 
 
 def _last_result(messages: list[dict], name: str) -> dict:
@@ -79,7 +103,10 @@ def _last_result(messages: list[dict], name: str) -> dict:
 
 
 class ScriptedChat:
-    """Replays search, propose, trial, and finish for the target requirement. Each turn waits `delay_s` seconds first."""
+    """Replays search, propose, trial, and finish for the target requirement, then answers the role tools.
+
+    Each controller loop turn waits `delay_s` seconds first, to pace the timeline. Role tool turns answer at once.
+    """
 
     name = "scripted:demo"
 
@@ -89,6 +116,9 @@ class ScriptedChat:
         self.delay_s = delay_s
 
     def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        role = next((t.name for t in tools if t.name in _ROLE_TURNS), None)
+        if role is not None:
+            return _ROLE_TURNS[role](messages)
         if self.delay_s:
             time.sleep(self.delay_s)
         match = _TARGET.search(system)

@@ -42,7 +42,8 @@ def _evaluate_or_error(rule: Rule, records: list[dict]) -> Verdict:
         )
 
 
-def _referenced_fields(rule: Rule) -> list[str]:
+def referenced_fields(rule: Rule) -> list[str]:
+    """Returns the record fields that `rule` reads."""
     p = rule.params
     if isinstance(p, FieldParams):
         return [p.field]
@@ -53,7 +54,7 @@ def _referenced_fields(rule: Rule) -> list[str]:
 
 def _in_scope(rule: Rule, records: list[dict]) -> tuple[list[dict], list[dict]]:
     """Splits the records in `rule`'s scope into those with every field it reads and those missing one."""
-    fields = _referenced_fields(rule)
+    fields = referenced_fields(rule)
     complete: list[dict] = []
     missing: list[dict] = []
     for r in records:
@@ -64,7 +65,7 @@ def _in_scope(rule: Rule, records: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def _missing_detail(rule: Rule, missing: list[dict]) -> str:
-    fields = _referenced_fields(rule)
+    fields = referenced_fields(rule)
     absent = sorted({f for r in missing for f in fields if r.get(f) is None}, key=fields.index)
     verb = "is" if len(absent) == 1 else "are"
     return f"{len(missing)} not evaluated: {', '.join(absent)} {verb} missing"

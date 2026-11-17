@@ -267,6 +267,7 @@ class AnthropicChat:
 _OLLAMA_MODELS = [
     ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
     ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
+    ("qwen3.6:latest", "Qwen 3.6 36B (local)"),
 ]
 _CLAUDE_MODEL = ("claude-sonnet-5-5", "Claude Sonnet 5.5 (cloud)")
 SCRIPTED_MODEL = {"id": "scripted:demo", "label": "Scripted demo (no model)"}
@@ -286,6 +287,20 @@ def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
     if env.get("ANTHROPIC_API_KEY"):
         models.append({"id": f"anthropic:{_CLAUDE_MODEL[0]}", "label": _CLAUDE_MODEL[1], "default": False})
     return models
+
+
+def default_critic(model_id: str, env: Mapping[str, str] = os.environ) -> str | None:
+    """Returns the critic model for a run of `model_id`, from another model family, or None when it isn't available.
+
+    Qwen criticizes Ornith, and Ornith 35B criticizes any other model. The scripted demo criticizes itself.
+    """
+    if model_id == SCRIPTED_MODEL["id"]:
+        critic = SCRIPTED_MODEL["id"]
+    elif model_id.split(":", 1)[-1].startswith("ornith"):
+        critic = "ollama:qwen3.6:latest"
+    else:
+        critic = f"ollama:{DEFAULT_OLLAMA_MODEL}"
+    return critic if critic in {m["id"] for m in available_models(env)} else None
 
 
 def chat_provider(model_id: str, env: Mapping[str, str] = os.environ) -> ChatProvider:

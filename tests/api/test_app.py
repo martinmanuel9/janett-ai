@@ -846,12 +846,12 @@ def test_agent_run_done_and_scored(make):
     client = make(chat=FakeChatProvider(happy_turns()))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
-    r = _start_agent(client, capture_id)
+    r = _start_agent(client, capture_id, observer_budget=0)
     assert r.status_code == 202, r.text
     run = _wait_agent(client, r.json()["id"])
     assert run["status"] == "done", run
     assert run["score"][0]["recall"] == 1.0
-    assert len(run["steps"]) == 6
+    assert [s["role"] for s in run["steps"] if s["kind"] in ("model", "tool")] == ["controller"] * 6
     assert [(p["id"], p["status"]) for p in run["proposed"]] == [("AI-uc14-len", "draft")]
     assert run["seconds"] >= 0
     assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")

@@ -62,10 +62,11 @@ def run_agent(
     time_limit_s: float = TIME_LIMIT_S,
     think: bool = False,
     clock: Callable[[], float] = time.monotonic,
+    start_message: str = START_MESSAGE,
 ) -> AgentResult:
     system = system_prompt(ctx)
     tools = tools_for(ctx.skill)
-    messages: list[dict] = [{"role": "user", "content": START_MESSAGE}]
+    messages: list[dict] = [{"role": "user", "content": start_message}]
     start = clock()
 
     def stopped(reason: str) -> AgentResult:
