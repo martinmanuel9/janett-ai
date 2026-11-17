@@ -705,6 +705,17 @@ def test_agent_run_done_and_scored(make):
     assert listed["id"] == run["id"] and listed["status"] == "done" and "steps" not in listed
 
 
+def test_agent_runs_list_newest_first_with_a_limit(make):
+    client = make()
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    ids = [
+        client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False) for _ in range(3)
+    ]
+    assert [r["id"] for r in client.get("/agent-runs").json()] == ids[::-1]
+    assert [r["id"] for r in client.get("/agent-runs?limit=2").json()] == ids[:0:-1]
+    assert client.get("/agent-runs?limit=0").status_code == 422
+
+
 def test_agent_run_scores_only_its_requirement(make):
     client = make(chat=FakeChatProvider(happy_turns()))
     capture_id = _generate(client, faults=["bad_length", "exercise_zero"])["id"]

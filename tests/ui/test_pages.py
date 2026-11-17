@@ -33,21 +33,24 @@ def _paths():
 def test_pages_registered():
     ui.create_dash(FakeClient())
     paths = _paths()
-    for path in ("/", "/ai", "/runs/<run_id>", "/captures", "/manual", "/compare", "/skills", "/rules"):
+    for path in ("/", "/new", "/ai", "/runs/<run_id>", "/captures", "/manual", "/compare", "/skills", "/rules"):
         assert path in paths, path
-    assert paths["/"]["name"] == paths["/ai"]["name"] == "AI analysis"
+    assert paths["/"]["name"] == "Home"
+    assert paths["/ai"]["name"] == "AI analysis"
 
 
 def test_sidebar_order():
     labels = [label for label, _ in shell.NAV]
-    assert labels == ["Captures", "Manual review", "AI analysis", "Compare", "Skills", "Rules"]
+    assert labels == ["Home", "New check", "Captures", "Manual review", "AI analysis", "Compare", "Skills", "Rules"]
 
 
 def test_page_of_maps_paths():
-    assert shell.page_of("/") == "ai"
+    assert shell.page_of("/") == "home"
+    assert shell.page_of("/ai") == "ai"
     assert shell.page_of("/runs/4") == "ai"
     assert shell.page_of("/manual") == "manual"
-    assert shell.page_of(None) == "ai"
+    assert shell.page_of(None) == "home"
+    assert shell.nav_classes("/").count(shell._LINK_ACTIVE) == 1
 
 
 def test_run_page_missing_run():
@@ -337,3 +340,144 @@ def test_no_dis_conformance_tagline_in_the_ui():
     hits = [p for p in root.rglob("*.py") if "DIS conformance" in p.read_text(encoding="utf-8")]
     assert hits == []
     assert "DIS conformance" not in text_of(shell.layout())
+
+
+# Home
+
+
+def _requirement(req_id: str, title: str, text: str, hello: str | None = "fault", fields=None) -> dict:
+    return {
+        "id": req_id,
+        "group": 1,
+        "title": title,
+        "text": text,
+        "drafting": "now" if hello else "later",
+        "fields": fields or ["index", "src", "pdu_type", "length", "datagram_length"],
+        "hello_world": hello,
+    }
+
+
+HOME_REQUIREMENTS = [
+    _requirement(
+        "UC1.1",
+        "Protocol version consistency",
+        "The Protocol Version field matches the standard in use, such as 7 for IEEE 1278.1-2012. Later text.",
+        fields=["index", "src", "protocol_version"],
+    ),
+    _requirement("UC1.4", "PDU length accuracy", "The Length field states the true size. More detail here."),
+    _requirement("UC2.3", "Entity number reuse rules", "A simulation reuses an Entity Number only later.", hello=None),
+]
+
+
+def _home_client(**over):
+    captures = [{"id": i, "name": f"capture {i}", "created": f"2026-11-16 10:0{i}:00"} for i in range(1, 8)]
+    runs = [
+        {"id": 12, "capture_id": 7, "requirement_id": "UC1.4", "model": "ornith-1.5:9b", "status": "done"},
+        {"id": 11, "capture_id": 7, "requirement_id": "UC1.1", "model": "fake:m", "status": "failed"},
+    ]
+    base = {
+        "requirements": HOME_REQUIREMENTS,
+        "captures": captures,
+        "agent_runs": runs,
+        "agent_run": {**runs[0], "score": [{"requirement": "UC1.4", "recall": 0.5, "precision": 1.0}]},
+        "skills": [
+            {"name": "header-identification", "version": 1, "status": "approved"},
+            {"name": "header-identification", "version": 2, "status": "draft"},
+        ],
+    }
+    return FakeClient(**{**base, **over})
+
+
+def test_home_has_a_hello_world_card_per_use_case():
+    from janett_ai.ui.pages import home
+
+    page = home.layout(_home_client())
+    cards = [c for c in _find(page, "BentoCard") if str(getattr(c, "id", "")).startswith("hello-")]
+    assert [c.name for c in cards] == [r["title"] for r in HOME_REQUIREMENTS]
+    uc11, uc14, uc23 = cards
+    # The one-line description is the first sentence, even when a number holds a period.
+    assert uc11.description == "The Protocol Version field matches the standard in use, such as 7 for IEEE 1278.1-2012."
+    assert uc11.eyebrow == "UC1.1"
+    assert "Protocol version" in text_of(uc11) and "Declared length (bytes)" in text_of(uc14)
+    assert '"#"' not in text_of(uc14)
+    tries = [b.id for b in _find(page, "Button") if isinstance(b.id, dict) and b.id.get("type") == "hello-try"]
+    assert tries == [{"type": "hello-try", "req": "UC1.1"}, {"type": "hello-try", "req": "UC1.4"}]
+    assert home.COMING_LATER in text_of(uc23) and "hello-try" not in text_of(uc23)
+
+
+def test_first_sentence():
+    from janett_ai.ui.pages import home
+
+    assert home.first_sentence("One. Two.") == "One."
+    assert home.first_sentence("No period at the end") == "No period at the end"
+    assert home.first_sentence("Version 1278.1-2012 counts. Next.") == "Version 1278.1-2012 counts."
+
+
+def test_try_it_creates_the_hello_world_and_opens_the_wizard():
+    from janett_ai.ui.pages import home
+
+    client = FakeClient(hello_world={"id": 9, "name": "Hello world: UC1.4 PDU length accuracy"})
+    href, alert = home.try_hello_world(client, "UC1.4")
+    assert client.calls == [("hello_world", ("UC1.4",))]
+    assert href == "/new?capture=9&usecase=UC1.4&step=mode" and alert is None
+    href, alert = home.try_hello_world(FakeClient(hello_world=ApiError(422, "UC2.3 has no hello world yet.")), "UC2.3")
+    assert href is home.no_update and "no hello world yet" in text_of(alert)
+
+
+def test_home_lists_recent_captures_runs_and_skills():
+    from janett_ai.ui.pages import home
+
+    client = _home_client()
+    page = home.layout(client)
+    text = text_of(page)
+    assert ("agent_runs", (), {"limit": home.RECENT}) in client.calls
+    # The newest five captures, newest first, each opening Compare.
+    links = [c.href for c in _find(page, "Link") if (c.href or "").startswith("/compare?capture=")]
+    assert links == [f"/compare?capture={i}" for i in (7, 6, 5, 4, 3)]
+    # Agent runs link to their page and show the requirement, model, status, and recall.
+    runs = [c.href for c in _find(page, "Link") if (c.href or "").startswith("/runs/")]
+    assert runs == ["/runs/12", "/runs/11"]
+    assert "ornith-1.5:9b" in text and "PDU length accuracy" in text and "Failed" in text
+    tickers = _find(page, "NumberTicker")
+    assert [t.value for t in tickers] == [50, None]
+    # Only the finished run needs its score.
+    assert [c for c in client.calls if c[0] == "agent_run"] == [("agent_run", (12,))]
+    # Skills show their newest version, and link to the Skills page.
+    assert "header-identification" in text and "v2" in text and "Draft" in text
+    assert any(getattr(c, "href", None) == "/skills" for c in _find(page, "BentoCard"))
+    (canvas,) = _find(page, "WorkflowCanvas")
+    assert canvas.nodes == narrate.WORKFLOW_NODES
+    for label in ("AI proposes", "Code decides", "You approve"):
+        assert label in text
+    (new_check,) = [b for b in _find(page, "ShimmerButton") if b.id == "home-new"]
+    assert "New check" in text_of(new_check)
+
+
+def test_home_empty_states_and_errors():
+    from janett_ai.ui.pages import home
+
+    empty = text_of(home.layout(_home_client(captures=[], agent_runs=[], skills=[])))
+    assert home.NO_CAPTURES in empty and home.NO_RUNS in empty and home.NO_SKILLS in empty
+    broken = text_of(home.layout(_home_client(agent_runs=ApiError(0, "could not reach the API"))))
+    assert "could not reach the API" in broken and "Hello world" in broken
+
+
+def test_new_check_placeholder_shows_the_choice():
+    from janett_ai.ui.pages import new
+
+    client = FakeClient(
+        captures=[{"id": 9, "name": "Hello world: UC1.4 PDU length accuracy"}], requirements=HOME_REQUIREMENTS
+    )
+    page = new.layout(client, capture="9", usecase="UC1.4", step="mode")
+    text = text_of(page)
+    assert "Hello world: UC1.4 PDU length accuracy" in text and "PDU length accuracy" in text
+    hrefs = {c.href for c in _find(page, "Link")}
+    assert {"/manual", "/ai"} <= hrefs
+    assert new.NOTHING_CHOSEN in text_of(new.layout(FakeClient(captures=[], requirements=[])))
+    assert "No capture 99" in text_of(new.layout(client, capture="99", usecase="UC1.4"))
+
+
+def test_home_buttons_navigate():
+    app = ui.create_dash(_home_client())
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "home_nav"]
+    assert "home-url.href" in key

@@ -22,7 +22,7 @@ from janett_ai.ui.common import (
     _render,
     error_alert,
 )
-from janett_ai.ui.pages import ai, manual, rules
+from janett_ai.ui.pages import ai, home, manual, new, rules
 
 FAULTS = [
     "wrong_version",
@@ -261,8 +261,13 @@ def create_dash(client: ApiClient) -> Dash:
     def ai_layout(run_id: str | None = None, **query):
         return ai.layout(client, run_id, **query)
 
-    # "/" opens AI analysis until the Home page exists.
-    dash.register_page("ai_home", path="/", name="AI analysis", title="Janett AI", layout=ai_layout)
+    dash.register_page(
+        "home", path="/", name="Home", title="Janett AI", layout=lambda **query: home.layout(client, **query)
+    )
+    # The new-check wizard's placeholder: it shows the chosen capture and use case.
+    dash.register_page(
+        "new", path="/new", name="New check", title="New check · Janett AI", layout=lambda **q: new.layout(client, **q)
+    )
     dash.register_page("ai", path="/ai", name="AI analysis", title="AI analysis · Janett AI", layout=ai_layout)
     dash.register_page(
         "runs", path_template="/runs/<run_id>", name="AI analysis", title="Agent run · Janett AI", layout=ai_layout
@@ -287,6 +292,7 @@ def create_dash(client: ApiClient) -> Dash:
     app.layout = shell.layout
 
     shell.register(app)
+    home.register(app, client)
     manual.register(app, client)
     rules.register(app, client)
     ai.register(app, client)

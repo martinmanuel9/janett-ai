@@ -507,15 +507,19 @@ class Store:
         steps = [{"step": r["step"], "kind": r["kind"], "content": json.loads(r["content"])} for r in rows]
         return {**_agent_run_row(head), "steps": steps}
 
-    def agent_runs(self, capture_id: int | None = None) -> list[dict]:
-        """Lists agent runs without their steps, newest first, optionally for one capture."""
+    def agent_runs(self, capture_id: int | None = None, limit: int | None = None) -> list[dict]:
+        """Lists agent runs without their steps, newest first, optionally for one capture and at most `limit`."""
         sql = "SELECT * FROM agent_runs"
         args: tuple = ()
         if capture_id is not None:
             sql += " WHERE capture_id = ?"
             args = (capture_id,)
+        sql += " ORDER BY id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args += (limit,)
         with self._lock:
-            rows = self._conn.execute(sql + " ORDER BY id DESC", args).fetchall()
+            rows = self._conn.execute(sql, args).fetchall()
         return [_agent_run_row(r) for r in rows]
 
     def running_agent_run(self) -> int | None:

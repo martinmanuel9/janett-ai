@@ -5,8 +5,10 @@ from dash import Input, Output, State, dcc, html
 
 from janett_ai.ui.common import icon
 
-# Sidebar links, in order. Task 4 adds Home and New check above these.
+# Sidebar links, in order.
 NAV: list[tuple[str, str]] = [
+    ("Home", "/"),
+    ("New check", "/new"),
     ("Captures", "/captures"),
     ("Manual review", "/manual"),
     ("AI analysis", "/ai"),
@@ -15,6 +17,8 @@ NAV: list[tuple[str, str]] = [
     ("Rules", "/rules"),
 ]
 _NAV_ICONS = {
+    "/": "home",
+    "/new": "new",
     "/captures": "captures",
     "/manual": "manual",
     "/ai": "ai",
@@ -32,13 +36,15 @@ _LINK_ACTIVE = _LINK + " bg-violet-500/10 text-violet-700 dark:text-violet-300"
 
 
 def page_of(pathname: str | None) -> str:
-    """Names the page that `pathname` opens: "ai" for `/`, `/ai`, and `/runs/<id>`, otherwise the first segment."""
+    """Names the page that `pathname` opens: "home" for `/`, "ai" for `/ai` and `/runs/<id>`, otherwise the first segment."""
     first = (pathname or "/").strip("/").split("/", 1)[0]
-    return "ai" if first in ("", "ai", "runs") else first
+    if first == "":
+        return "home"
+    return "ai" if first == "runs" else first
 
 
 def _nav_id(path: str) -> str:
-    return "nav-" + path.strip("/")
+    return "nav-" + (path.strip("/") or "home")
 
 
 def nav_classes(pathname: str | None) -> list[str]:
@@ -159,7 +165,7 @@ def register(app) -> None:
         Input("url", "pathname"),
     )
     def highlight(pathname):
-        return _TITLES.get(page_of(pathname), "AI analysis"), *nav_classes(pathname)
+        return _TITLES.get(page_of(pathname), "Page not found"), *nav_classes(pathname)
 
     app.clientside_callback(
         _TOGGLE,

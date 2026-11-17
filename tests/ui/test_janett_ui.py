@@ -74,6 +74,16 @@ def test_components_import(ui):
         ui.NumberTicker(id="n2", value=None),
         ui.BorderBeam(id="b", className="p-4", children="Controls", active=True),
         ui.ShimmerButton(id="s", className="w-40", children="Run agent", n_clicks=0, disabled=False),
+        ui.BentoGrid(
+            id="g",
+            className="md:grid-cols-3",
+            children=[
+                ui.BentoCard(
+                    name="Skills", description="Briefs.", href="/skills", cta="Open", className="md:col-span-2"
+                ),
+                ui.BentoCard(id="c1", name="Length", eyebrow="UC1.4", children="Try it"),
+            ],
+        ),
     ]
     assert [type(c).__name__ for c in built] == [
         "StepTimeline",
@@ -82,6 +92,7 @@ def test_components_import(ui):
         "NumberTicker",
         "BorderBeam",
         "ShimmerButton",
+        "BentoGrid",
     ]
     assert all(c._namespace == "janett_ui" for c in built)
 

@@ -96,10 +96,11 @@ def test_manual_review_client_paths():
 
 
 def test_agent_client_paths():
-    seen = []
+    seen, queries = [], []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.path, request.content))
+        queries.append(request.url.query)
         return httpx.Response(200, json={})
 
     client = make_client(handler)
@@ -108,6 +109,7 @@ def test_agent_client_paths():
     client.agent_run(5)
     client.agent_runs(3)
     client.agent_runs()
+    client.agent_runs(limit=5)
     client.stop_agent(5)
     assert [(m, p) for m, p, _ in seen] == [
         ("GET", "/models"),
@@ -115,8 +117,10 @@ def test_agent_client_paths():
         ("GET", "/agent-runs/5"),
         ("GET", "/captures/3/agent-runs"),
         ("GET", "/agent-runs"),
+        ("GET", "/agent-runs"),
         ("POST", "/agent-runs/5/stop"),
     ]
+    assert queries[4:6] == [b"", b"limit=5"]
     assert json.loads(seen[1][2]) == {"capture_id": 3, "requirement_id": "UC1.1", "model": "m", "think": True}
 
 

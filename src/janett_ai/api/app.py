@@ -9,9 +9,9 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -454,9 +454,9 @@ def create_app(
             raise HTTPException(404, f"no agent run {run_id}") from None
 
     @app.get("/agent-runs")
-    def list_all_agent_runs() -> list[dict]:
-        """Lists every agent run without its steps, newest first."""
-        return store.agent_runs()
+    def list_all_agent_runs(limit: Annotated[int | None, Query(ge=1)] = None) -> list[dict]:
+        """Lists agent runs without their steps, newest first: every run, or the newest `limit`."""
+        return store.agent_runs(limit=limit)
 
     @app.get("/agent-runs/{run_id}")
     def read_agent_run(run_id: int) -> dict:
