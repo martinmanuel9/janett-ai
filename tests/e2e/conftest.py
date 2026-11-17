@@ -1,0 +1,131 @@
+"""Browser fixtures: the API and the Dash dev server in threads, and a Chromium page that fails on any error.
+
+The servers run once per session over a temporary database, with the scripted demo model. Each test gets a fresh
+browser context, so the wizard's session storage starts empty.
+"""
+
+import os
+import socket
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+from werkzeug.serving import make_server
+
+from janett_ai.api.app import create_app
+from janett_ai.core.provider import FakeProvider
+from janett_ai.core.store import Store
+from janett_ai.ui.app import create_dash
+from janett_ai.ui.client import ApiClient
+
+API_KEY = "e2e-secret"
+DEFAULT_CHROMIUM = "/home/martymanny/.cache/ms-playwright/chromium-1254/chrome-linux-arm64/chrome"
+# The class names Dash's dev tools use for the error count and the error popup.
+DASH_ERRORS = ".dash-debug-menu__error-count, .dash-fe-error-item"
+
+
+def pytest_collection_modifyitems(items):
+    here = Path(__file__).parent
+    for item in items:
+        if here in Path(item.fspath).parents:
+            item.add_marker(pytest.mark.e2e)
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _wait_until_up(url: str, headers: dict | None = None) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            httpx.get(url, headers=headers, timeout=2)
+            return
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    raise RuntimeError(f"{url} didn't start")
+
+
+@pytest.fixture(scope="session")
+def api_url(tmp_path_factory):
+    os.environ["JANETT_SCRIPTED_MODEL"] = "1"
+    store = Store(tmp_path_factory.mktemp("e2e") / "janett.db")
+    app = create_app(store, FakeProvider([]), API_KEY, set())
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="e2e-api", daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}"
+    _wait_until_up(f"{url}/health", {"X-API-Key": API_KEY})
+    yield url
+    server.should_exit = True
+    thread.join(10)
+    store.close()
+    os.environ.pop("JANETT_SCRIPTED_MODEL", None)
+
+
+@pytest.fixture(scope="session")
+def ui_url(api_url):
+    """Serves the Dash app with debug on, so the dev tools show callback errors in the page."""
+    dash_app = create_dash(ApiClient(api_url, API_KEY))
+    dash_app.enable_dev_tools(debug=True, dev_tools_hot_reload=False)
+    port = _free_port()
+    server = make_server("127.0.0.1", port, dash_app.server, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, name="e2e-ui", daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}"
+    _wait_until_up(url)
+    yield url
+    server.shutdown()
+    thread.join(10)
+
+
+@pytest.fixture(scope="session")
+def browser():
+    from playwright.sync_api import sync_playwright
+
+    executable = os.environ.get("JANETT_CHROMIUM") or DEFAULT_CHROMIUM
+    if not Path(executable).exists():
+        pytest.skip(f"no Chromium at {executable}; set JANETT_CHROMIUM")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def context_options():
+    """Options for the test's browser context. A test overrides this fixture to change them."""
+    return {}
+
+
+@pytest.fixture
+def page(browser, ui_url, context_options):
+    """A page at the UI's home. The test fails on any console error or warning, page error, or Dash error."""
+    context = browser.new_context(
+        base_url=ui_url, viewport={"width": 1440, "height": 960}, color_scheme="dark", **context_options
+    )
+    page = context.new_page()
+    problems: list[str] = []
+    page.on(
+        "console",
+        lambda msg: problems.append(f"console {msg.type}: {msg.text}") if msg.type in ("error", "warning") else None,
+    )
+    page.on("pageerror", lambda exc: problems.append(f"page error: {exc}"))
+    page.goto("/")
+    yield page
+    if not page.is_closed():
+        assert_no_dash_errors(page)
+    context.close()
+    assert problems == []
+
+
+def assert_no_dash_errors(page) -> None:
+    """Fails when the dev tools show a callback or front-end error."""
+    errors = page.locator(DASH_ERRORS)
+    assert errors.count() == 0, errors.all_inner_texts()

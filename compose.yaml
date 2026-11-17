@@ -2,7 +2,8 @@ name: janett-ai
 
 x-image: &image
   build: .
-  image: janett-ai:latest
+  # A side stack sets JANETT_IMAGE, so its build never retags the live stack's image.
+  image: ${JANETT_IMAGE:-janett-ai:latest}
   restart: unless-stopped
 
 services:
@@ -20,6 +21,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       JANETT_OLLAMA_HOST: ${JANETT_OLLAMA_HOST:-http://host.docker.internal:11434}
       JANETT_OLLAMA_URL: ${JANETT_OLLAMA_URL:-http://host.docker.internal:11434/v1}
+      JANETT_SCRIPTED_MODEL: ${JANETT_SCRIPTED_MODEL:-}
     volumes:
       - janett-data:/data
       - ${JANETT_STANDARDS_DIR:-./standards}:/standards:ro

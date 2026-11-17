@@ -20,7 +20,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "playwright>=1.65.2",
+    "pytest",
+    "ruff",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -47,8 +51,11 @@ extend-exclude = ["requirements", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not live'"
-markers = ["live: needs a running Ollama server with ornith-1.5:9b (run with -m live)"]
+addopts = "-m 'not live and not e2e'"
+markers = [
+    "live: needs a running Ollama server with ornith-1.5:9b (run with -m live)",
+    "e2e: drives the UI in headless Chromium through Playwright (run with -m e2e)",
+]
 pythonpath = ["."]
 filterwarnings = [
     "ignore::pytest.PytestRemovedIn10Warning:dash.testing.plugin",

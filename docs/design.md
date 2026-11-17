@@ -7,9 +7,9 @@ same day, and D32–D35 from Marty's review of the slice 3 prototype.
 
 ## Goal
 
-Build a small conformance workbench that analyzes Distributed Interactive
-Simulation (DIS, IEEE 1278.1-2012) network captures against a defined set of
-use cases, and that demos well.
+Build Janett AI, a small application that checks Distributed Interactive
+Simulation (DIS, IEEE 1278.1-2012) network captures for conformance against a
+defined set of use cases, and that demos well.
 
 Janett AI applies the method of the AI-Enabled JANETT IPv6 notebook
 (`requirements/AI_Enabled_JANETT_IPv6_Colab.ipynb`) to DIS:

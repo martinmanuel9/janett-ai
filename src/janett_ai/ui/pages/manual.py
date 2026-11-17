@@ -225,7 +225,8 @@ def _grid() -> dag.AgGrid:
             "wrapHeaderText": True,
             "autoHeaderHeight": True,
         },
-        getRowId="params.data.index",
+        # AG Grid needs a string row ID; a number logs a console warning on every load.
+        getRowId="params.data.index + ''",
         selectedRows=[],
         dashGridOptions={
             "rowSelection": {

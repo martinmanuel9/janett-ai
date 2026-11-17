@@ -9,10 +9,10 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
 - Docker with Compose v2 or later.
 - A local Ollama server with `ornith-1.5:35b`, or an Anthropic API key, to
-  draft rules, explain results, and run the AI analysis. The rest of the
-  workbench runs without one.
+  draft rules, explain results, and run the AI analysis. The rest of
+  Janett AI runs without one.
 
-## Run it
+## Run it with Docker
 
 1. Copy the example environment file:
 
@@ -39,9 +39,45 @@ The API doesn't publish a port. The UI reaches it at `http://api:8000` on the
 Compose network. The `janett-data` volume holds the SQLite database. Stop the
 services with `docker compose down`. Add `-v` to delete the data.
 
+## Run it without Docker
+
+To work on the code, run the services on the host.
+
+1. Install the Python and npm packages, and build the front end. The build
+   writes the generated `src/janett_ui/` package and
+   `src/janett_ai/ui/assets/janett.css`, which Git ignores:
+
+   ```bash
+   uv sync
+   npm --prefix frontend ci && npm --prefix frontend run build
+   ```
+
+2. Start the API. Outside Docker, Ollama is on `localhost`, so point both
+   Ollama variables at it:
+
+   ```bash
+   export JANETT_API_KEY=dev-key JANETT_DB=./janett.db
+   export JANETT_OLLAMA_URL=http://localhost:11434/v1
+   export JANETT_OLLAMA_HOST=http://localhost:11434
+   uv run uvicorn janett_ai.api.main:app --port 8000
+   ```
+
+3. In another terminal, start the UI:
+
+   ```bash
+   JANETT_API_URL=http://localhost:8000 JANETT_API_KEY=dev-key uv run python -m janett_ai.ui.wsgi
+   ```
+
+   The dev server listens on port 8050 on all interfaces, so run it only on a
+   trusted network.
+
+To try the app without a model, set `JANETT_SCRIPTED_MODEL=1` for the API. The
+model list then offers **Scripted demo (no model)** as the default. It replays
+a fixed analysis that finds the hello world's fault.
+
 ## Choose the DIS ports
 
-The workbench treats a UDP datagram as DIS when its source port or destination
+Janett AI treats a UDP datagram as DIS when its source port or destination
 port is in `JANETT_DIS_PORTS`, a comma-separated list that defaults to `3000`.
 It counts other datagrams, such as mDNS or NTP, as `non_dis` and leaves them
 out of runs. The capture upload response reports `non_dis` beside
@@ -60,38 +96,85 @@ The standard is licensed, so the repository and the image never contain it.
 3. Restart with `docker compose up -d --wait`.
 
 Check that `GET /health` reports `spec_indexed: true`. Without the standard,
-the workbench still works, and AI drafting cites only the requirement text.
+Janett AI still works, and AI drafting cites only the requirement text.
 
-## Two modes
+## Check a capture
 
-The workbench checks a capture in two ways, so you can compare a person's
-review with the agent's.
+Janett AI checks a capture by hand, with the AI agent, or both, so you can
+compare a person's review with the agent's. Every check runs on a capture with
+planted faults, which are the ground truth for the scores.
 
-1. On the **Captures** tab, select faults, and then click **Generate
-   capture**. The planted faults are the ground truth.
-2. On the **Manual review** tab, choose the use case first, then the
-   capture, and then click **Start review**. The packet table shows the
-   fields that matter for the use case; turn on **Show all fields** to see
-   the rest. Click the rows that you think break the use case, and then
-   click **Flag selected**. When you're done, click **Submit review**.
-3. On the **AI analysis** tab, choose the capture, a requirement, and a
-   model, and then click **Run agent**. The default model is
-   `ornith-1.5:35b`. The agent follows a managed skill, trial-runs rules
-   against the capture, and records each step.
-4. On **AI analysis**, click **Review** and then **Approve** on each rule
-   that the agent proposed, so that it runs in later checks.
-5. On the **Compare** tab, click **Run approved rules** to fill the third
-   column. The table shows the manual review, the agent's findings, and the
-   approved rules side by side, each scored against the planted faults.
+![The Home page, with a hello world card for each use case](docs/screenshots/home.png)
 
-The **Rules** tab shows each rule as a plain-language sentence, such as
-"Declared length (bytes) must equal Captured length (bytes).", grouped by use
-case. Filter by use case and status, or search by ID, title, or sentence.
-Click **Show JSON** to see the rule as the API stores it.
+### Start from a hello world
 
-To stop an approved rule from running, click **Retire** on it in the
-**Rules** tab. Retiring is final. To bring the rule back, edit it and
-approve the new version. The API edits rules through `PUT /rules/{id}/{version}`.
+**Home** lists the use cases. Each card names the fields that the use case
+checks. A use case with a hello world has a **Try it** button: it generates a
+small capture with one planted fault for that use case and opens the
+**New check** wizard on it. **Recent activity** shows the latest agent runs,
+captures, and skills.
+
+### Follow the New check wizard
+
+The wizard walks you through a whole check. Click **New check** in the
+sidebar, or **Try it** on a hello world.
+
+1. **Capture**: start from a hello world, or pick an existing capture.
+2. **Use case**: choose the use case to check.
+3. **Mode**: choose **Manual**, **AI**, or **Both**, and then click
+   **Start**.
+4. **Run**: a banner guides you through the pages that the mode needs.
+   - On **Manual review**, click **Start review**, click the rows that break
+     the use case, click **Flag selected**, and then click
+     **Submit review**.
+   - On **AI analysis**, click **Run agent**.
+
+   When the banner says the step is done, click **Next step**.
+5. **Review**: under **Proposed rules**, click **Review** and then
+   **Approve** on each rule that you trust. A draft rule decides nothing.
+6. **Compare**: see the scores side by side, and then click **Finish**.
+
+To leave the wizard at any step, click **Leave guided mode**. Every page also
+works on its own from the sidebar.
+
+### Follow the AI analysis
+
+![AI analysis, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
+
+**AI analysis** narrates each agent step in plain language as it happens.
+Each card names who acted: **AI proposes**, **Code decides**, or
+**You approve**. Headlines come from fixed templates. The model's own words
+appear only under **Agent's reasoning**, and **Show raw** shows the step as
+the API stores it.
+
+- **Where this check is** shows the stages from capture to compare, and the
+  stage the check has reached. Click a stage to read what happens there.
+- **Why this finding** shows the chain from the requirement through the
+  skill, the proposed rule, and its trial run, to your approval. Click a
+  finding to see its chain.
+- **Score** shows the agent's recall, precision, and false alarms against the
+  planted faults, each with a sentence that explains the number.
+
+### Read the rules
+
+**Rules** shows each rule as a plain-language sentence, such as "Declared
+length (bytes) must equal Captured length (bytes).", grouped by use case.
+Filter by use case and status, or search by ID, title, or sentence. To see a
+rule as the API stores it, click **Show JSON**.
+
+To stop an approved rule from running, click **Retire** on it. Retiring is
+final. To bring the rule back, edit it and approve the new version. The API
+edits rules through `PUT /rules/{id}/{version}`.
+
+### Compare the results
+
+![Compare, with manual review, the AI agent, and the approved rules side by side](docs/screenshots/compare.png)
+
+**Compare** puts manual review, the AI agent, and the approved rules side by
+side for one capture, with a one-sentence summary for each use case. Click
+**Run approved rules** to fill the third column. To read what a number means
+for that use case, hold the pointer over it. **Export JSON** and
+**Export CSV** download the comparison.
 
 ## Models
 

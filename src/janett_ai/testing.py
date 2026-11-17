@@ -1,0 +1,102 @@
+"""A deterministic chat provider for demos and browser tests. It needs no model.
+
+`ScriptedChat` replays one happy path for any requirement: propose a rule that catches the requirement's hello
+world fault, trial-run it, and finish. It reads the target requirement from the system prompt and the earlier tool
+results from the messages, so one instance can serve many runs.
+"""
+
+import json
+import os
+import re
+import time
+
+from janett_ai.core.provider import ChatTurn, ProviderError, ToolCall, ToolSpec
+from janett_ai.core.rules.model import load_seed_rules
+
+DELAY_ENV = "JANETT_SCRIPTED_DELAY_S"
+_TARGET = re.compile(r"^Target requirement (\S+):", re.MULTILINE)
+
+# UC1.5 has no seed rule. Its skill's hint checks that each entity keeps one LVC indicator.
+_EXTRA_TEMPLATES = {
+    "UC1.5": {
+        "title": "Each entity keeps one LVC indicator",
+        "applies_to": [1],
+        "kind": "uniqueness",
+        "params": {"key": ["entity_site", "entity_app", "entity_number"], "distinct": "status_lvc"},
+    }
+}
+
+
+def rule_template(requirement_id: str) -> dict | None:
+    """Returns a draft rule for `requirement_id`, built from its first seed rule, or None when there's none."""
+    if requirement_id in _EXTRA_TEMPLATES:
+        template = _EXTRA_TEMPLATES[requirement_id]
+    else:
+        seed = next((r for r in load_seed_rules() if requirement_id in r.cites), None)
+        if seed is None:
+            return None
+        template = {
+            "title": seed.title,
+            "applies_to": seed.applies_to,
+            "kind": seed.kind,
+            "params": seed.params.model_dump(),
+        }
+    slug = re.sub(r"[^a-z0-9]+", "", requirement_id.lower())
+    return {"id": f"scripted-{slug}", "cites": [requirement_id], **template}
+
+
+def _call(name: str, arguments: dict) -> ChatTurn:
+    return ChatTurn(
+        text=f"Scripted step: {name}.",
+        tool_calls=[ToolCall(id=f"scripted-{name}", name=name, arguments=arguments)],
+    )
+
+
+def _last_result(messages: list[dict], name: str) -> dict:
+    for message in reversed(messages):
+        if message.get("role") == "tool" and message.get("name") == name:
+            return json.loads(message["content"])
+    return {}
+
+
+class ScriptedChat:
+    """Replays propose, trial, and finish for the target requirement. Each turn waits `delay_s` seconds first."""
+
+    name = "scripted:demo"
+
+    def __init__(self, delay_s: float | None = None):
+        if delay_s is None:
+            delay_s = float(os.environ.get(DELAY_ENV) or 0)
+        self.delay_s = delay_s
+
+    def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        match = _TARGET.search(system)
+        if match is None:
+            raise ProviderError(raw=system[:200], message="the scripted demo can't find the target requirement")
+        requirement_id = match.group(1)
+        turns = sum(1 for m in messages if m.get("role") == "assistant")
+        draft = rule_template(requirement_id)
+        if draft is None:
+            return _call("finish", {"findings": [], "summary": f"The scripted demo has no rule for {requirement_id}."})
+        if turns == 0:
+            return _call("propose_rule", {"rule": draft})
+        proposed = _last_result(messages, "propose_rule")
+        rule_id = proposed.get("rule_id")
+        if rule_id is None:
+            return _call("finish", {"findings": [], "summary": "The scripted rule wasn't saved."})
+        if turns == 1:
+            return _call("trial_run", {"rule_id": rule_id})
+        trial = _last_result(messages, "trial_run")
+        if trial.get("outcome") == "fail":
+            failed = trial.get("failed", 0)
+            explanation = f"{draft['title']}: fails on {failed} {'packet' if failed == 1 else 'packets'}."
+            return _call(
+                "finish",
+                {
+                    "findings": [{"rule_id": rule_id, "explanation": explanation}],
+                    "summary": f"{rule_id} found a fault.",
+                },
+            )
+        return _call("finish", {"findings": [], "summary": f"{rule_id} passed, so there's nothing to report."})

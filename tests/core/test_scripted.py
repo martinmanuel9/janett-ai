@@ -1,0 +1,44 @@
+import pytest
+
+from janett_ai.core.agent.loop import run_agent
+from janett_ai.core.agent.tools import AgentContext
+from janett_ai.core.capture import read_pcap
+from janett_ai.core.generate import hello_world
+from janett_ai.core.records import capture_records
+from janett_ai.core.requirements import load_requirements
+from janett_ai.core.skills import load_builtin_skills
+from janett_ai.core.store import Store
+from janett_ai.testing import ScriptedChat, rule_template
+
+HELLO = [r.id for r in load_requirements() if r.hello_world is not None]
+
+
+@pytest.mark.parametrize("requirement_id", HELLO)
+def test_scripted_chat_finds_each_hello_world_fault(tmp_path, requirement_id):
+    req = next(r for r in load_requirements() if r.id == requirement_id)
+    skill = next(s for s in load_builtin_skills() if requirement_id in s.covers)
+    _, pcap, planted = hello_world(requirement_id)
+    records, non_dis = capture_records(read_pcap(pcap))
+    store = Store(tmp_path / "t.db")
+    ctx = AgentContext(store=store, capture_id=1, records=records, non_dis=non_dis, requirement=req, skill=skill)
+    steps = []
+    result = run_agent(ScriptedChat(delay_s=0), ctx, lambda kind, content: steps.append((kind, content)))
+    store.close()
+    assert result.status == "done", result
+    (finding,) = result.findings
+    assert set(planted[0].packets) <= set(finding.packets)
+    assert [c["result"].get("error") for k, c in steps if k == "tool"] == [None, None, None]
+
+
+def test_scripted_chat_finishes_without_a_template(tmp_path, ctx):
+    assert rule_template("UC2.3") is None
+    ctx.requirement = next(r for r in load_requirements() if r.id == "UC2.3")
+    result = run_agent(ScriptedChat(delay_s=0), ctx, lambda *_: None)
+    assert result.status == "done" and result.findings == []
+
+
+def test_scripted_chat_reads_its_delay(monkeypatch):
+    monkeypatch.setenv("JANETT_SCRIPTED_DELAY_S", "0.5")
+    assert ScriptedChat().delay_s == 0.5
+    monkeypatch.delenv("JANETT_SCRIPTED_DELAY_S")
+    assert ScriptedChat().delay_s == 0

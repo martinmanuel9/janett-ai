@@ -9,6 +9,7 @@ import httpx
 import openai
 
 from janett_ai.core.provider import ChatProvider, ChatTurn, Provider, ProviderError, ToolCall, ToolSpec
+from janett_ai.testing import ScriptedChat
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
@@ -268,12 +269,19 @@ _OLLAMA_MODELS = [
     ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
 ]
 _CLAUDE_MODEL = ("claude-sonnet-5-5", "Claude Sonnet 5.5 (cloud)")
+SCRIPTED_MODEL = {"id": "scripted:demo", "label": "Scripted demo (no model)"}
 
 
 def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
-    """Models the chat UI can offer. Claude appears only when an API key is set."""
-    models = [
-        {"id": f"ollama:{model}", "label": label, "default": i == 0} for i, (model, label) in enumerate(_OLLAMA_MODELS)
+    """Models the chat UI can offer. Claude appears only when an API key is set.
+
+    With `JANETT_SCRIPTED_MODEL=1`, the scripted demo comes first and is the default, for demos and browser tests.
+    """
+    scripted = env.get("JANETT_SCRIPTED_MODEL") == "1"
+    models = [{**SCRIPTED_MODEL, "default": True}] if scripted else []
+    models += [
+        {"id": f"ollama:{model}", "label": label, "default": i == 0 and not scripted}
+        for i, (model, label) in enumerate(_OLLAMA_MODELS)
     ]
     if env.get("ANTHROPIC_API_KEY"):
         models.append({"id": f"anthropic:{_CLAUDE_MODEL[0]}", "label": _CLAUDE_MODEL[1], "default": False})
@@ -284,6 +292,8 @@ def chat_provider(model_id: str, env: Mapping[str, str] = os.environ) -> ChatPro
     if model_id not in {m["id"] for m in available_models(env)}:
         raise ValueError(f"unknown model {model_id!r}")
     kind, model = model_id.split(":", 1)
+    if kind == "scripted":
+        return ScriptedChat()
     if kind == "anthropic":
         return AnthropicChat(model)
     return OllamaChat(model, env.get("JANETT_OLLAMA_HOST") or DEFAULT_OLLAMA_HOST)

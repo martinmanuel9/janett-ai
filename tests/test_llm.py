@@ -15,6 +15,7 @@ from janett_ai.llm import (
     chat_provider,
     provider_from_env,
 )
+from janett_ai.testing import ScriptedChat
 
 SCHEMA = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
 STRICT_SCHEMA = {**SCHEMA, "additionalProperties": False}
@@ -478,3 +479,17 @@ def test_chat_provider_rejects_unknown_model():
         chat_provider("ollama:bogus", {})
     with pytest.raises(ValueError):
         chat_provider("anthropic:claude-sonnet-5-5", {})  # no key, so not offered
+
+
+def test_available_models_offers_the_scripted_demo_only_when_enabled():
+    assert all(m["id"] != "scripted:demo" for m in available_models({}))
+    assert all(m["id"] != "scripted:demo" for m in available_models({"JANETT_SCRIPTED_MODEL": "0"}))
+    models = available_models({"JANETT_SCRIPTED_MODEL": "1"})
+    assert models[0] == {"id": "scripted:demo", "label": "Scripted demo (no model)", "default": True}
+    assert [m["default"] for m in models[1:]] == [False, False]
+
+
+def test_chat_provider_builds_the_scripted_demo():
+    assert isinstance(chat_provider("scripted:demo", {"JANETT_SCRIPTED_MODEL": "1"}), ScriptedChat)
+    with pytest.raises(ValueError):
+        chat_provider("scripted:demo", {})

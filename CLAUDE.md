@@ -30,6 +30,7 @@ the diagrams in the same commit.
 uv sync              # Install dependencies into .venv
 uv run pytest        # Run the tests (excludes live tests)
 uv run pytest -m live -s  # Run the live Ollama test (needs ornith-1.5:9b)
+uv run pytest -m e2e      # Run the browser tests (needs the front-end build and Chromium)
 uv run ruff check    # Lint
 uv run ruff format   # Format
 ```
@@ -44,6 +45,16 @@ tests; the output is gitignored, and the Docker build runs the same steps.
 npm --prefix frontend ci         # Install the locked npm packages
 npm --prefix frontend run build  # Write src/janett_ui/ and src/janett_ai/ui/assets/janett.css
 ```
+
+The browser tests in `tests/e2e/` start the API and the Dash dev server in
+threads, with a temporary database and the scripted demo model
+(`janett_ai.testing.ScriptedChat`). They fail on any console error or warning
+and on any Dash callback error. Playwright uses the Chromium at
+`JANETT_CHROMIUM`, or the DGX default under `~/.cache/ms-playwright/`.
+
+Outside Docker, Ollama is on `localhost`: set
+`JANETT_OLLAMA_URL=http://localhost:11434/v1` and
+`JANETT_OLLAMA_HOST=http://localhost:11434`.
 
 Magic UI source sits in `frontend/src/magicui/`. Add an item with
 `npx shadcn@latest add "https://magicui.design/r/<name>.json"` from
@@ -63,6 +74,13 @@ docker compose up -d --build --wait  # Build and start api and ui
 docker compose logs -f api           # Follow the API log
 docker compose exec api python -c "..."  # Call the API (port 8000 isn't published)
 docker compose down -v               # Stop and delete the data volume
+```
+
+A second stack on the same host needs its own project, port, and image name,
+so its build never retags the live stack's image:
+
+```bash
+JANETT_IMAGE=janett-ai-test:latest JANETT_UI_PORT=18050 docker compose -p janett-ai-test up -d --build --wait
 ```
 
 Never put the licensed standards in the repo or the image. `standards/` stays
