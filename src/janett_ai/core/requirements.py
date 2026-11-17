@@ -8,13 +8,19 @@ from pydantic import BaseModel
 
 
 class Requirement(BaseModel):
-    """One requirement, paraphrased from a use-case bullet."""
+    """One requirement, paraphrased from a use-case bullet.
+
+    `fields` lists the record fields that matter for the use case, in display order.
+    `hello_world` names the generator fault that the hello-world scenario plants, or is None.
+    """
 
     id: str
     group: int
     title: str
     text: str
     drafting: Literal["now", "later"]
+    fields: list[str]
+    hello_world: str | None
 
 
 def load_requirements() -> list[Requirement]:

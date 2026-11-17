@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from opendis.dis7 import EntityStatePdu
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from janett_ai.core.capture import Datagram, write_pcap
+from janett_ai.core.capture import Datagram, read_pcap, write_pcap
 from janett_ai.core.dis.codec import encode
+from janett_ai.core.requirements import load_requirements
 
 FAULTS: dict[str, str] = {
     "wrong_version": "UC1.1",
@@ -187,3 +188,33 @@ def generate(s: Scenario) -> tuple[bytes, list[PlantedFault]]:
         PlantedFault(fault=f, requirement=FAULTS[f], packets=sorted(p.order for p in targets[f])) for f in s.faults
     ]
     return write_pcap(datagrams), planted
+
+
+_HELLO_PACKETS = range(10, 16)
+_HELLO_SEED = 1
+
+
+def hello_world(requirement_id: str) -> tuple[Scenario, bytes, list[PlantedFault]]:
+    """Builds the smallest scenario that plants the fault for `requirement_id`.
+
+    The scenario runs at 1 Hz for the fewest seconds that give 10 to 15 DIS packets,
+    uses the fewest entities that the fault needs, and has a fixed seed.
+
+    Returns the scenario, the pcap bytes, and the ground truth.
+
+    Raises:
+        ValueError: If the requirement has no hello world.
+    """
+    by_id = {r.id: r for r in load_requirements()}
+    if requirement_id not in by_id:
+        raise ValueError(f"unknown requirement {requirement_id!r}")
+    fault = by_id[requirement_id].hello_world
+    if fault is None:
+        raise ValueError(f"{requirement_id} has no hello world yet.")
+    entities = max(2, _MIN_ENTITIES.get(fault, 2))
+    for seconds in range(2, 31):
+        scenario = Scenario(entities=entities, seconds=seconds, rate_hz=1, faults=[fault], seed=_HELLO_SEED)
+        pcap, planted = generate(scenario)
+        if len(read_pcap(pcap).datagrams) in _HELLO_PACKETS:
+            return scenario, pcap, planted
+    raise ValueError(f"no hello world of 10 to 15 packets for {requirement_id}")

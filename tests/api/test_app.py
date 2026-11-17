@@ -900,3 +900,29 @@ def test_compare_uses_the_newest_review_and_run(make):
     row = next(r for r in client.get(f"/captures/{capture_id}/compare").json()["rows"] if r["requirement"] == "UC1.4")
     assert row["manual"]["review_id"] == newest["id"] and row["manual"]["seconds"] == 20
     assert row["rules"]["run_id"] == last_run["id"]
+
+
+def test_hello_world_capture(make):
+    client = make()
+    r = client.post("/captures/hello-world/UC1.4")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert 10 <= body["datagrams"] <= 15
+    assert [p["requirement"] for p in body["planted"]] == ["UC1.4"]
+    names = [c["name"] for c in client.get("/captures").json()]
+    assert "Hello world: UC1.4 PDU length accuracy" in names
+
+
+def test_hello_world_errors(make):
+    client = make()
+    r = client.post("/captures/hello-world/UC2.3")
+    assert r.status_code == 422
+    assert "UC2.3 has no hello world yet." in r.text
+    assert client.post("/captures/hello-world/UC9.9").status_code == 404
+
+
+def test_requirements_include_fields(make):
+    rows = {r["id"]: r for r in make().get("/requirements").json()}
+    assert rows["UC1.4"]["hello_world"] == "bad_length"
+    assert rows["UC1.4"]["fields"][:2] == ["index", "src"]
+    assert rows["UC2.3"]["hello_world"] is None

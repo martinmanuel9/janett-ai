@@ -150,3 +150,14 @@ def test_compare_gets_the_capture_comparison():
 
     data = ApiClient("http://api", "k", transport=httpx.MockTransport(handler)).compare(3)
     assert seen == [("GET", "/captures/3/compare")] and data["capture_id"] == 3
+
+
+def test_client_hello_world():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={"id": 3})
+
+    assert make_client(handler).hello_world("UC1.4") == {"id": 3}
+    assert seen == [("POST", "/captures/hello-world/UC1.4")]

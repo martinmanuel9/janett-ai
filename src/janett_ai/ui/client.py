@@ -67,6 +67,9 @@ class ApiClient:
     def generate(self, faults: list[str]) -> dict:
         return self._request("POST", "/captures/generate", json={"faults": faults}).json()
 
+    def hello_world(self, requirement_id: str) -> dict:
+        return self._request("POST", f"/captures/hello-world/{requirement_id}").json()
+
     def run(self, capture_id: int) -> dict:
         return self._request("POST", "/runs", json={"capture_id": capture_id}).json()
 

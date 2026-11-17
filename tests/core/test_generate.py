@@ -2,8 +2,9 @@ import pytest
 from pydantic import ValidationError
 
 from janett_ai.core.capture import read_pcap
-from janett_ai.core.generate import FAULTS, PlantedFault, Scenario, generate
-from janett_ai.core.records import to_record
+from janett_ai.core.generate import FAULTS, PlantedFault, Scenario, generate, hello_world
+from janett_ai.core.records import capture_records, to_record
+from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import load_seed_rules
 from janett_ai.core.score import score
@@ -95,3 +96,35 @@ def test_mixed_capture_has_no_false_failures():
     assert len(records) == 4 * 10
     verdicts = evaluate(load_seed_rules(), records)
     assert [v.rule_id for v in verdicts if v.outcome != "pass"] == []
+
+
+HELLO = [r.id for r in load_requirements() if r.hello_world]
+
+
+@pytest.mark.parametrize("req", HELLO)
+def test_hello_world_plants_one_fault(req):
+    scenario, data, planted = hello_world(req)
+    records, _ = capture_records(read_pcap(data))
+    assert 10 <= len(records) <= 15
+    assert scenario.rate_hz == 1
+    assert [p.requirement for p in planted] == [req]
+    assert len(planted) == 1
+
+
+@pytest.mark.parametrize("req", [r for r in HELLO if r != "UC1.5"])
+def test_hello_world_is_detected_by_seed_rule(req):
+    _, data, planted = hello_world(req)
+    records, _ = capture_records(read_pcap(data))
+    rules = load_seed_rules()
+    row = {r.requirement: r for r in score(evaluate(rules, records), rules, planted)}[req]
+    assert row.planted > 0
+    assert row.detected == row.planted
+
+
+def test_hello_world_is_deterministic():
+    assert hello_world("UC1.4")[1] == hello_world("UC1.4")[1]
+
+
+def test_hello_world_without_fault_raises():
+    with pytest.raises(ValueError, match="UC2.3"):
+        hello_world("UC2.3")

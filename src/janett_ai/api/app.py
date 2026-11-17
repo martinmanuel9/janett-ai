@@ -20,7 +20,7 @@ from janett_ai.core.agent.loop import AgentResult, run_agent
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
-from janett_ai.core.generate import Scenario, generate
+from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.provider import ChatProvider, Provider, ProviderError
 from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import Requirement, load_requirements
@@ -239,6 +239,16 @@ def create_app(
         """Generates a demo capture with planted faults and returns its summary plus `planted`."""
         pcap, planted = generate(scenario)
         name = f"generated-seed{scenario.seed}" + "".join(f"-{f}" for f in scenario.faults)
+        return {**stored_capture(name, pcap, planted), "planted": [p.model_dump() for p in planted]}
+
+    @app.post("/captures/hello-world/{requirement_id}")
+    def hello_world_capture(requirement_id: str) -> dict:
+        """Generates the smallest capture that plants one requirement's fault, like `POST /captures/generate`."""
+        req = requirement(requirement_id)
+        if req.hello_world is None:
+            raise HTTPException(422, f"{req.id} has no hello world yet.")
+        _, pcap, planted = hello_world(req.id)
+        name = f"Hello world: {req.id} {req.title}"
         return {**stored_capture(name, pcap, planted), "planted": [p.model_dump() for p in planted]}
 
     @app.get("/captures")
