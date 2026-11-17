@@ -126,7 +126,7 @@ def test_agent_client_paths():
         "requirement_id": "UC1.1",
         "model": "m",
         "think": True,
-        "observer_budget": 20,
+        "observer_budget": 8,
         "rounds": 1,
         "critic": "auto",
     }

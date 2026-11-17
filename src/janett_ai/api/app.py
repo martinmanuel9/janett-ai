@@ -74,7 +74,7 @@ class AgentRunRequest(BaseModel):
     requirement_id: str
     model: str
     think: bool = False
-    observer_budget: int = Field(20, ge=0, le=50)
+    observer_budget: int = Field(8, ge=0, le=50)
     rounds: int = Field(1, ge=1, le=3)
     critic: str = "auto"
 

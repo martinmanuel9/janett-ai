@@ -74,7 +74,7 @@ def test_agent_run_settings_round_trip(make):
 def test_agent_run_defaults_and_no_critic(make):
     client = make(lambda _id: FakeChatProvider([finish()]))
     run = _wait(client, _start(client, _capture(client), critic="none").json()["id"])
-    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (20, 1, None)
+    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (8, 1, None)
 
 
 def test_auto_critic_without_an_available_default_is_none(make):

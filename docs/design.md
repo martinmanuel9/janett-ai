@@ -342,7 +342,7 @@ app, and adds local vector search over the specifications.
   citation marks that packet's verdict **Disputed**. It never changes a
   verdict, a finding, or a score. The controller answers disputes in its
   decision, for example by revising the rule.
-- **D49. Budgets.** The observer reviews at most 20 packets per round by
+- **D49. Budgets.** The observer reviews at most 8 packets per round by
   default, 0 to 50, set on the run form. Flagged packets come first, then
   evenly spaced packets that passed. The controller runs 1 round by default
   and at most 3. A decision other than accept or stop starts a new round

@@ -194,7 +194,7 @@ Set these in the run settings on **AI analysis**:
 
 | Setting              | What it does                                      | Default | Range |
 | -------------------- | ------------------------------------------------- | ------- | ----- |
-| **Observer packets** | How many packets the observer reviews.            | 20      | 0-50  |
+| **Observer packets** | How many packets the observer reviews.            | 8       | 0-50  |
 | **Rounds**           | How many controller rounds the run may use.       | 1       | 1-3   |
 | **Critic**           | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 

@@ -52,7 +52,7 @@ def observer_calls(provider):
 
 
 def test_settings_defaults():
-    assert RunSettings().model_dump() == {"observer_budget": 20, "rounds": 1, "time_limit_s": 900}
+    assert RunSettings().model_dump() == {"observer_budget": 8, "rounds": 1, "time_limit_s": 900}
 
 
 def test_pick_packets_flagged_first_then_evenly_spaced():
@@ -92,6 +92,16 @@ def test_observer_prompt_lists_passages_and_fields(ctx):
     prompt = call_[1][0]["content"]
     assert "[p1#1] Invented spec text for tests:" in prompt
     assert "- length: " in prompt
+
+
+def test_observer_prompt_gives_only_this_packets_verdict(ctx):
+    # The trial's detail describes the failing packets, so it would mislead the observer on a passing one.
+    index_invented_spec(ctx.store)
+    controller, _, _ = run(ctx, [*happy_turns(), observe(), decide()], observer_budget=1)
+    (call_,) = observer_calls(controller)
+    prompt = call_[1][0]["content"]
+    assert "Trial result" not in prompt
+    assert "The rule's verdict on this packet: " in prompt
 
 
 def test_unflagged_packet_outcome_is_pass(ctx, planted):

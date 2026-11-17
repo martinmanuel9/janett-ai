@@ -136,7 +136,7 @@ class ApiClient:
         requirement_id: str,
         model: str,
         think: bool,
-        observer_budget: int = 20,
+        observer_budget: int = 8,
         rounds: int = 1,
         critic: str = "auto",
     ) -> dict:

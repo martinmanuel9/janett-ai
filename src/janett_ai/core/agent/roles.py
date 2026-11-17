@@ -41,7 +41,7 @@ Record = Callable[[str, dict, str, int], None]
 class RunSettings(BaseModel):
     """How much work an agent run may do. `time_limit_s` covers the whole run."""
 
-    observer_budget: int = 20
+    observer_budget: int = 8
     rounds: int = 1
     time_limit_s: float = 900
 
@@ -359,7 +359,7 @@ def _packet_prompt(ctx: AgentContext, target: _Target, rec: dict) -> str:
         f"Requirement {req.id}: {req.title}\n{req.text}\n\n"
         f"Rule {rule.id} v{rule.version}: {rule.title}\n"
         f"Kind {rule.kind}, parameters {json.dumps(rule.params.model_dump())}\n"
-        f"Trial result: {target.verdict.detail}\n\n"
+        "\n"
         f"Packet {rec['index']}. The rule's verdict on this packet: {_outcome(target, rec)}.\n"
         f"Record fields:\n{fields}\n\n"
         f"Passages:\n{passages or '(Search found no passages, so nothing can be cited.)'}"

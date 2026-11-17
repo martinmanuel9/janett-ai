@@ -12,7 +12,7 @@ from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import _guarded, error_alert
 
 # The limits of the run settings, which the API enforces too.
-DEFAULT_OBSERVER_BUDGET, MAX_OBSERVER_BUDGET = 20, 50
+DEFAULT_OBSERVER_BUDGET, MAX_OBSERVER_BUDGET = 8, 50
 DEFAULT_ROUNDS, MAX_ROUNDS = 1, 3
 NO_CHOICE = "Choose a capture, a use case, and a model first."
 NO_RUN = "Choose a run first."

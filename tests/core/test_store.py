@@ -335,7 +335,7 @@ def test_agent_run_keeps_settings_and_step_roles(store):
     assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (5, 3, "c")
     assert [(s["kind"], s["role"], s["round"]) for s in run["steps"]] == [("observation", "observer", 2)]
     default = store.agent_run(_agent_run(store, capture_id))
-    assert (default["observer_budget"], default["rounds"], default["critic_model"]) == (20, 1, None)
+    assert (default["observer_budget"], default["rounds"], default["critic_model"]) == (8, 1, None)
 
 
 def test_slice_4_agent_runs_gain_settings_and_step_roles(tmp_path):

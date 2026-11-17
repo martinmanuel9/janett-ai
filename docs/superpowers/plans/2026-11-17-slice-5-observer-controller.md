@@ -26,7 +26,7 @@
 - Everything runs locally: Ollama at `JANETT_OLLAMA_HOST`, with no Supabase, Vercel, Linear, or cloud vector store. Claude appears only when `ANTHROPIC_API_KEY` is set.
 - UIs bind to 100.121.141.87 in compose, never 0.0.0.0 on the host.
 - Exact values:
-  - Observer budget: default 20, range 0–50.
+  - Observer budget: default 8, range 0–50.
   - Controller rounds: default 1, range 1–3.
   - Run time limit: 900 s.
   - Controller steps per round: 15 (`MAX_STEPS`).

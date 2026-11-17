@@ -788,7 +788,7 @@ class Store:
         skill_version: int,
         model: str,
         think: bool,
-        observer_budget: int = 20,
+        observer_budget: int = 8,
         rounds: int = 1,
         critic_model: str | None = None,
     ) -> int:

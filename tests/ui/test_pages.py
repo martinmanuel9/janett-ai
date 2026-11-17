@@ -1401,7 +1401,7 @@ def test_run_form_has_settings_with_defaults():
     page = ai.layout(_page_client(agent_runs=[]))
     fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
     budget, rounds = fields["agent-observer-budget"], fields["agent-rounds"]
-    assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 20)
+    assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 8)
     assert (rounds.type, rounds.min, rounds.max, rounds.value) == ("number", 1, 3, 1)
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "auto"
@@ -1426,7 +1426,7 @@ def test_run_form_sends_settings():
     ]
     client = FakeClient(start_agent={"id": 9})
     agent_start(client, observer_budget=None, rounds=99, critic=None)
-    assert client.calls[0][2] == {"observer_budget": 20, "rounds": 3, "critic": "auto"}
+    assert client.calls[0][2] == {"observer_budget": 8, "rounds": 3, "critic": "auto"}
     agent_start(client, observer_budget=-4, rounds=0, critic="m")
     assert client.calls[1][2] == {"observer_budget": 0, "rounds": 1, "critic": "m"}
     app = ui.create_dash(_page_client(agent_runs=[]))
