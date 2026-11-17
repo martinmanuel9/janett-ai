@@ -9,7 +9,7 @@ from janett_ai.core.embeddings import (
     EmbeddingError,
     HashEmbedder,
     OllamaEmbedder,
-    embed_corpus,
+    embed_pending,
     embedder_from_env,
 )
 from janett_ai.core.store import EMBED_DIM
@@ -41,36 +41,40 @@ def test_hash_embedder_is_deterministic_and_normalized():
     assert e.name == "hash"
 
 
-def test_embed_corpus_skips_when_unchanged_and_rebuilds_on_model_change(store):
+def test_embed_pending_skips_current_vectors_and_adds_a_second_model(store):
     store.replace_chunks("ipv6", _chunks(40))
     first = CountingEmbedder()
-    assert embed_corpus(store, first, "ipv6") == 40
+    assert embed_pending(store, first, "ipv6") == 40
     assert first.texts == 40
     assert store.vector_count("ipv6") == store.chunk_count("ipv6") == 40
-    assert embed_corpus(store, first, "ipv6") == 0
+    assert embed_pending(store, first, "ipv6") == 0
     assert first.texts == 40
     second = CountingEmbedder("other")
-    assert embed_corpus(store, second, "ipv6") == 40
-    assert second.texts == 40
-    assert store.vector_count("ipv6") == store.chunk_count("ipv6")
+    assert embed_pending(store, second, "ipv6") == 40
+    assert store.vector_count("ipv6", "count") == store.vector_count("ipv6", "other") == 40
 
 
 def test_replace_chunks_invalidates_vectors(store):
     store.replace_chunks("ipv6", _chunks(3))
-    embed_corpus(store, CountingEmbedder(), "ipv6")
+    embed_pending(store, CountingEmbedder(), "ipv6")
     store.replace_chunks("ipv6", _chunks(2))
     assert store.vector_count("ipv6") == 0
-    assert store.get_meta("vec:ipv6") is None
+    assert len(store.pending_embeddings("ipv6", "count")) == 2
 
 
-def test_embed_corpus_replaces_another_models_vectors(store):
+def test_models_keep_separate_vectors(store):
     store.replace_chunks("ipv6", _chunks(3))
-    embed_corpus(store, CountingEmbedder(), "ipv6")
-    embed_corpus(store, HashEmbedder(), "ipv6")
-    assert store.vector_count("ipv6") == 3
+    embed_pending(store, CountingEmbedder(), "ipv6")
+    embed_pending(store, HashEmbedder(), "ipv6")
     query = [1.0] + [0.0] * (EMBED_DIM - 1)
     assert len(store.nearest_chunks("ipv6", query, 2, model="hash")) == 2
-    assert store.nearest_chunks("ipv6", query, 2, model="count") == []
+    assert len(store.nearest_chunks("ipv6", query, 2, model="count")) == 2
+    assert store.nearest_chunks("ipv6", query, 2, model="absent") == []
+
+
+def test_pending_embeddings_refuses_an_unknown_corpus(store):
+    with pytest.raises(ValueError, match="standard"):
+        store.pending_embeddings("standard", "hash")
 
 
 def test_another_dimension_is_refused(store):

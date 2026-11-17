@@ -24,7 +24,7 @@ from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap
 from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
-from janett_ai.core.embeddings import Embedder, embed_corpus
+from janett_ai.core.embeddings import Embedder, EmbeddingWorker
 from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
 from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
@@ -148,21 +148,15 @@ def create_app(
     lists the model IDs that agent runs accept. At most one agent run is
     running at a time; runs left running by an earlier process are marked failed.
 
-    When `embedder` is set, a background thread embeds the passages of each corpus once it is chunked, so search can
-    match meaning. Without an embedder, or when it fails, search uses keywords only.
+    When `embedder` is set, an `EmbeddingWorker` embeds the passages of each corpus once it is chunked, so search can
+    match meaning, and `POST /embeddings/refresh` wakes it. Without an embedder, or when it fails, search uses keywords only.
     """
     indexing = threading.Event()  # set while the background index runs
     agent_lock = threading.Lock()  # makes the running check and the insert of a new run atomic
     stop_events: dict[int, threading.Event] = {}  # one per running agent run
     store.fail_running_agent_runs("interrupted by a restart")
 
-    def embed_in_background(corpus: str) -> None:
-        if embedder is None or not store.vectors_available:
-            return
-        try:
-            embed_corpus(store, embedder, corpus)
-        except Exception:  # noqa: BLE001 - a down embedder must not stop the app
-            _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
+    worker = EmbeddingWorker(store, embedder) if embedder is not None and store.vectors_available else None
 
     def index_spec(path: Path) -> None:
         try:
@@ -171,7 +165,8 @@ def create_app(
             _log.exception("could not index %s; running without the spec", path)
         finally:
             indexing.clear()
-        embed_in_background("dis")
+        if worker is not None:
+            worker.wake()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -179,12 +174,16 @@ def create_app(
             index_rfcs(store)  # two small text files; idempotent by sha256
         except Exception:  # noqa: BLE001 - a bad index must not stop the app
             _log.exception("could not index the IPv6 RFCs; running without them")
-        if embedder is not None:
-            threading.Thread(target=embed_in_background, args=("ipv6",), name="embed-ipv6", daemon=True).start()
         if spec_pdf is not None:
             indexing.set()
             threading.Thread(target=index_spec, args=(spec_pdf,), name="spec-index", daemon=True).start()
-        yield
+        if worker is not None:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
 
     def require_key(x_api_key: str | None = Header(default=None)) -> None:
         if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
@@ -355,9 +354,23 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        """Reports liveness, whether the spec PDF is indexed, and the LLM in use."""
+        """Reports liveness, whether the spec PDF is indexed, the LLM in use, and each corpus's embedding state.
+
+        A corpus is `indexing`, `embedding`, `ready`, or `failed`. Without an embedder, `ready` means chunked.
+        """
         indexed = not indexing.is_set() and spec_indexed(store)
-        return {"ok": True, "spec_indexed": indexed, "llm": provider.name}
+        if worker is not None:
+            corpora = worker.status()
+        else:
+            corpora = {c: "ready" if store.chunk_count(c) else "indexing" for c in store.embedding_corpora()}
+        return {"ok": True, "status": "ok", "spec_indexed": indexed, "llm": provider.name, "corpora": corpora}
+
+    @app.post("/embeddings/refresh", status_code=202)
+    def refresh_embeddings() -> dict:
+        """Wakes the embedding worker to embed new or changed passages now. Returns at once."""
+        if worker is not None:
+            worker.wake()
+        return {"status": "accepted"}
 
     @app.get("/requirements")
     def list_requirements(protocol: Protocol | None = None) -> list[dict]:

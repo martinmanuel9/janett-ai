@@ -48,6 +48,13 @@ _AGENT_RUN_COLUMNS = (
 )
 
 
+# Corpora whose passages get vectors. Task 6 adds "standard".
+_EMBEDDING_CORPORA = ("dis", "ipv6")
+
+# Sorts numeric page labels (DIS pages) by number and leaves other labels to their text order.
+_PAGE_ORDER = "(CASE WHEN {p} ~ '^[0-9]+$' THEN {p}::bigint END), {p} COLLATE \"C\""
+
+
 class Conflict(Exception):
     """Raised when a change breaks the draft, reviewed, approved, retired lifecycle, or races another change."""
 
@@ -214,7 +221,7 @@ class Store:
             rows = conn.execute(
                 "SELECT page, text FROM spec_pages, websearch_to_tsquery('english', %s) q "
                 "WHERE corpus = %s AND to_tsvector('english', text) @@ q "
-                "ORDER BY ts_rank_cd(to_tsvector('english', text), q) DESC, page COLLATE \"C\" LIMIT %s",
+                f"ORDER BY ts_rank_cd(to_tsvector('english', text), q) DESC, {_PAGE_ORDER.format(p='page')} LIMIT %s",
                 (match, corpus, k),
             ).fetchall()
         return [(_page_label(corpus, r["page"]), r["text"]) for r in rows]
@@ -245,7 +252,6 @@ class Store:
         """Replaces the stored passages of one `corpus` with `chunks`, dropping their vectors."""
         with self._tx() as conn:
             conn.execute("DELETE FROM spec_chunks WHERE corpus = %s", (corpus,))  # cascades to chunk_embeddings
-            conn.execute("DELETE FROM meta WHERE key = %s", (f"vec:{corpus}",))
             conn.cursor().executemany(
                 "INSERT INTO spec_chunks (corpus, chunk_id, page, passage, start, end_, text, embed_hash) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
@@ -285,8 +291,19 @@ class Store:
             rows = conn.execute(
                 f"SELECT {_CHUNK_COLUMNS} FROM spec_chunks c, websearch_to_tsquery('english', %s) q "
                 "WHERE c.corpus = %s AND c.tsv @@ q "
-                'ORDER BY ts_rank_cd(c.tsv, q) DESC, c.chunk_id COLLATE "C" LIMIT %s',
+                f"ORDER BY ts_rank_cd(c.tsv, q) DESC, {_PAGE_ORDER.format(p='c.page')}, c.passage LIMIT %s",
                 (match, corpus, k),
+            ).fetchall()
+        return [_to_chunk(r) for r in rows]
+
+    def chunks_containing(self, text: str, k: int, corpus: str) -> list[Chunk]:
+        """Returns up to `k` passages of `corpus` whose text contains `text` verbatim, ignoring case."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                f"SELECT {_CHUNK_COLUMNS} FROM spec_chunks c "
+                "WHERE c.corpus = %s AND position(lower(%s) in lower(c.text)) > 0 "
+                f"ORDER BY {_PAGE_ORDER.format(p='c.page')}, c.passage LIMIT %s",
+                (corpus, text, k),
             ).fetchall()
         return [_to_chunk(r) for r in rows]
 
@@ -299,14 +316,14 @@ class Store:
     # Passage vectors
 
     def replace_vectors(self, corpus: str, dim: int, rows: list[tuple[str, list[float]]], *, model: str) -> None:
-        """Replaces the vectors of `corpus` with `rows` of (chunk ID, vector) from `model`.
+        """Replaces the `model` vectors of `corpus` with `rows` of (chunk ID, vector).
 
         Raises `ValueError` unless `dim` is `EMBED_DIM`. Chunk IDs that aren't stored are skipped.
         """
         if dim != EMBED_DIM:
             raise ValueError(f"the embedding model {model} has {dim} dimensions; the store needs {EMBED_DIM}")
         with self._tx() as conn:
-            conn.execute("DELETE FROM chunk_embeddings WHERE corpus = %s", (corpus,))
+            conn.execute("DELETE FROM chunk_embeddings WHERE corpus = %s AND model = %s", (corpus, model))
             conn.cursor().executemany(
                 "INSERT INTO chunk_embeddings (corpus, chunk_id, model, embed_hash, embedding) "
                 "SELECT corpus, chunk_id, %s, embed_hash, %s::extensions.vector FROM spec_chunks "
@@ -314,21 +331,72 @@ class Store:
                 [(model, _vector_text(vector), corpus, chunk_id) for chunk_id, vector in rows],
             )
 
-    def vector_count(self, corpus: str) -> int:
-        """Returns how many passages of `corpus` have a vector."""
+    def embedding_corpora(self) -> tuple[str, ...]:
+        """Returns the corpora whose passages get vectors."""
+        return _EMBEDDING_CORPORA
+
+    def pending_embeddings(self, corpus: str, model: str, limit: int = 64) -> list[tuple[str, str, str]]:
+        """Returns up to `limit` (chunk ID, text, embed hash) rows of `corpus` that need a `model` vector.
+
+        A row needs one when it has none for `model`, or when its vector came from different text.
+        Raises `ValueError` for a corpus that gets no vectors.
+        """
+        if corpus not in _EMBEDDING_CORPORA:
+            raise ValueError(f"no embeddings for corpus {corpus!r}")
         with self._tx() as conn:
-            row = conn.execute("SELECT count(*) AS n FROM chunk_embeddings WHERE corpus = %s", (corpus,)).fetchone()
+            rows = conn.execute(
+                "SELECT c.chunk_id, c.text, c.embed_hash FROM spec_chunks c "
+                "LEFT JOIN chunk_embeddings e ON e.corpus = c.corpus AND e.chunk_id = c.chunk_id AND e.model = %s "
+                "WHERE c.corpus = %s AND (e.chunk_id IS NULL OR e.embed_hash <> c.embed_hash) "
+                f"ORDER BY {_PAGE_ORDER.format(p='c.page')}, c.passage LIMIT %s",
+                (model, corpus, limit),
+            ).fetchall()
+        return [(r["chunk_id"], r["text"], r["embed_hash"]) for r in rows]
+
+    def publish_embeddings(self, corpus: str, model: str, rows: list[tuple[str, str, list[float]]]) -> int:
+        """Stores `model` vectors given as (chunk ID, embed hash, vector) and returns how many it wrote.
+
+        Skips a row whose passage changed since its hash was read, so a stale vector never lands.
+        Raises `ValueError` when a vector isn't `EMBED_DIM` long.
+        """
+        for _, _, vector in rows:
+            if len(vector) != EMBED_DIM:
+                raise ValueError(f"the embedding model {model} has {len(vector)} dimensions; need {EMBED_DIM}")
+        written = 0
+        with self._tx() as conn:
+            for chunk_id, embed_hash, vector in rows:
+                cursor = conn.execute(
+                    "INSERT INTO chunk_embeddings (corpus, chunk_id, model, embed_hash, embedding) "
+                    "SELECT corpus, chunk_id, %s, embed_hash, %s::extensions.vector FROM spec_chunks "
+                    "WHERE corpus = %s AND chunk_id = %s AND embed_hash = %s "
+                    "ON CONFLICT (corpus, chunk_id, model) "
+                    "DO UPDATE SET embed_hash = excluded.embed_hash, embedding = excluded.embedding",
+                    (model, _vector_text(vector), corpus, chunk_id, embed_hash),
+                )
+                written += cursor.rowcount
+        return written
+
+    def vector_count(self, corpus: str, model: str | None = None) -> int:
+        """Returns how many passages of `corpus` have a vector, from `model` when it is set."""
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT count(*) AS n FROM chunk_embeddings WHERE corpus = %s AND (%s::text IS NULL OR model = %s)",
+                (corpus, model, model),
+            ).fetchone()
         return int(row["n"])
 
     def nearest_chunks(self, corpus: str, vector: list[float], k: int, *, model: str) -> list[Chunk]:
         """Returns the `k` passages of `corpus` whose `model` vectors are nearest to `vector`, closest first."""
         with self._tx() as conn:
+            conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")  # keeps the model filter from starving k
             rows = conn.execute(
-                f"SELECT {_CHUNK_COLUMNS} FROM chunk_embeddings e "
-                "JOIN spec_chunks c ON c.corpus = e.corpus AND c.chunk_id = e.chunk_id "
-                "WHERE e.corpus = %s AND e.model = %s "
-                "ORDER BY e.embedding OPERATOR(extensions.<=>) %s::extensions.vector LIMIT %s",
-                (corpus, model, _vector_text(vector), k),
+                "WITH near AS MATERIALIZED ("
+                "  SELECT e.corpus, e.chunk_id, e.embedding OPERATOR(extensions.<=>) %s::extensions.vector AS dist "
+                "  FROM chunk_embeddings e WHERE e.corpus = %s AND e.model = %s ORDER BY dist LIMIT %s) "
+                f"SELECT {_CHUNK_COLUMNS} FROM near n "
+                "JOIN spec_chunks c ON c.corpus = n.corpus AND c.chunk_id = n.chunk_id "
+                'ORDER BY n.dist, c.chunk_id COLLATE "C"',
+                (_vector_text(vector), corpus, model, k),
             ).fetchall()
         return [_to_chunk(r) for r in rows]
 

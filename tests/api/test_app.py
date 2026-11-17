@@ -84,7 +84,7 @@ def test_requires_key(make):
 
 def test_health_without_spec(make):
     body = make().get("/health").json()
-    assert body == {"ok": True, "spec_indexed": False, "llm": "fake:fake"}
+    assert body["ok"] is True and body["spec_indexed"] is False and body["llm"] == "fake:fake"
 
 
 def test_requirements(make):
@@ -1404,3 +1404,22 @@ def test_packet_404s_for_an_unknown_capture_or_index(make):
     assert client.get(f"/captures/{capture_id}/packets/999").status_code == 404
     assert client.get(f"/captures/{capture_id}/packets/-1").status_code == 404
     assert client.get("/captures/12345/packets/0").status_code == 404
+
+
+def test_health_lists_corpora(make):
+    corpora = make().get("/health").json()["corpora"]
+    assert {"dis", "ipv6"} <= set(corpora)
+
+
+def test_refresh_wakes_the_worker_and_health_reports_ready(make_store):
+    from janett_ai.core.embeddings import HashEmbedder
+
+    store = make_store()
+    app = create_app(store, FakeProvider([]), "secret", set(), embedder=HashEmbedder())
+    with TestClient(app, headers=KEY) as client:
+        assert client.post("/embeddings/refresh").status_code == 202
+        deadline = time.monotonic() + 10
+        while client.get("/health").json()["corpora"]["ipv6"] != "ready" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert client.get("/health").json()["corpora"]["ipv6"] == "ready"
+    assert store.vector_count("ipv6", "hash") == store.chunk_count("ipv6") > 0

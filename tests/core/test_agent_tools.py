@@ -230,13 +230,11 @@ def test_ipv6_list_requirements_shows_ipv6_context(ctx6):
 
 
 def test_search_spec_uses_the_context_embedder(ctx6):
-    from janett_ai.core.embeddings import HashEmbedder, embed_corpus
+    from janett_ai.core.embeddings import HashEmbedder, embed_pending
 
     index_rfcs(ctx6.store)
-    if not ctx6.store.vectors_available:
-        pytest.skip("sqlite-vec isn't available")
     embedder = HashEmbedder()
-    embed_corpus(ctx6.store, embedder, "ipv6")
+    embed_pending(ctx6.store, embedder, "ipv6")
     calls = []
 
     class Spy:
