@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -392,6 +393,24 @@ def test_slice_3_database_gains_the_ipv6_seed_rules(tmp_path):
     assert len(dis) == 7
     assert all(r.protocol == "dis" for r in dis)  # a body without "protocol" reads as DIS
     assert {r.id for r in store.approved_rules("ipv6")} >= {"SEED6-PAYLOAD-LENGTH", "SEED6-HOP-LIMIT"}
+
+
+def test_seed_rules_regain_their_citations(tmp_path):
+    path = tmp_path / "old.db"
+    Store(path).close()
+    with sqlite3.connect(path) as conn:
+        for rule_id in ("SEED-LENGTH", "SEED6-HOP-LIMIT"):
+            (body,) = conn.execute("SELECT body FROM rules WHERE id = ?", (rule_id,)).fetchone()
+            stripped = {k: v for k, v in json.loads(body).items() if k != "citations"}
+            conn.execute("UPDATE rules SET body = ?, status = 'retired' WHERE id = ?", (json.dumps(stripped), rule_id))
+    store = Store(path)
+    shipped = {r.id: r for r in load_seed_rules()}
+    for rule_id in ("SEED-LENGTH", "SEED6-HOP-LIMIT"):
+        (stored,) = [r for r in store.rules() if r.id == rule_id]
+        assert stored.citations == shipped[rule_id].citations and stored.citations
+        assert stored.status == "retired"
+        assert stored.model_dump(exclude={"status"}) == shipped[rule_id].model_dump(exclude={"status"})
+    store.close()
 
 
 def test_capture_keeps_protocol_format_and_labels(store):

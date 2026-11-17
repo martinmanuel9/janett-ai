@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from janett_ai.api.app import create_app
+from janett_ai.core.citations import Citation
 from janett_ai.core.generate import FAULTS
 from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderError
 from janett_ai.core.records import FIELDS, fields_for
@@ -310,6 +311,21 @@ def test_put_rule_keeps_citations(make):
     r = client.put(f"/rules/SEED6-HOP-LIMIT/{kept['version']}", json={**body, "citations": bad})
     assert r.status_code == 422
     assert "Quote not found in RFC 8200 §3" in r.text
+
+
+def test_title_only_edit_keeps_a_citation_that_no_longer_verifies(make):
+    client = make()
+    index_rfcs(client.store)
+    (seed,) = [r for r in client.get("/rules").json() if r["id"] == "SEED6-HOP-LIMIT"]
+    body = {k: seed[k] for k in ("id", "title", "cites", "applies_to", "kind", "params")}
+    stale = {"corpus": "ipv6", "page": "8200 §3", "quote": "A sentence the RFC no longer has."}
+    rule = next(r for r in client.store.rules() if r.id == "SEED6-HOP-LIMIT")
+    client.store.edit_rule("SEED6-HOP-LIMIT", 1, rule.model_copy(update={"citations": [Citation(**stale)]}))
+    (draft,) = [r for r in client.get("/rules").json() if r["id"] == "SEED6-HOP-LIMIT" and r["version"] == 2]
+    assert [c["status"] for c in draft["resolved_citations"]] == ["invalid"]
+    r = client.put("/rules/SEED6-HOP-LIMIT/2", json={**body, "title": "renamed"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["title"], r.json()["citations"]) == ("renamed", [{**stale, "passage": None}])
 
 
 def test_rules_carry_resolved_citations(make):
@@ -701,6 +717,17 @@ def test_manual_review_is_scored(make):
     review_id = r.json()["id"]
     assert client.get(f"/manual-reviews/{review_id}").json()["score"] == r.json()["score"]
     assert [x["id"] for x in client.get(f"/captures/{capture_id}/manual-reviews").json()] == [review_id]
+
+
+@pytest.mark.parametrize("extra", [{"status": "inconclusive"}, {"reason": "Quote needs the DIS spec"}])
+def test_manual_flags_are_always_confirmed(make, extra):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets, **extra}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 30, "flags": [flag]})
+    assert r.status_code == 422
+    assert "always confirmed" in r.text
+    assert client.get(f"/captures/{capture_id}/manual-reviews").json() == []
 
 
 def test_manual_review_rejects_unknown_packet(make):

@@ -497,12 +497,15 @@ def create_app(
         """Stores a manual review; returns it with a `score`, or null without planted faults.
 
         Returns 422 for a flag that names an unknown requirement, a requirement of another
-        protocol than the capture's, or a packet index that isn't a record of the capture.
+        protocol than the capture's, or a packet index that isn't a record of the capture. A manual
+        flag is always confirmed, so a flag with another `status` or with a `reason` gets a 422 too.
         """
         capture = get_capture(capture_id)
         protocol = PROTOCOL_NAMES[capture["protocol"]]
         indexes = {r["index"] for r in records_of(capture)[0]}
         for flag in body.flags:
+            if flag.status != "confirmed" or flag.reason:
+                raise HTTPException(422, "A manual flag is always confirmed; leave out status and reason.")
             if flag.requirement not in requirements:
                 raise HTTPException(422, f"no requirement {flag.requirement}")
             if requirements[flag.requirement].protocol != capture["protocol"]:
@@ -903,13 +906,14 @@ def create_app(
         if body.get("protocol", current.protocol) != current.protocol:
             name = PROTOCOL_NAMES[current.protocol]
             raise HTTPException(422, f"{rule_id} is {_article(name)} {name} rule; an edit can't change its protocol")
-        if "citations" not in body:
+        sent = "citations" in body
+        if not sent:
             body = {**body, "citations": [c.model_dump(mode="json") for c in current.citations]}
         try:
             draft = RuleDraft.for_protocol(body, current.protocol)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors(include_url=False)) from exc
-        for citation in draft.citations:
+        for citation in draft.citations if sent else []:  # kept citations pass through unchecked
             checked = resolve(store, citation)
             if checked.status == "invalid":
                 raise HTTPException(422, checked.reason)

@@ -72,3 +72,16 @@ def test_scripted_ipv6_templates_are_ipv6_rules():
     assert template["protocol"] == "ipv6"
     assert template["params"]["field"] == "hop_limit"
     assert rule_template("UC1.4").get("protocol", "dis") == "dis"
+
+
+def test_scripted_dis_run_cites_an_indexed_passage(ctx):
+    from tests.agent_turns import index_invented_spec
+
+    index_invented_spec(ctx.store)
+    steps = []
+    result = run_agent(ScriptedChat(delay_s=0), ctx, lambda kind, content: steps.append((kind, content)))
+    tools = [c for k, c in steps if k == "tool"]
+    assert [c["result"].get("error") for c in tools] == [None, None, None, None]
+    assert tools[1]["arguments"]["citations"][0]["chunk_id"] == "p1#1"
+    (finding,) = result.findings
+    assert finding.status == "confirmed"

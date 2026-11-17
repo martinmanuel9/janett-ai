@@ -254,6 +254,8 @@ class Store:
 
         A rule ID that has any row, even a retired or edited one, is left alone.
         A database from slice 3 therefore gains the IPv6 seeds and keeps its DIS rules as they are.
+        The one exception: a stored seed rule with the shipped version and no citations gains the shipped
+        citations, so a database from before slice 5 cites its sources. Its status and other fields stay.
         """
         with self._conn:
             for r in load_requirements():
@@ -264,6 +266,17 @@ class Store:
             for rule in load_seed_rules():
                 if self._conn.execute("SELECT 1 FROM rules WHERE id = ?", (rule.id,)).fetchone() is None:
                     self._insert_rule(rule.model_copy(update={"status": "approved"}))
+                    continue
+                row = self._conn.execute(
+                    "SELECT body FROM rules WHERE id = ? AND version = ? AND author = 'seed'", (rule.id, rule.version)
+                ).fetchone()
+                body = json.loads(row["body"]) if row else None
+                if body is not None and not body.get("citations") and rule.citations:
+                    body["citations"] = [c.model_dump(mode="json") for c in rule.citations]
+                    self._conn.execute(
+                        "UPDATE rules SET body = ? WHERE id = ? AND version = ?",
+                        (json.dumps(body), rule.id, rule.version),
+                    )
 
     def _seed_skills(self) -> None:
         """Adds each built-in skill that has no row yet as approved version 1."""

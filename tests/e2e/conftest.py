@@ -17,12 +17,21 @@ from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from janett_ai.api.app import create_app
+from janett_ai.core.chunks import index_chunks
+from janett_ai.core.embeddings import HashEmbedder
 from janett_ai.core.provider import FakeProvider
 from janett_ai.core.store import Store
 from janett_ai.ui.app import create_dash
 from janett_ai.ui.client import ApiClient
 
 API_KEY = "e2e-secret"
+# Invented text that stands in for the licensed DIS standard, so scripted DIS runs have a passage to cite.
+# It shares a word with every DIS seed rule title, because the scripted run searches by title.
+INVENTED_DIS_PAGE = (
+    "Invented test text: each protocol unit keeps one version, a nonzero exercise number, a family that matches "
+    "its type, a declared length that matches the datagram, and one source for each site, application, and entity."
+)
+
 # The class names Dash's dev tools use for the error count and the error popup.
 DASH_ERRORS = ".dash-debug-menu__error-count, .dash-fe-error-item"
 
@@ -55,7 +64,9 @@ def _wait_until_up(url: str, headers: dict | None = None) -> None:
 def api_url(tmp_path_factory):
     os.environ["JANETT_SCRIPTED_MODEL"] = "1"
     store = Store(tmp_path_factory.mktemp("e2e") / "janett.db")
-    app = create_app(store, FakeProvider([]), API_KEY, set())
+    store.replace_spec_pages([(1, INVENTED_DIS_PAGE)], "dis")
+    index_chunks(store, "dis")
+    app = create_app(store, FakeProvider([]), API_KEY, set(), embedder=HashEmbedder())
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="e2e-api", daemon=True)
