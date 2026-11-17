@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 _LINKTYPE_ETHERNET = 1
@@ -46,6 +46,17 @@ class Datagram:
 
 
 @dataclass(frozen=True)
+class Frame:
+    """One captured Ethernet frame. `data` is the captured bytes and `orig_len` the length on the wire."""
+
+    index: int
+    ts_ns: int
+    link_type: int
+    data: bytes
+    orig_len: int
+
+
+@dataclass(frozen=True)
 class Capture:
     """The UDP datagrams in a capture and the count of frames that weren't complete IPv4 UDP datagrams."""
 
@@ -84,12 +95,11 @@ def _port(endpoint: str) -> int:
     return int(endpoint.rpartition(":")[2])
 
 
-def read_pcap(data: bytes) -> Capture:
-    """Parse a classic pcap file into its IPv4 UDP datagrams.
+def iter_frames(data: bytes) -> Iterator[Frame]:
+    """Yield the frames of a classic pcap file in file order.
 
-    Frames that aren't IPv4 UDP, and IPv4 fragments, count toward `skipped_frames`.
     Raises `PcapError` for pcapng, a bad magic number, an unsupported link type,
-    or a truncated record.
+    or a truncated record. The error surfaces when iteration reaches the problem.
     """
     data = bytes(data)
     if data[:4] == _PCAPNG_MAGIC:
@@ -103,23 +113,36 @@ def read_pcap(data: bytes) -> Capture:
 
     scale = 1 if nanoseconds else 1000
     header = struct.Struct(byte_order + "IIII")
-    datagrams: list[Datagram] = []
-    skipped = 0
     offset = _GLOBAL_HEADER_LENGTH
+    index = 0
     while offset < len(data):
         if offset + _RECORD_HEADER_LENGTH > len(data):
             raise PcapError("truncated record header at end of file")
-        seconds, fraction, captured, _original = header.unpack_from(data, offset)
+        seconds, fraction, captured, original = header.unpack_from(data, offset)
         start = offset + _RECORD_HEADER_LENGTH
         if start + captured > len(data):
             raise PcapError(f"truncated record: header claims {captured} bytes, {len(data) - start} remain")
         offset = start + captured
-        parsed = _parse_frame(data[start:offset])
+        yield Frame(index, seconds * 1_000_000_000 + fraction * scale, linktype, data[start:offset], original)
+        index += 1
+
+
+def read_pcap(data: bytes) -> Capture:
+    """Parse a classic pcap file into its IPv4 UDP datagrams.
+
+    Frames that aren't IPv4 UDP, and IPv4 fragments, count toward `skipped_frames`.
+    Raises `PcapError` for pcapng, a bad magic number, an unsupported link type,
+    or a truncated record.
+    """
+    datagrams: list[Datagram] = []
+    skipped = 0
+    for frame in iter_frames(data):
+        parsed = _parse_frame(frame.data)
         if parsed is None:
             skipped += 1
             continue
         src, dst, payload = parsed
-        datagrams.append(Datagram(len(datagrams), seconds * 1_000_000_000 + fraction * scale, src, dst, payload))
+        datagrams.append(Datagram(len(datagrams), frame.ts_ns, src, dst, payload))
     return Capture(datagrams, skipped)
 
 
