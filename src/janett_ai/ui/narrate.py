@@ -1,10 +1,13 @@
 """Plain-language narration of agent runs, for the AI analysis screen.
 
-Every headline comes from a fixed template, never from an extra model call. Text that the model wrote appears only as the card's reasoning. This module returns plain dicts and strings, so it has no Dash dependency.
+Every headline comes from a fixed template, never from an extra model call. Text that the model wrote appears only as the card's reasoning. It also turns rules into sentences and builds the packet table's columns. This module returns plain dicts and strings, so it has no Dash dependency.
 """
 
 import itertools
 import json
+
+from janett_ai.core.dis.pdu_types import pdu_type
+from janett_ai.core.records import FIELDS
 
 MAX_EVIDENCE = 10
 MAX_RAW = 20_000
@@ -373,3 +376,120 @@ def compare_summary(row: dict) -> str:
     if all(s.get("planted") is None for s in graded):
         sentence += " This capture has no planted faults to score against."
     return sentence
+
+
+# Readable rules and packet columns
+
+_LABELS = {
+    "index": "#",
+    "src": "Sender",
+    "dst": "Destination",
+    "ts_ns": "Capture time (ns)",
+    "pdu_type": "PDU type",
+    "pdu_status": "PDU status",
+    "protocol_version": "Protocol version",
+    "exercise_id": "Exercise ID",
+    "protocol_family": "Protocol family",
+    "expected_family": "Expected family",
+    "length": "Declared length (bytes)",
+    "datagram_length": "Captured length (bytes)",
+    "status_lvc": "LVC",
+    "status_tei": "TEI",
+    "status_cei": "CEI",
+    "entity_site": "Site",
+    "entity_app": "App",
+    "entity_number": "Entity",
+}
+
+
+def _label(field: str) -> str:
+    """Returns a field's readable label; a field without one gets its name in sentence case."""
+    if field in _LABELS:
+        return _LABELS[field]
+    words = field.replace("_", " ")
+    return words[:1].upper() + words[1:]
+
+
+FIELD_LABELS: dict[str, str] = {name: _label(name) for name in FIELDS}
+
+# Minimum widths for values that would otherwise be cut off when every field shows.
+_WIDE = {"src": 150, "dst": 150, "ts_ns": 200, "timestamp": 130}
+_OP_PHRASES = {"eq": "equal", "ne": "not equal", "lt": "be less than", "gt": "be greater than", "in": "be one of"}
+_KIND_LABELS = {"field": "Field check", "cross_field": "Two-field check", "uniqueness": "Uniqueness check"}
+_AUTHORS = {"seed": "Seed", "llm": "AI"}
+
+
+def packet_columns(fields: list[str], show_all: bool) -> list[dict]:
+    """Builds AG Grid column definitions for the packet table.
+
+    The columns are `fields` in order, then, when `show_all` is set, every other record field. Integer fields get a
+    number filter. Every cell is monospace.
+    """
+    names = [*fields, *(f for f in FIELDS if f not in fields)] if show_all else list(fields)
+    columns = []
+    for name in names:
+        numeric = name in FIELDS and FIELDS[name].type == "int"
+        column = {
+            "field": name,
+            "headerName": _label(name),
+            "headerTooltip": FIELDS[name].description if name in FIELDS else None,
+            "filter": "agNumberColumnFilter" if numeric else "agTextColumnFilter",
+            "cellClass": "font-mono",
+        }
+        if name == "index":
+            column.update(maxWidth=90, minWidth=70)
+        elif name in _WIDE:
+            column["minWidth"] = _WIDE[name]
+        columns.append({k: v for k, v in column.items() if v is not None})
+    return columns
+
+
+def _value(value: object) -> str:
+    return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+
+
+def _applies_to(numbers: list[int] | None) -> str:
+    if not numbers:
+        return "All PDUs"
+    names = []
+    for number in numbers:
+        registered = pdu_type(number)
+        names.append(registered.name if registered else f"type {number}")
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{joined} PDUs"
+
+
+def _sentence(kind: str, params: dict) -> str:
+    if kind == "field":
+        label, op, value = _label(params["field"]), params["op"], params["value"]
+        if op == "range":
+            return f"{label} must be between {value[0]} and {value[1]}."
+        return f"{label} must {_OP_PHRASES.get(op, op)} {_value(value)}."
+    if kind == "cross_field":
+        return f"{_label(params['left'])} must equal {_label(params['right'])}."
+    if kind == "uniqueness":
+        keys = " / ".join(_label(k) for k in params["key"])
+        distinct = _label(params["distinct"])
+        limit = params.get("max_distinct", 1)
+        if limit == 1:
+            return f"Each {keys} has one {distinct}."
+        return f"Each {keys} has at most {limit} {distinct} values."
+    return f"A {kind} rule."
+
+
+def describe_rule(rule: dict) -> dict:
+    """Describes a rule in plain language, from fixed templates.
+
+    Returns `{sentence, applies_to, kind_label, status, author, cites}`, for example the sentence "Declared length
+    (bytes) must equal Captured length (bytes)." and "All PDUs".
+    """
+    kind = rule.get("kind", "")
+    status = rule.get("status", "")
+    return {
+        "sentence": _sentence(kind, rule.get("params") or {}),
+        "applies_to": _applies_to(rule.get("applies_to")),
+        "kind_label": _KIND_LABELS.get(kind, kind),
+        "status": status[:1].upper() + status[1:],
+        "author": _AUTHORS.get(rule.get("author", ""), rule.get("author", "")),
+        "cites": list(rule.get("cites") or []),
+    }

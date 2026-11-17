@@ -4,8 +4,8 @@ from dash import Input, Output, dcc, html, no_update
 
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import _CELL, _MUTED, _field, _guarded, _render
-from janett_ai.ui.manual import NO_GROUND_TRUTH, _percent
 from janett_ai.ui.narrate import format_seconds
+from janett_ai.ui.pages.manual import NO_GROUND_TRUTH
 
 NOT_RUN = "Not run"
 _GROUPS = [("manual", "Manual"), ("ai", "AI agent"), ("rules", "Approved rules")]
@@ -14,6 +14,10 @@ _SIDE_CELL = {**_CELL, "borderLeft": "1px solid #ccc"}
 
 
 # Pure helpers
+
+
+def _percent(value: float | None) -> str:
+    return "—" if value is None else f"{round(value * 100)} %"
 
 
 def _side_cells(side: dict | None) -> list[html.Td]:

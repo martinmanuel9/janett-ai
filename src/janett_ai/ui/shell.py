@@ -64,12 +64,7 @@ def _sidebar() -> html.Aside:
                 className="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500"
                 " to-violet-700 text-white shadow-sm shadow-violet-900/40",
             ),
-            html.Div(
-                [
-                    html.Div("Janett AI", className="text-sm font-semibold tracking-tight text-fg"),
-                    html.Div("DIS conformance", className="text-xs text-muted"),
-                ]
-            ),
+            html.Div("Janett AI", className="text-sm font-semibold tracking-tight text-fg"),
         ],
         className="flex items-center gap-2.5 px-2.5 pb-6",
     )

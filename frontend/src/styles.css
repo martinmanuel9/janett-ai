@@ -116,6 +116,55 @@
   --Dash-Shading-Weak: rgb(0 0 0 / 0.25);
 }
 
+/*
+ * Dash AG Grid uses AG Grid's Theming API (Quartz). The theme writes its
+ * parameters as `--ag-*` variables on a generated `ag-theme-params-*` class,
+ * in an unlayered style with zero specificity. This unlayered rule sets them
+ * on the same element, mapped onto the app's tokens, so the packet table
+ * follows the dark and light themes. Fonts stay bundled: the grid never loads
+ * Google Fonts unless `loadThemeGoogleFonts` is set.
+ */
+.jn-grid > [class*="ag-theme-params-"] {
+  --ag-browser-color-scheme: dark;
+  --ag-background-color: var(--jn-surface);
+  --ag-foreground-color: var(--jn-fg);
+  --ag-text-color: var(--jn-fg);
+  --ag-subtle-text-color: var(--jn-muted);
+  --ag-accent-color: var(--color-violet-500);
+  --ag-border-color: var(--jn-line);
+  --ag-row-border: solid 1px var(--jn-line);
+  --ag-wrapper-border-radius: var(--radius-lg);
+  --ag-chrome-background-color: var(--jn-raised);
+  --ag-header-background-color: var(--jn-raised);
+  --ag-header-text-color: var(--jn-fg);
+  --ag-header-font-weight: 600;
+  --ag-header-column-resize-handle-color: color-mix(in oklab, var(--jn-muted) 45%, transparent);
+  --ag-odd-row-background-color: color-mix(in oklab, var(--jn-raised) 35%, var(--jn-surface));
+  --ag-row-hover-color: color-mix(in oklab, var(--color-violet-500) 7%, transparent);
+  --ag-selected-row-background-color: color-mix(in oklab, var(--color-violet-500) 18%, transparent);
+  --ag-range-selection-border-color: var(--color-violet-500);
+  --ag-input-focus-border: solid 1px var(--color-violet-500);
+  --ag-checkbox-unchecked-border-color: color-mix(in oklab, var(--jn-muted) 70%, transparent);
+  --ag-checkbox-unchecked-background-color: var(--jn-bg);
+  --ag-menu-background-color: var(--jn-surface);
+  --ag-panel-background-color: var(--jn-surface);
+  --ag-tooltip-background-color: var(--jn-raised);
+  --ag-font-family: var(--font-sans);
+  --ag-font-size: 13px;
+  --ag-header-height: 44px;
+  --ag-row-height: 38px;
+}
+
+:root[data-theme="light"] .jn-grid > [class*="ag-theme-params-"] {
+  --ag-browser-color-scheme: light;
+}
+
+/* Packet values read as data: monospace and tabular. */
+.jn-grid .ag-cell.font-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 @layer components {
   /* The new pages' dropdowns: the same height and radius as the buttons. */
   .dash-dropdown.jn-dropdown {

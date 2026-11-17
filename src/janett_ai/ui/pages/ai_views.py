@@ -34,7 +34,7 @@ _STATUS_DOT = {
     "failed": "bg-red-500",
     "stopped": "bg-amber-500",
 }
-_RULE_STATUS = {
+RULE_STATUS_CLASSES = {
     "draft": "border-line bg-raised text-muted",
     "reviewed": "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
     "approved": "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -45,7 +45,7 @@ _RULE_STATUS = {
 # Pure views
 
 
-def _empty(text: str, name: str = "info") -> html.Div:
+def empty_note(text: str, name: str = "info") -> html.Div:
     return html.Div(
         [icon(name, "size-4 mt-0.5 text-muted"), html.P(text, className="text-sm text-muted")],
         className="flex items-start gap-2 rounded-lg border border-dashed border-line px-4 py-3",
@@ -107,7 +107,7 @@ def stage_card(node_id: str | None) -> html.Div:
     """Explains one workflow stage: what happens, its input, its output, and who acts."""
     detail = narrate.STAGE_DETAILS.get(node_id or "")
     if detail is None:
-        return _empty(PICK_STAGE)
+        return empty_note(PICK_STAGE)
     column = "flex flex-col gap-1"
     return html.Div(
         [
@@ -150,10 +150,10 @@ def _finding_label(finding: dict) -> str:
 def findings_view(run: dict | None, selected: int) -> html.Div:
     """Lists the findings as selectable cards. A running run shows a waiting note."""
     if run is None or run["status"] == "running":
-        return _empty(WAITING)
+        return empty_note(WAITING)
     findings = run.get("findings") or []
     if not findings:
-        return _empty(NO_FINDINGS, "check")
+        return empty_note(NO_FINDINGS, "check")
     cards = []
     for index, finding in enumerate(findings):
         packets = finding.get("packets") or []
@@ -223,7 +223,7 @@ def why_view(chain: list[dict]) -> html.Ol:
 def why_panel(run: dict | None, requirements: list[dict], selected: int) -> html.Div:
     findings = (run or {}).get("findings") or []
     if run is None or run["status"] == "running" or not findings:
-        return _empty(PICK_FINDING)
+        return empty_note(PICK_FINDING)
     finding = findings[selected]
     requirement = next(
         (r for r in requirements if r.get("id") == finding["requirement"]), {"id": finding["requirement"]}
@@ -242,7 +242,7 @@ def proposed_view(run: dict | None) -> html.Div:
     """Lists the rules the run proposed, each with Review and Approve."""
     proposed = (run or {}).get("proposed") or []
     if not proposed:
-        return _empty(
+        return empty_note(
             "The agent hasn't proposed a rule yet." if run and run["status"] == "running" else "No proposed rules."
         )
     cards = []
@@ -262,7 +262,7 @@ def proposed_view(run: dict | None) -> html.Div:
                                     html.Span(
                                         status,
                                         className="rounded-full border px-2 py-0.5 text-xs font-medium "
-                                        + _RULE_STATUS.get(status, _RULE_STATUS["draft"]),
+                                        + RULE_STATUS_CLASSES.get(status, RULE_STATUS_CLASSES["draft"]),
                                     ),
                                 ],
                                 className="flex items-center gap-2",
@@ -319,18 +319,14 @@ def _tile(label: str, value, suffix: str, sentence: str) -> html.Div:
     )
 
 
-def scores_view(run: dict | None) -> html.Div:
-    """Shows recall, precision, and false alarms for a finished run, each with a plain sentence."""
-    if run is None or run["status"] == "running":
-        return _empty(NOT_SCORED)
-    if run["status"] != "done":
-        return _empty(f"The run {run['status']}, so there is no score.")
-    rows = run.get("score")
-    if not rows:
-        return _empty(narrate.NO_GROUND_TRUTH)
+def score_blocks(rows: list[dict], who: str) -> html.Div:
+    """Shows recall, precision, and false alarms per requirement, each with a sentence from `explain_score`.
+
+    `who` is "you", "the agent", or "the approved rules".
+    """
     blocks = []
     for row in rows:
-        said = narrate.explain_score(row, "the agent")
+        said = narrate.explain_score(row, who)
         blocks.append(
             html.Div(
                 [
@@ -351,6 +347,18 @@ def scores_view(run: dict | None) -> html.Div:
     return html.Div(blocks, className="flex flex-col gap-4")
 
 
+def scores_view(run: dict | None) -> html.Div:
+    """Shows recall, precision, and false alarms for a finished run, each with a plain sentence."""
+    if run is None or run["status"] == "running":
+        return empty_note(NOT_SCORED)
+    if run["status"] != "done":
+        return empty_note(f"The run {run['status']}, so there is no score.")
+    rows = run.get("score")
+    if not rows:
+        return empty_note(narrate.NO_GROUND_TRUTH)
+    return score_blocks(rows, "the agent")
+
+
 def run_state(
     run: dict | None,
     requirements: list[dict],
@@ -369,7 +377,7 @@ def run_state(
     steps = [{**s, "key": f"{run['id']}:{s['key']}"} for s in narrate.narrate_run(run)] if run else []
     return {
         "steps": steps,
-        "timeline_empty": None if steps else _empty(NO_RUN_YET if run is None else "Waiting for the first step…"),
+        "timeline_empty": None if steps else empty_note(NO_RUN_YET if run is None else "Waiting for the first step…"),
         "active": active,
         "done": done,
         "running": bool(run) and run["status"] == "running",

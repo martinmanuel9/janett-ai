@@ -1,0 +1,460 @@
+"""The Manual review page: pick a use case and a capture, flag packets, then score the flags against planted faults.
+
+You pick the use case first, so the packet table shows the fields that matter for it. The table never hints at
+which packets hold a planted fault.
+"""
+
+import time
+
+import dash_ag_grid as dag
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
+
+from janett_ai.ui import narrate
+from janett_ai.ui.client import ApiClient
+from janett_ai.ui.common import (
+    BUTTON,
+    BUTTON_PRIMARY,
+    CARD,
+    LABEL,
+    SECTION_HINT,
+    SECTION_TITLE,
+    _clicked,
+    _guarded,
+    error_alert,
+)
+from janett_ai.ui.pages.ai_views import empty_note, score_blocks
+
+DEFAULT_FIELDS = ["index", "src", "pdu_type"]
+NO_SELECTION = "Select one or more packets first."
+NO_REQUIREMENT = "Choose a use case first."
+NO_GROUND_TRUTH = "This capture has no planted faults, so there's nothing to score against."
+START_FIRST = "Choose a capture and start the review first."
+TRUNCATED = "Showing the first 5000 packets."
+NO_FLAGS = "No flags yet. Select packets in the table, and then select Flag selected."
+
+_DROPDOWN = "jn-dropdown"
+_INPUT = (
+    "h-9 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg placeholder:text-muted"
+    " focus-visible:outline-2 focus-visible:outline-violet-500"
+)
+
+
+# Pure helpers
+
+
+def requirement_fields(requirements: list[dict], requirement_id: str | None) -> list[str]:
+    """Returns the fields that matter for a use case, or the default fields when none is chosen."""
+    req = next((r for r in requirements if r["id"] == requirement_id), None)
+    return list(req["fields"]) if req and req.get("fields") else list(DEFAULT_FIELDS)
+
+
+def grid_columns(requirements: list[dict], requirement_id: str | None, show_all: bool) -> list[dict]:
+    """Builds the packet table's columns for the chosen use case."""
+    return narrate.packet_columns(requirement_fields(requirements, requirement_id), show_all)
+
+
+def selected_packets(rows: list[dict] | None) -> list[int]:
+    """Returns the packet indexes of the selected table rows, in order."""
+    return sorted(r["index"] for r in rows or [] if isinstance(r, dict) and "index" in r)
+
+
+def add_flag(
+    flags: list[dict], requirement: str | None, selected: list[int] | None, note: str
+) -> tuple[list[dict], str | None]:
+    """Returns the flags with the selected packets added, and a message when nothing was added."""
+    if not selected:
+        return flags, NO_SELECTION
+    if not requirement:
+        return flags, NO_REQUIREMENT
+    return [*flags, {"requirement": requirement, "packets": list(selected), "note": note or ""}], None
+
+
+def remove_flag(flags: list[dict], position: int) -> list[dict]:
+    """Returns the flags without the one at `position`."""
+    return [f for i, f in enumerate(flags) if i != position]
+
+
+def score_view(score: list[dict] | None) -> html.Div:
+    """Shows your recall, precision, and false alarms per use case, each with a plain sentence."""
+    if score is None:
+        return html.Div(empty_note(NO_GROUND_TRUTH))
+    return score_blocks(score, "you")
+
+
+def submit(client: ApiClient, session: dict | None, flags: list[dict], now: float):
+    """Posts the flags to the session's capture with the elapsed seconds.
+
+    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags)`. A
+    successful submit clears the session and the flags, so the next review starts fresh. On an error, the score
+    view is empty and the session and flags are `no_update`.
+    """
+    if not session:
+        return html.Div(), error_alert(START_FIRST), no_update, no_update
+    capture_id, start = session["capture_id"], session["start"]
+    review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
+    if alert:
+        return html.Div(), alert, no_update, no_update
+    return score_view(review.get("score")), None, None, []
+
+
+def flags_view(flags: list[dict]) -> html.Div:
+    """Shows each flag as a chip with its use case, packets, note, and a remove button."""
+    if not flags:
+        return html.P(NO_FLAGS, className="text-sm text-muted")
+    chips = []
+    for i, f in enumerate(flags):
+        packets = f["packets"]
+        chips.append(
+            html.Span(
+                [
+                    html.Span(
+                        f["requirement"], className="font-mono font-semibold text-violet-700 dark:text-violet-300"
+                    ),
+                    html.Span(
+                        f"{'Packet' if len(packets) == 1 else 'Packets'} {', '.join(map(str, packets))}",
+                        className="font-mono text-fg",
+                    ),
+                    *([html.Span(f"“{f['note']}”", className="text-muted")] if f["note"] else []),
+                    html.Button(
+                        "×",
+                        id={"type": "manual-remove", "index": i},
+                        n_clicks=0,
+                        title="Remove this flag",
+                        className="ml-0.5 flex size-5 items-center justify-center rounded-full text-base leading-none"
+                        " text-muted hover:bg-raised hover:text-fg",
+                        **{"aria-label": f"Remove flag {i + 1}"},
+                    ),
+                ],
+                className="manual-flag inline-flex items-center gap-2 rounded-full border border-violet-500/30"
+                " bg-violet-500/5 py-1 pr-1.5 pl-3 text-xs",
+            )
+        )
+    return html.Div(chips, className="flex flex-wrap gap-2")
+
+
+def selection_text(rows: list[dict] | None) -> str:
+    count = len(selected_packets(rows))
+    if not count:
+        return "No packets selected."
+    return f"{count} {'packet' if count == 1 else 'packets'} selected."
+
+
+def start_review(client: ApiClient, capture_id: int | None, requirement_id: str | None, now: float):
+    """Loads the packets; returns `(session, rows, truncated_text, alert)`.
+
+    `session` is `{capture_id, start}`, so **Submit review** goes to the loaded capture.
+    """
+    if not requirement_id:
+        return no_update, no_update, no_update, error_alert(NO_REQUIREMENT)
+    if not capture_id:
+        return no_update, no_update, no_update, error_alert("Choose a capture first.")
+    data, alert = _guarded(lambda: client.packets(capture_id))
+    if alert:
+        return no_update, no_update, no_update, alert
+    return {"capture_id": capture_id, "start": now}, data["rows"], TRUNCATED if data["truncated"] else "", None
+
+
+def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | None):
+    """Reloads the packets of a review in progress after you come back to the page.
+
+    Returns `(rows, truncated_text, alert)`; all `no_update` when no review is in progress or its table is loaded.
+    """
+    if not session or rows:
+        return no_update, no_update, no_update
+    data, alert = _guarded(lambda: client.packets(session["capture_id"]))
+    if alert:
+        return no_update, no_update, alert
+    return data["rows"], TRUNCATED if data["truncated"] else "", no_update
+
+
+# Layout
+
+
+def choices(client: ApiClient) -> tuple[list[dict], list[dict], list]:
+    """Loads the capture options and the use cases you can review; returns `(captures, requirements, alerts)`."""
+    captures, capture_alert = _guarded(client.captures)
+    requirements, requirement_alert = _guarded(client.requirements)
+    return (
+        [{"label": f"{c['id']}: {c['name']}", "value": c["id"]} for c in captures or []],
+        [r for r in requirements or [] if r["drafting"] == "now"],
+        [a for a in (capture_alert, requirement_alert) if a],
+    )
+
+
+def _labeled(label: str, control) -> html.Div:
+    return html.Div([html.Label(label, className=LABEL), control], className="min-w-0")
+
+
+def _section(title: str, hint: str, body: list, extra=None) -> html.Section:
+    header = html.Div(
+        [
+            html.Div([html.H2(title, className=SECTION_TITLE), html.P(hint, className=SECTION_HINT)]),
+            *([extra] if extra is not None else []),
+        ],
+        className="flex flex-wrap items-start justify-between gap-3",
+    )
+    return html.Section([header, html.Div(body, className="mt-4")], className=f"{CARD} p-5")
+
+
+def requirement_text(requirements: list[dict], requirement_id: str | None) -> str:
+    req = next((r for r in requirements if r["id"] == requirement_id), None)
+    return req["text"] if req else "Choose a use case to see what to look for. The table shows the fields it needs."
+
+
+def _grid() -> dag.AgGrid:
+    return dag.AgGrid(
+        id="manual-grid",
+        rowData=[],
+        columnDefs=narrate.packet_columns(DEFAULT_FIELDS, False),
+        defaultColDef={
+            "sortable": True,
+            "filter": True,
+            "resizable": True,
+            "flex": 1,
+            "minWidth": 110,
+            "wrapHeaderText": True,
+            "autoHeaderHeight": True,
+        },
+        getRowId="params.data.index",
+        selectedRows=[],
+        dashGridOptions={
+            "rowSelection": {
+                "mode": "multiRow",
+                "checkboxes": True,
+                "headerCheckbox": True,
+                "enableClickSelection": True,
+                "enableSelectionWithoutKeys": True,
+                "selectAll": "filtered",
+            },
+            "domLayout": "autoHeight",
+            "pagination": True,
+            "paginationPageSize": 50,
+            "paginationPageSizeSelector": [25, 50, 100, 500],
+            "animateRows": False,
+            "tooltipShowDelay": 400,
+            "localeText": {"noRowsToShow": "Start a review to load the packets."},
+        },
+        className="jn-grid",
+        style={"height": None, "width": "100%"},
+    )
+
+
+def layout(capture_options: list[dict] | None = None, requirements: list[dict] | None = None) -> html.Div:
+    requirements = requirements or []
+    # The page fills its choices when it renders: a Dropdown drops a persisted value that isn't in its options,
+    # so options that a callback loads later would lose the remembered choice.
+    setup = _section(
+        "Choose what to check",
+        "Pick the use case first. The packet table then shows the fields that matter for it.",
+        [
+            html.Div(
+                [
+                    _labeled(
+                        "Use case",
+                        dcc.Dropdown(
+                            id="manual-requirement",
+                            options=[{"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements],
+                            placeholder="Select a use case",
+                            className=_DROPDOWN,
+                            persistence=True,
+                            persistence_type="session",
+                        ),
+                    ),
+                    _labeled(
+                        "Capture",
+                        dcc.Dropdown(
+                            id="manual-capture",
+                            options=capture_options or [],
+                            placeholder="Select a capture",
+                            className=_DROPDOWN,
+                            persistence=True,
+                            persistence_type="session",
+                        ),
+                    ),
+                    html.Div(
+                        html.Button("Start review", id="manual-start", n_clicks=0, className=BUTTON_PRIMARY),
+                        className="flex items-end",
+                    ),
+                ],
+                className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]",
+            ),
+            html.P(
+                requirement_text(requirements, None), id="manual-requirement-text", className="mt-3 text-sm text-fg"
+            ),
+        ],
+    )
+    show_all = dcc.Checklist(
+        id="manual-show-all",
+        options=[{"label": " Show all fields", "value": "all"}],
+        value=[],
+        className="jn-switch text-sm text-fg",
+    )
+    packets = _section(
+        "Packets",
+        "Select the packets that break the use case: click a row, or use its checkbox.",
+        [
+            html.P(id="manual-truncated", className="mb-2 text-xs text-muted"),
+            _grid(),
+            html.Div(
+                [
+                    html.P("No packets selected.", id="manual-selection", className="text-sm text-muted"),
+                    html.Div(
+                        [
+                            dcc.Input(
+                                id="manual-note", type="text", value="", placeholder="Note (optional)", className=_INPUT
+                            ),
+                            html.Button(
+                                "Flag selected",
+                                id="manual-flag",
+                                n_clicks=0,
+                                className=BUTTON_PRIMARY + " shrink-0",
+                            ),
+                        ],
+                        className="flex w-full max-w-md items-center gap-2",
+                    ),
+                ],
+                className="mt-4 flex flex-wrap items-center justify-between gap-3",
+            ),
+            html.P(id="manual-message", className="mt-2 text-sm text-amber-700 dark:text-amber-300"),
+        ],
+        extra=show_all,
+    )
+    flags = _section(
+        "Your flags",
+        "Each flag names a use case and the packets you think break it.",
+        [
+            html.Div(id="manual-flags-list"),
+            html.Div(
+                html.Button("Submit review", id="manual-submit", n_clicks=0, className=BUTTON),
+                className="mt-4 border-t border-line pt-4",
+            ),
+            html.Div(id="manual-score", className="mt-4"),
+        ],
+    )
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.H1("Manual review", className="text-2xl font-semibold tracking-tight text-fg"),
+                    html.P(
+                        "Inspect the packets yourself and flag the faults you find."
+                        " When you submit, your flags are scored against the planted faults.",
+                        className="mt-1 max-w-2xl text-sm text-muted",
+                    ),
+                ]
+            ),
+            setup,
+            packets,
+            flags,
+            # Session storage keeps a review in progress when you open another page and come back.
+            dcc.Store(id="manual-start-time", storage_type="session"),  # {capture_id, start} of the loaded review
+            dcc.Store(id="manual-flags", data=[], storage_type="session"),
+            dcc.Store(id="manual-requirements", data=requirements),
+        ],
+        className="flex flex-col gap-6",
+    )
+
+
+def page_layout(client: ApiClient, **_query) -> html.Div:
+    captures, requirements, alerts = choices(client)
+    return html.Div([*alerts, layout(captures, requirements)])
+
+
+# Wiring
+
+
+def register(app, client: ApiClient) -> None:
+    @app.callback(
+        Output("manual-start-time", "data"),
+        Output("manual-grid", "rowData"),
+        Output("manual-grid", "selectedRows"),
+        Output("manual-truncated", "children"),
+        Output("manual-flags", "data", allow_duplicate=True),
+        Output("manual-score", "children", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        Input("manual-start", "n_clicks"),
+        State("manual-capture", "value"),
+        State("manual-requirement", "value"),
+        prevent_initial_call=True,
+    )
+    def start(_clicks, capture_id, requirement_id):
+        if not _clicked():
+            return (no_update,) * 7
+        session, rows, text, alert = start_review(client, capture_id, requirement_id, time.time())
+        if alert:
+            return (no_update,) * 6 + (alert,)
+        return session, rows, [], text, [], "", None
+
+    @app.callback(
+        Output("manual-grid", "rowData", allow_duplicate=True),
+        Output("manual-truncated", "children", allow_duplicate=True),
+        Output("alert", "children", allow_duplicate=True),
+        # The session store fills itself after the page mounts, so its data is the trigger.
+        Input("manual-start-time", "data"),
+        State("manual-grid", "rowData"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def resume(session, rows):
+        return resume_review(client, session, rows)
+
+    @app.callback(
+        Output("manual-grid", "columnDefs"),
+        Output("manual-requirement-text", "children"),
+        Input("manual-requirement", "value"),
+        Input("manual-show-all", "value"),
+        State("manual-requirements", "data"),
+    )
+    def columns(requirement_id, show_all, requirements):
+        requirements = requirements or []
+        return grid_columns(requirements, requirement_id, bool(show_all)), requirement_text(
+            requirements, requirement_id
+        )
+
+    @app.callback(Output("manual-selection", "children"), Input("manual-grid", "selectedRows"))
+    def selection(rows):
+        return selection_text(rows)
+
+    @app.callback(
+        Output("manual-flags", "data"),
+        Output("manual-message", "children"),
+        Output("manual-grid", "selectedRows", allow_duplicate=True),
+        Output("manual-note", "value"),
+        Input("manual-flag", "n_clicks"),
+        Input({"type": "manual-remove", "index": ALL}, "n_clicks"),
+        State("manual-flags", "data"),
+        State("manual-requirement", "value"),
+        State("manual-note", "value"),
+        State("manual-grid", "selectedRows"),
+        prevent_initial_call=True,
+    )
+    def change_flags(_flag, _removes, flags, requirement, note, rows):
+        if not _clicked():
+            return no_update, no_update, no_update, no_update
+        flags = flags or []
+        if ctx.triggered_id == "manual-flag":
+            new, message = add_flag(flags, requirement, selected_packets(rows), note or "")
+            if message:
+                return new, message, no_update, no_update
+            # A new flag clears the selection and the note, so the next flag starts from nothing.
+            return new, "", [], ""
+        return remove_flag(flags, ctx.triggered_id["index"]), "", no_update, no_update
+
+    @app.callback(Output("manual-flags-list", "children"), Input("manual-flags", "data"))
+    def show_flags(flags):
+        return flags_view(flags or [])
+
+    @app.callback(
+        Output("manual-score", "children"),
+        Output("alert", "children", allow_duplicate=True),
+        Output("manual-start-time", "data", allow_duplicate=True),
+        Output("manual-flags", "data", allow_duplicate=True),
+        Input("manual-submit", "n_clicks"),
+        State("manual-start-time", "data"),
+        State("manual-flags", "data"),
+        prevent_initial_call=True,
+    )
+    def submit_review(_clicks, session, flags):
+        if not _clicked():
+            return no_update, no_update, no_update, no_update
+        body, alert, new_session, new_flags = submit(client, session, flags or [], time.time())
+        return (no_update if alert else body), alert, new_session, new_flags

@@ -184,7 +184,8 @@ def test_start_and_replay_go_to_the_run_url():
 
 
 def test_selections_survive_navigation():
-    from janett_ai.ui import compare, manual
+    from janett_ai.ui import compare
+    from janett_ai.ui.pages import manual
 
     ids = {}
     for root in (manual.layout(), compare.layout(), ai.layout(_page_client(agent_runs=[]))):
@@ -193,7 +194,7 @@ def test_selections_survive_navigation():
                 ids[c.id] = c
     assert ids["manual-start-time"].storage_type == "session"
     assert ids["manual-flags"].storage_type == "session"
-    for ident in ("manual-capture", "compare-capture", "agent-capture"):
+    for ident in ("manual-capture", "manual-requirement", "compare-capture", "agent-capture"):
         assert ids[ident].persistence is True and ids[ident].persistence_type == "session", ident
 
 
@@ -210,7 +211,8 @@ def test_debug_mode_makes_no_version_check():
 
 
 def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
-    from janett_ai.ui import compare, manual
+    from janett_ai.ui import compare
+    from janett_ai.ui.pages import manual
 
     capture = {"id": 1, "name": "demo"}
     options, alerts = compare.choices(FakeClient(captures=[capture]))
@@ -219,6 +221,103 @@ def test_legacy_pages_render_their_choices_so_a_remembered_capture_survives():
     assert dropdown.options == options
     later = {**REQUIREMENT, "id": "UC9", "drafting": "later"}
     captures, requirements, alerts = manual.choices(FakeClient(captures=[capture], requirements=[REQUIREMENT, later]))
-    assert captures == options and [r["value"] for r in requirements] == ["UC1.4"] and alerts == []
+    assert captures == options and [r["id"] for r in requirements] == ["UC1.4"] and alerts == []
+    (picker,) = [d for d in _find(manual.layout(captures, requirements), "Dropdown") if d.id == "manual-requirement"]
+    assert [o["value"] for o in picker.options] == ["UC1.4"]
     _, _, alerts = manual.choices(FakeClient(captures=ApiError(500, "down"), requirements=[]))
     assert "down" in text_of(alerts[0])
+
+
+# Readable rules, readable packet tables, and the product name
+
+
+SEED_LENGTH = {
+    "id": "SEED-LENGTH",
+    "version": 1,
+    "title": "Declared length matches the datagram",
+    "cites": ["UC1.4"],
+    "applies_to": None,
+    "kind": "cross_field",
+    "params": {"left": "length", "right": "datagram_length"},
+    "status": "approved",
+    "author": "seed",
+}
+UC14 = {
+    **REQUIREMENT,
+    "group": 1,
+    "covered_by_janett": False,
+    "approved_rules": ["SEED-LENGTH"],
+    "fields": ["index", "src", "pdu_type", "length", "datagram_length"],
+}
+
+
+def test_rules_page_reads_as_sentences_and_hides_the_json():
+    from janett_ai.ui.pages import rules
+
+    client = FakeClient(requirements=[UC14], rules=[SEED_LENGTH])
+    text = text_of(rules.layout(client))
+    assert "Declared length (bytes) must equal Captured length (bytes)." in text
+    assert "All PDUs" in text and "Seed" in text and "Show JSON" in text
+    assert '"datagram_length"' not in text and '"params"' not in text
+    body, label = rules.toggle_json(client, "SEED-LENGTH", 1, 1)
+    assert '\\"right\\": \\"datagram_length\\"' in text_of(body) and label == "Hide JSON"
+    assert rules.toggle_json(client, "SEED-LENGTH", 1, 2) == (None, "Show JSON")
+
+
+def test_rules_filters_by_use_case_status_and_search():
+    from janett_ai.ui.pages import rules_views
+
+    other = {**UC14, "id": "UC1.2", "title": "Exercise", "approved_rules": []}
+    draft = {**SEED_LENGTH, "id": "AI-x", "status": "draft", "author": "llm", "title": "Odd lengths"}
+    reqs, all_rules = [UC14, other], [SEED_LENGTH, draft]
+    everything = text_of(rules_views.rules_view(reqs, all_rules))
+    assert "UC1.2" in everything and "Draft with AI" in everything
+    drafts = text_of(rules_views.rules_view(reqs, all_rules, status="draft"))
+    assert "AI-x" in drafts and "SEED-LENGTH" not in drafts and "UC1.2" not in drafts
+    found = text_of(rules_views.rules_view(reqs, all_rules, search="captured LENGTH"))
+    assert "SEED-LENGTH" in found and "AI-x" in found
+    assert "AI-x" not in text_of(rules_views.rules_view(reqs, all_rules, search="seed-len"))
+    only = text_of(rules_views.rules_view(reqs, all_rules, use_case="UC1.2"))
+    assert "SEED-LENGTH" not in only and rules_views.NO_RULES in only
+    assert rules_views.NO_MATCH in text_of(rules_views.rules_view(reqs, all_rules, search="nothing like it"))
+
+
+def test_rules_view_hides_replaced_approved_versions():
+    from janett_ai.ui.pages import rules_views
+
+    newer = {**SEED_LENGTH, "version": 2}
+    text = text_of(rules_views.rules_view([UC14], [SEED_LENGTH, newer]))
+    assert '"action": "retire", "rule": "SEED-LENGTH", "version": 2' in text
+    assert '"rule": "SEED-LENGTH", "version": 1' not in text
+
+
+def test_manual_columns_follow_the_use_case():
+    from janett_ai.ui.pages import manual
+
+    columns = manual.grid_columns([UC14], "UC1.4", False)
+    assert [c["field"] for c in columns] == UC14["fields"]
+    assert [c["headerName"] for c in columns][-2:] == ["Declared length (bytes)", "Captured length (bytes)"]
+    assert len(manual.grid_columns([UC14], "UC1.4", True)) > len(columns)
+    assert [c["field"] for c in manual.grid_columns([UC14], None, False)] == manual.DEFAULT_FIELDS
+
+
+def test_manual_page_picks_the_use_case_first_and_uses_ag_grid():
+    from janett_ai.ui.pages import manual
+
+    page = manual.layout([{"label": "1: demo", "value": 1}], [UC14])
+    dropdowns = [d.id for d in _find(page, "Dropdown")]
+    assert dropdowns.index("manual-requirement") < dropdowns.index("manual-capture")
+    (grid,) = _find(page, "AgGrid")
+    assert grid.id == "manual-grid"
+    assert grid.dashGridOptions["rowSelection"]["mode"] == "multiRow"
+    # The table never highlights planted packets.
+    assert getattr(grid, "getRowStyle", None) is None and getattr(grid, "rowClassRules", None) is None
+
+
+def test_no_dis_conformance_tagline_in_the_ui():
+    from pathlib import Path
+
+    root = Path(ui.__file__).parent
+    hits = [p for p in root.rglob("*.py") if "DIS conformance" in p.read_text(encoding="utf-8")]
+    assert hits == []
+    assert "DIS conformance" not in text_of(shell.layout())

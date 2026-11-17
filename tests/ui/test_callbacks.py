@@ -6,6 +6,8 @@ import httpx
 from janett_ai.ui import app as ui
 from janett_ai.ui import compare
 from janett_ai.ui.client import ApiClient, ApiError
+from janett_ai.ui.pages import rules as rules_page
+from janett_ai.ui.pages import rules_views
 
 
 class FakeClient:
@@ -94,6 +96,7 @@ def test_rules_view_statuses():
             "drafting": "now",
             "covered_by_janett": True,
             "approved_rules": [],
+            "fields": [],
         },
         {
             "id": "UC1.5",
@@ -122,6 +125,9 @@ def test_rules_view_statuses():
             "author": "seed",
             "title": "seed",
             "cites": ["UC1.1"],
+            "applies_to": None,
+            "kind": "field",
+            "params": {"field": "protocol_version", "op": "eq", "value": 7},
             "critiques": [],
         },
         {
@@ -131,11 +137,14 @@ def test_rules_view_statuses():
             "author": "llm",
             "title": "drafted",
             "cites": ["UC1.5"],
+            "applies_to": [1],
+            "kind": "field",
+            "params": {"field": "status_lvc", "op": "in", "value": [0, 1]},
             "critiques": [{"verdict": "ok", "remarks": "looks fine"}],
         },
     ]
-    s = text_of(ui.rules_view(FakeClient(requirements=reqs, rules=rules)))
-    for label in ("covered by JANETT", "approved", "Mark reviewed", "looks fine"):
+    s = text_of(rules_views.rules_view(reqs, rules))
+    for label in ("Covered by JANETT", "Approved", "Mark reviewed", "looks fine"):
         assert label in s
     assert '"action": "approve"' not in s  # the only drafted rule is a draft
     assert "Draft with AI" in s  # UC1.5 has no approved rule
@@ -171,7 +180,7 @@ def test_render_errors_go_to_the_shared_alert():
     client = FakeClient(captures=boom, requirements=boom, rules=boom, get_run=boom)
     for body, alert in (
         ui.render_captures(client),
-        ui.render_rules(client),
+        rules_page.render(client),
         ui.render_results(client, 1),
     ):
         assert "alert-dismiss" not in text_of(body)
@@ -191,7 +200,8 @@ def test_run_picker_lists_runs():
 
 
 def _card_actions(rule: dict) -> set[str]:
-    card = text_of(ui._rule_card({"title": "t", "cites": [], "critiques": [], **rule}))
+    base = {"title": "t", "cites": [], "critiques": [], "kind": "cross_field", "applies_to": None}
+    card = text_of(rules_views.rule_card({**base, "params": {"left": "length", "right": "datagram_length"}, **rule}))
     return {a for a in ("review", "approve", "retire") if f'"action": "{a}"' in card}
 
 
@@ -203,37 +213,9 @@ def test_rule_card_buttons_follow_status():
     assert _card_actions({**base, "status": "retired"}) == set()
 
 
-def test_rules_view_shows_approved_rules_with_retire():
-    reqs = [
-        {
-            "id": "UC1.4",
-            "group": "UC1",
-            "title": "t",
-            "text": "x",
-            "drafting": "now",
-            "covered_by_janett": False,
-            "approved_rules": ["SEED-LENGTH"],
-        }
-    ]
-    rules = [
-        {"id": "SEED-LENGTH", "version": 1, "status": "approved", "author": "seed", "title": "len", "cites": ["UC1.4"]},
-        {
-            "id": "SEED-LENGTH",
-            "version": 2,
-            "status": "approved",
-            "author": "seed",
-            "title": "len2",
-            "cites": ["UC1.4"],
-        },
-    ]
-    s = text_of(ui.rules_view(FakeClient(requirements=reqs, rules=rules)))
-    assert '"action": "retire", "rule": "SEED-LENGTH", "version": 2' in s
-    assert '"version": 1}' not in s  # only the version that runs
-
-
 def test_retire_action_calls_api():
     client = FakeClient(retire={"status": "retired"})
-    assert ui.rule_action(client, "retire", "r", 3) is None
+    assert rules_page.rule_action(client, "retire", "r", 3) is None
     assert client.calls == [("retire", ("r", 3))]
 
 
@@ -326,7 +308,7 @@ _DYNAMIC_IDS = {"alert-dismiss", "explain-btn", "explain-panel", "results-table"
 def test_every_callback_id_exists_in_some_page_layout():
     import dash
 
-    client = FakeClient(captures=[], requirements=[], models=[], agent_runs=[])
+    client = FakeClient(captures=[], requirements=[], models=[], agent_runs=[], rules=[])
     app = ui.create_dash(client)
     ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set(_DYNAMIC_IDS))
     for page in dash.page_registry.values():
@@ -353,7 +335,7 @@ def _page_ids(app) -> tuple[set, list[set]]:
 
 def test_each_callback_reads_from_one_page():
     """A callback whose inputs span two pages, or a page and the shell, would fire where an input is missing."""
-    app = ui.create_dash(FakeClient(captures=[], requirements=[], models=[], agent_runs=[]))
+    app = ui.create_dash(FakeClient(captures=[], requirements=[], models=[], agent_runs=[], rules=[]))
     shell_ids, pages = _page_ids(app)
     for key, spec in app.callback_map.items():
         ids = [i["id"] for i in [*spec["inputs"], *spec["state"]]]
@@ -364,12 +346,14 @@ def test_each_callback_reads_from_one_page():
         assert not (refs and shell_inputs), (key, shell_inputs)
 
 
-def test_rules_page_fetches_when_it_opens():
+def test_rules_page_renders_when_it_opens_and_filters_rerender():
+    client = FakeClient(requirements=[], rules=[])
+    assert "rules-body" in text_of(rules_page.layout(client))
+    assert [c[0] for c in client.calls] == ["requirements", "rules"]
     app = ui.create_dash(FakeClient())
     (key,) = [k for k in app.callback_map if "rules-body.children" in k]
-    spec = app.callback_map[key]
-    assert [i["id"] for i in spec["inputs"]] == ["rules-refresh"]
-    assert spec.get("prevent_initial_call") is not True
+    inputs = [i["id"] for i in app.callback_map[key]["inputs"]]
+    assert inputs == ["rules-refresh", "rules-use-case", "rules-status", "rules-search"]
 
 
 def test_no_output_is_claimed_by_two_callbacks():

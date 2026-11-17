@@ -246,6 +246,9 @@ the feel of a low-code product and to make every step of the method visible.
   match the app, with readable column names. Each use case lists the fields
   that matter for it, and the grid shows only those by default, with a
   **Show all fields** toggle. Tables never hint at where a planted fault is.
+  The grid uses AG Grid's Theming API (Quartz), with its `--ag-*` parameters
+  mapped onto the app's color tokens in `frontend/src/styles.css`. Dash AG
+  Grid bundles its scripts, and the grid never loads Google Fonts.
 - **D35. The product name.** The product is called "Janett AI", with no
   "DIS conformance" tagline.
 

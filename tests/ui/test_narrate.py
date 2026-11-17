@@ -349,3 +349,100 @@ def test_compare_summary_without_ground_truth():
     }
     text = narrate.compare_summary(row)
     assert "21 s" in text and "11 s" in text and "planted" in text
+
+
+# Readable rules and packet columns
+
+
+def _seed_rules() -> dict[str, dict]:
+    from janett_ai.core.rules.model import load_seed_rules
+
+    return {r.id: r.model_dump() for r in load_seed_rules()}
+
+
+def test_describe_rule_reads_every_seed_rule():
+    expected = {
+        "SEED-VERSION": "Protocol version must equal 7.",
+        "SEED-VERSION-CONSISTENT": "Each Site / App / Entity has one Protocol version.",
+        "SEED-EXERCISE": "Exercise ID must not equal 0.",
+        "SEED-FAMILY": "Protocol family must equal Expected family.",
+        "SEED-LENGTH": "Declared length (bytes) must equal Captured length (bytes).",
+        "SEED-SITE-APP": "Each Site / App has one Sender.",
+        "SEED-ENTITY-ID": "Each Site / App / Entity has one Sender.",
+    }
+    rules = _seed_rules()
+    assert set(rules) == set(expected)
+    for rule_id, sentence in expected.items():
+        assert narrate.describe_rule(rules[rule_id])["sentence"] == sentence, rule_id
+
+
+def test_describe_rule_parts():
+    rules = _seed_rules()
+    length = narrate.describe_rule(rules["SEED-LENGTH"])
+    assert length["applies_to"] == "All PDUs"
+    assert length["author"] == "Seed" and length["status"] == "Approved"
+    assert length["cites"] == ["UC1.4"]
+    assert length["kind_label"]
+    assert narrate.describe_rule(rules["SEED-SITE-APP"])["applies_to"] == "Entity State PDUs"
+
+
+def _field_rule(op, value, **over):
+    return {
+        "id": "AI-x",
+        "kind": "field",
+        "params": {"field": "pdu_type", "op": op, "value": value},
+        "applies_to": None,
+        "status": "draft",
+        "author": "llm",
+        "cites": ["UC1.3"],
+        **over,
+    }
+
+
+def test_describe_rule_field_ops():
+    assert narrate.describe_rule(_field_rule("eq", 1))["sentence"] == "PDU type must equal 1."
+    assert narrate.describe_rule(_field_rule("lt", 9))["sentence"] == "PDU type must be less than 9."
+    assert narrate.describe_rule(_field_rule("gt", 0))["sentence"] == "PDU type must be greater than 0."
+    assert narrate.describe_rule(_field_rule("in", [1, 2, 3]))["sentence"] == "PDU type must be one of 1, 2, 3."
+    assert narrate.describe_rule(_field_rule("range", [1, 72]))["sentence"] == "PDU type must be between 1 and 72."
+    assert narrate.describe_rule(_field_rule("eq", 1))["author"] == "AI"
+
+
+def test_describe_rule_uniqueness_with_a_higher_limit():
+    rule = {
+        "kind": "uniqueness",
+        "params": {"key": ["entity_site"], "distinct": "src", "max_distinct": 3},
+        "applies_to": [1, 2],
+        "status": "reviewed",
+        "author": "llm",
+        "cites": ["UC2.1"],
+    }
+    described = narrate.describe_rule(rule)
+    assert described["sentence"] == "Each Site has at most 3 Sender values."
+    assert described["applies_to"] == "Entity State and Fire PDUs"
+
+
+def test_field_labels_cover_every_field():
+    from janett_ai.core.records import FIELDS
+
+    assert set(narrate.FIELD_LABELS) == set(FIELDS)
+    assert narrate.FIELD_LABELS["length"] == "Declared length (bytes)"
+    assert narrate.FIELD_LABELS["status_lvc"] == "LVC"
+    assert narrate.FIELD_LABELS["index"] == "#"
+
+
+def test_packet_columns_follow_the_fields():
+    columns = narrate.packet_columns(["index", "src", "length"], False)
+    assert [c["field"] for c in columns] == ["index", "src", "length"]
+    assert [c["headerName"] for c in columns] == ["#", "Sender", "Declared length (bytes)"]
+    assert columns[2]["filter"] == "agNumberColumnFilter"
+    assert columns[1]["filter"] != "agNumberColumnFilter"
+    assert all("font-mono" in c["cellClass"] for c in columns)
+
+
+def test_packet_columns_show_all_keeps_the_chosen_fields_first():
+    from janett_ai.core.records import FIELDS
+
+    columns = narrate.packet_columns(["index", "length"], True)
+    assert [c["field"] for c in columns][:2] == ["index", "length"]
+    assert {c["field"] for c in columns} == set(FIELDS)

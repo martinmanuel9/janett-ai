@@ -16,6 +16,7 @@ dependencies = [
     "openai",
     "python-multipart",
     "pyyaml",
+    "dash-ag-grid>=35.3.0",
 ]
 
 [dependency-groups]

@@ -5,12 +5,11 @@ Each callback body is a plain module function that takes an `ApiClient`, so test
 """
 
 import base64
-import json
 
 import dash
-from dash import ALL, Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash import Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from janett_ai.ui import compare, manual, shell, skills
+from janett_ai.ui import compare, shell, skills
 from janett_ai.ui.client import ApiClient
 from janett_ai.ui.common import (
     _CELL,
@@ -23,7 +22,7 @@ from janett_ai.ui.common import (
     _render,
     error_alert,
 )
-from janett_ai.ui.pages import ai
+from janett_ai.ui.pages import ai, manual, rules
 
 FAULTS = [
     "wrong_version",
@@ -75,24 +74,8 @@ def run_and_select(client: ApiClient, capture_id: int):
     return options, run_id, None
 
 
-def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
-    _, alert = _guarded(lambda: client.draft(requirement_id))
-    return alert
-
-
-def rule_action(client: ApiClient, action: str, rule_id: str, version: int) -> html.Div | None:
-    """Marks a rule version reviewed, approves it, or retires it."""
-    call = {"review": client.review, "approve": client.approve, "retire": client.retire}[action]
-    _, alert = _guarded(lambda: call(rule_id, version))
-    return alert
-
-
 def render_captures(client: ApiClient):
     return _render(lambda: captures_view(client))
-
-
-def render_rules(client: ApiClient):
-    return _render(lambda: rules_view(client))
 
 
 def render_results(client: ApiClient, run_id: int | None):
@@ -131,88 +114,6 @@ def captures_view(client: ApiClient) -> html.Div:
         for c in captures
     ]
     return html.Table([html.Thead(header), html.Tbody(rows)])
-
-
-def _requirement_status(req: dict, rules: list[dict]) -> str:
-    if req["covered_by_janett"]:
-        return "covered by JANETT"
-    if any(r["author"] == "seed" and r["id"] in req["approved_rules"] for r in rules):
-        return "seed rule"
-    if req["approved_rules"]:
-        return "approved"
-    return "no rule"
-
-
-def _rule_card(rule: dict) -> html.Div:
-    body = {k: rule[k] for k in ("title", "cites", "applies_to", "kind", "params") if k in rule}
-    critiques = [
-        html.P(f"Critic ({c['verdict']}): {c['remarks']}", style=_MUTED) for c in rule.get("critiques", [])
-    ] or [html.P("No critic remarks.", style=_MUTED)]
-    ident = {"rule": rule["id"], "version": rule["version"]}
-    # Each status offers only the step that the API allows next.
-    label, action = {
-        "draft": ("Mark reviewed", "review"),
-        "reviewed": ("Approve", "approve"),
-        "approved": ("Retire", "retire"),
-    }.get(rule["status"], (None, None))
-    buttons = (
-        [] if action is None else [html.Button(label, id={"type": "rule-act", "action": action, **ident}, n_clicks=0)]
-    )
-    return html.Div(
-        [
-            html.Div(f"{rule['id']} v{rule['version']} ({rule['status']})"),
-            html.Pre(
-                json.dumps(body, indent=2), style={"background": "#f6f6f6", "padding": "8px", "overflowX": "auto"}
-            ),
-            *critiques,
-            html.Div(buttons),
-        ],
-        style={"border": "1px solid #ccc", "padding": "8px 12px", "margin": "8px 0"},
-    )
-
-
-def _running_rules(req: dict, rules: list[dict]) -> list[dict]:
-    """Returns the latest approved version of each rule that runs for `req`."""
-    latest: dict[str, dict] = {}
-    for r in rules:
-        running = r["status"] == "approved" and r["id"] in req["approved_rules"]
-        if running and (r["id"] not in latest or r["version"] > latest[r["id"]]["version"]):
-            latest[r["id"]] = r
-    return list(latest.values())
-
-
-def rules_view(client: ApiClient) -> html.Div:
-    requirements, rules = client.requirements(), client.rules()
-    groups: dict[str, list[dict]] = {}
-    for req in requirements:
-        groups.setdefault(req["group"], []).append(req)
-    sections = []
-    for group, reqs in groups.items():
-        items = []
-        for req in reqs:
-            status = _requirement_status(req, rules)
-            head = [html.Span(f"{req['id']}  {req['title']}"), html.Span(f" [{status}]", style=_MUTED)]
-            if status == "no rule":
-                if req["drafting"] == "later":
-                    head.append(html.Span(" Drafting is not available for this requirement yet.", style=_MUTED))
-                else:
-                    head.append(
-                        html.Button(
-                            "Draft with AI",
-                            id={"type": "draft", "req": req["id"]},
-                            n_clicks=0,
-                            style={"marginLeft": "12px"},
-                        )
-                    )
-            drafts = [
-                r
-                for r in rules
-                if r["author"] == "llm" and r["status"] in ("draft", "reviewed") and req["id"] in r["cites"]
-            ]
-            cards = [*_running_rules(req, rules), *drafts]
-            items.append(html.Div([html.Div(head), html.P(req["text"], style=_MUTED), *map(_rule_card, cards)]))
-        sections.append(html.Details([html.Summary(group), *items], open=True, style={"margin": "8px 0"}))
-    return html.Div(sections)
 
 
 def _explanation_panel(rule_id: str | None, explanation: str | None, failing: bool) -> html.Div:
@@ -333,14 +234,6 @@ def skills_layout(**_query) -> html.Div:
     return _legacy_page("Skills", "The reviewed instruction sheets that brief the agent.", skills.layout())
 
 
-def rules_layout(**_query) -> html.Div:
-    return _legacy_page(
-        "Rules",
-        "The rules that decide verdicts, grouped by requirement.",
-        [html.Div(id="rules-body"), dcc.Store(id="rules-refresh", data=0)],
-    )
-
-
 # Applies the stored theme before the first paint, so a light-theme reload doesn't flash dark. Dash's local
 # `dcc.Store` keeps its value as JSON under the store's ID.
 _THEME_SCRIPT = """<script>
@@ -375,14 +268,6 @@ def create_dash(client: ApiClient) -> Dash:
         "runs", path_template="/runs/<run_id>", name="AI analysis", title="Agent run · Janett AI", layout=ai_layout
     )
 
-    def manual_layout(**_query) -> html.Div:
-        captures, requirements, alerts = manual.choices(client)
-        return _legacy_page(
-            "Manual review",
-            "Inspect the packets yourself and flag the faults you find.",
-            [*alerts, manual.layout(captures, requirements)],
-        )
-
     def compare_layout(**_query) -> html.Div:
         captures, alerts = compare.choices(client)
         return _legacy_page(
@@ -393,16 +278,17 @@ def create_dash(client: ApiClient) -> Dash:
 
     for module, name, page_layout in (
         ("captures", "Captures", captures_layout),
-        ("manual", "Manual review", manual_layout),
+        ("manual", "Manual review", lambda **query: manual.page_layout(client, **query)),
         ("compare", "Compare", compare_layout),
         ("skills", "Skills", skills_layout),
-        ("rules", "Rules", rules_layout),
+        ("rules", "Rules", lambda **query: rules.layout(client, **query)),
     ):
         dash.register_page(module, path=f"/{module}", name=name, title=f"{name} · Janett AI", layout=page_layout)
     app.layout = shell.layout
 
     shell.register(app)
     manual.register(app, client)
+    rules.register(app, client)
     ai.register(app, client)
     skills.register(app, client)
     compare.register(app, client)
@@ -460,15 +346,6 @@ def create_dash(client: ApiClient) -> Dash:
         return render_captures(client)
 
     @app.callback(
-        Output("rules-body", "children"),
-        Output("alert", "children", allow_duplicate=True),
-        Input("rules-refresh", "data"),
-        prevent_initial_call="initial_duplicate",
-    )
-    def rules_body(_refresh):
-        return render_rules(client)
-
-    @app.callback(
         Output("run-select", "options"),
         Output("alert", "children", allow_duplicate=True),
         Input("compare-refresh", "data"),
@@ -476,24 +353,6 @@ def create_dash(client: ApiClient) -> Dash:
     )
     def picker_options(_refresh):
         return run_options(client)
-
-    @app.callback(
-        Output("rules-refresh", "data"),
-        Output("alert", "children", allow_duplicate=True),
-        Input({"type": "draft", "req": ALL}, "n_clicks"),
-        Input({"type": "rule-act", "action": ALL, "rule": ALL, "version": ALL}, "n_clicks"),
-        State("rules-refresh", "data"),
-        prevent_initial_call=True,
-    )
-    def rule_actions(_drafts, _acts, refresh):
-        trigger = ctx.triggered_id
-        if not (isinstance(trigger, dict) and _clicked()):
-            return no_update, no_update
-        if trigger["type"] == "draft":
-            alert = draft_rules(client, trigger["req"])
-        else:
-            alert = rule_action(client, trigger["action"], trigger["rule"], trigger["version"])
-        return refresh + 1, alert
 
     @app.callback(
         Output("results-body", "children"),

@@ -1,7 +1,7 @@
 import json
 
-from janett_ai.ui import manual
 from janett_ai.ui.client import ApiError
+from janett_ai.ui.pages import manual
 from tests.ui.test_callbacks import FakeClient, text_of
 
 
@@ -15,7 +15,7 @@ def test_add_flag_needs_selection():
 def test_add_flag_needs_requirement():
     flags, message = manual.add_flag([], None, [1], "")
     assert flags == []
-    assert message == "Choose a requirement first."
+    assert message == "Choose a use case first."
 
 
 def test_add_flag_appends():
@@ -31,42 +31,42 @@ def test_remove_flag():
     assert manual.remove_flag(flags, 0) == [{"requirement": "b"}]
 
 
-def test_score_table_percentages():
+def test_score_view_explains_your_score():
     score = [{"requirement": "UC1.1", "planted": 2, "detected": 1, "false_alarms": 1, "precision": 0.5, "recall": 0.5}]
-    text = text_of(manual.score_table(score))
-    assert "50 %" in text and "UC1.1" in text
+    view = manual.score_view(score)
+    text = text_of(view)
+    assert "You found 1 of the 2 planted faults." in text and "UC1.1" in text
+    assert "You raised 1 false alarm, flags that match no planted fault." in text
 
 
-def test_score_table_none_percentage():
-    score = [{"requirement": "UC1.1", "planted": 0, "detected": 0, "false_alarms": 1, "precision": 0.0, "recall": None}]
-    assert "\\u2014" in text_of(manual.score_table(score))
-
-
-def test_score_table_without_ground_truth():
-    text = text_of(manual.score_table(None))
+def test_score_view_without_ground_truth():
+    text = text_of(manual.score_view(None))
     assert "This capture has no planted faults, so there's nothing to score against." in text
 
 
 def test_submit_rounds_seconds():
     client = FakeClient(submit_review={"id": 1, "score": None})
     flags = [{"requirement": "UC1.1", "packets": [1], "note": ""}]
-    body, alert = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
+    body, alert, session, cleared = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
     assert alert is None
+    # A successful submit clears the session start time and the flags.
+    assert session is None and cleared == []
     assert client.calls == [("submit_review", (3, 42, flags))]
     assert "no planted faults" in text_of(body)
 
 
 def test_submit_error_becomes_alert():
     client = FakeClient(submit_review=ApiError(404, "capture not found"))
-    _, alert = manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
+    _, alert, session, flags = manual.submit(client, {"capture_id": 3, "start": 0.0}, [], 1.0)
+    assert session is manual.no_update and flags is manual.no_update
     assert "capture not found" in json.dumps(alert.to_plotly_json(), default=lambda o: o.to_plotly_json())
 
 
-def test_start_review_rows_carry_ids():
+def test_start_review_loads_the_rows():
     rows = [{"index": 4, "src": "a"}, {"index": 7, "src": "b"}]
     client = FakeClient(packets={"rows": rows, "non_dis": 0, "truncated": True})
-    session, out, text, alert = manual.start_review(client, 3, 5.0)
-    assert [r["id"] for r in out] == [4, 7]
+    session, out, text, alert = manual.start_review(client, 3, "UC1.4", 5.0)
+    assert out == rows
     assert session == {"capture_id": 3, "start": 5.0} and alert is None
     assert text == manual.TRUNCATED
 
@@ -80,22 +80,37 @@ def test_submit_goes_to_the_started_capture():
 
 def test_submit_needs_a_started_review():
     client = FakeClient()
-    _, alert = manual.submit(client, None, [], 1.0)
+    _, alert, *_ = manual.submit(client, None, [], 1.0)
     assert manual.START_FIRST in text_of(alert)
     assert client.calls == []
 
 
-def test_table_columns_type_integer_fields_numeric():
-    types = {c["id"]: c.get("type") for c in manual.table_columns()}
-    assert types["exercise_id"] == "numeric"
-    assert types["src"] != "numeric"
+def test_start_review_needs_a_use_case_first():
+    client = FakeClient()
+    *_, alert = manual.start_review(client, 3, None, 5.0)
+    assert manual.NO_REQUIREMENT in text_of(alert) and client.calls == []
+
+
+def test_selected_packets_reads_the_grid_rows():
+    assert manual.selected_packets([{"index": 7, "src": "a"}, {"index": 2}]) == [2, 7]
+    assert manual.selected_packets(None) == []
+    assert manual.selection_text([{"index": 1}]) == "1 packet selected."
+
+
+def test_flags_show_as_chips():
+    flags = [{"requirement": "UC1.4", "packets": [3, 5], "note": "too long"}]
+    view = manual.flags_view(flags)
+    text = text_of(view)
+    assert "manual-flag" in text and "Packets 3, 5" in text and "too long" in text
+    assert '"type": "manual-remove", "index": 0' in text
+    assert manual.NO_FLAGS in text_of(manual.flags_view([]))
 
 
 def test_resume_review_reloads_the_packets_of_a_review_in_progress():
     data = {"rows": [{"index": 0, "pdu_type": 1}], "truncated": False}
     client = FakeClient(packets=data)
     rows, text, alert = manual.resume_review(client, {"capture_id": 3, "start": 1.0}, [])
-    assert rows == [{"index": 0, "pdu_type": 1, "id": 0}] and text == "" and alert is manual.no_update
+    assert rows == [{"index": 0, "pdu_type": 1}] and text == "" and alert is manual.no_update
     assert client.calls == [("packets", (3,))]
 
 

@@ -1,7 +1,7 @@
-# janett-ai
+# Janett AI
 
-A workbench that checks DIS network captures for conformance. It runs as two
-services from one image: a FastAPI `api` and a Dash `ui`.
+Janett AI checks DIS network captures against a set of use cases. It runs as
+two services from one image: a FastAPI `api` and a Dash `ui`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
@@ -69,10 +69,11 @@ review with the agent's.
 
 1. On the **Captures** tab, select faults, and then click **Generate
    capture**. The planted faults are the ground truth.
-2. On the **Manual review** tab, choose the capture, and then click **Start
-   review**. Select the packets that you think break a requirement, choose
-   the requirement, and click **Flag selected**. When you're done, click
-   **Submit review**.
+2. On the **Manual review** tab, choose the use case first, then the
+   capture, and then click **Start review**. The packet table shows the
+   fields that matter for the use case; turn on **Show all fields** to see
+   the rest. Click the rows that you think break the use case, and then
+   click **Flag selected**. When you're done, click **Submit review**.
 3. On the **AI analysis** tab, choose the capture, a requirement, and a
    model, and then click **Run agent**. The default model is
    `ornith-1.5:35b`. The agent follows a managed skill, trial-runs rules
@@ -82,6 +83,11 @@ review with the agent's.
 5. On the **Compare** tab, click **Run approved rules** to fill the third
    column. The table shows the manual review, the agent's findings, and the
    approved rules side by side, each scored against the planted faults.
+
+The **Rules** tab shows each rule as a plain-language sentence, such as
+"Declared length (bytes) must equal Captured length (bytes).", grouped by use
+case. Filter by use case and status, or search by ID, title, or sentence.
+Click **Show JSON** to see the rule as the API stores it.
 
 To stop an approved rule from running, click **Retire** on it in the
 **Rules** tab. Retiring is final. To bring the rule back, edit it and
