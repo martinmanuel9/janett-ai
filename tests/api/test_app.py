@@ -141,6 +141,38 @@ def test_upload_and_download(make):
     assert client.get(f"/captures/{r.json()['id']}/pcap").content == pcap
 
 
+def test_capture_listing_never_parses_capture_bytes(make, monkeypatch):
+    client = make()
+    dis = _generate(client, seed=1)
+    hello = client.post("/captures/hello-world/IP6.1").json()
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("GET /captures parsed a capture")
+
+    for name in ("read_pcap", "capture_records", "ipv6_records", "ipv6_csv_records"):
+        monkeypatch.setattr(f"janett_ai.api.app.{name}", refuse)
+    monkeypatch.setattr(client.store, "capture_row", refuse)
+    items = {c["id"]: c for c in client.get("/captures").json()}
+    assert items[dis["id"]]["packets"] == dis["packets"] > 0
+    assert items[hello["id"]]["packets"] == hello["packets"] > 0
+
+
+def test_startup_counts_packets_of_captures_stored_without_a_count(make, tmp_path, caplog):
+    client = make()
+    dis = _generate(client, seed=1)
+    store = client.store
+    pcap = store.capture_row(dis["id"])["pcap"]
+    old = store.add_capture("old", pcap, None)  # as a slice 3 row: no count
+    broken = store.add_capture("broken", b"not a pcap", None)
+    assert store.uncounted_captures() == [old, broken]
+    app = create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS)
+    items = {c["id"]: c for c in TestClient(app, headers=KEY).get("/captures").json()}
+    assert items[old]["packets"] == dis["packets"]
+    assert items[broken]["packets"] == 0
+    assert "can't be read" in caplog.text
+    assert store.uncounted_captures() == []
+
+
 def test_upload_pcapng(make):
     r = make().post("/captures", files={"file": ("a.pcapng", b"\x0a\x0d\x0d\x0a" + b"\0" * 40)})
     assert r.status_code == 422

@@ -257,6 +257,18 @@ def create_app(
             return ipv6_csv_records(data)[0], 0
         return ipv6_records(data)
 
+    def count_stored_packets() -> None:
+        """Counts the packets of captures stored before the count was, once, so listings never parse."""
+        for capture_id in store.uncounted_captures():
+            try:
+                packets = len(records_of(store.capture_row(capture_id))[0])
+            except (PcapError, CsvError):
+                _log.warning("capture %s can't be read; listing it with 0 packets", capture_id, exc_info=True)
+                packets = 0
+            store.set_capture_packets(capture_id, packets)
+
+    count_stored_packets()
+
     def stored_capture(
         name: str,
         data: bytes,
@@ -288,7 +300,9 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         if protocol == "ipv6" and not records:
             raise HTTPException(422, "The upload has no IPv6 packets.")
-        capture_id = store.add_capture(name, data, planted, protocol=protocol, format=fmt, labels=labels)
+        capture_id = store.add_capture(
+            name, data, planted, protocol=protocol, format=fmt, labels=labels, packets=len(records)
+        )
         return {
             "id": capture_id,
             "name": name,
@@ -390,13 +404,7 @@ def create_app(
 
         `packets` counts the records of the capture's protocol. `fault_kinds` names the planted faults.
         """
-        items = store.captures()
-        for item in items:
-            try:
-                item["packets"] = len(records_of(store.capture_row(item["id"]))[0])
-            except (PcapError, CsvError):
-                item["packets"] = 0
-        return items
+        return store.captures()  # the counts were stored at upload; parsing here would load every BLOB
 
     @app.get("/captures/{capture_id}/pcap")
     def download_capture(capture_id: int) -> Response:

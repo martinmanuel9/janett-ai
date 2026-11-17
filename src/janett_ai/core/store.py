@@ -135,6 +135,9 @@ _ADDED_COLUMNS = (
     ("captures", "format", "TEXT NOT NULL DEFAULT 'pcap'"),
     ("captures", "labels", "TEXT"),
     ("verdicts", "not_evaluated", "INTEGER NOT NULL DEFAULT 0"),
+    # The listing reads these instead of parsing each capture. NULL packets means not counted yet.
+    ("captures", "packets", "INTEGER"),
+    ("captures", "fault_kinds", "TEXT"),
 )
 
 # Each status's only allowed next status. `retired` is terminal.
@@ -159,6 +162,7 @@ class Store:
             self._conn.executescript(_SCHEMA)
             self._allow_retired()
             self._add_columns()
+            self._fill_fault_kinds()
             self._add_spec_corpus()
             self._seed()
             self._seed_skills()
@@ -189,6 +193,18 @@ class Store:
         for table, column, ddl in _ADDED_COLUMNS:
             if column not in {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+    def _fill_fault_kinds(self) -> None:
+        """Fills `fault_kinds` for planted captures stored before the column existed."""
+        rows = self._conn.execute(
+            "SELECT id, planted FROM captures WHERE fault_kinds IS NULL AND planted IS NOT NULL"
+        ).fetchall()
+        with self._conn:
+            for row in rows:
+                self._conn.execute(
+                    "UPDATE captures SET fault_kinds = ? WHERE id = ?",
+                    (json.dumps(_fault_kinds(_planted(row["planted"]))), row["id"]),
+                )
 
     def _add_spec_corpus(self) -> None:
         """Recreates a `spec_pages` table from before the `corpus` column.
@@ -303,18 +319,22 @@ class Store:
         protocol: Protocol = "dis",
         format: str = "pcap",
         labels: Labels | None = None,
+        packets: int | None = None,
     ) -> int:
         """Stores a capture and returns its ID.
 
         `pcap` holds the uploaded bytes, whether `format` is `"pcap"` or `"csv"`.
         Ground truth is `planted` faults, `labels` from a CSV, or neither.
+        `packets` is the count of records of `protocol`, so listings never parse the bytes.
         """
         planted_json = None if planted is None else json.dumps([p.model_dump(mode="json") for p in planted])
         labels_json = None if labels is None else labels.model_dump_json()
+        kinds_json = None if planted is None else json.dumps(_fault_kinds(planted))
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO captures (name, pcap, planted, protocol, format, labels) VALUES (?, ?, ?, ?, ?, ?)",
-                (name, pcap, planted_json, protocol, format, labels_json),
+                "INSERT INTO captures (name, pcap, planted, protocol, format, labels, packets, fault_kinds) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, pcap, planted_json, protocol, format, labels_json, packets, kinds_json),
             )
         return int(cur.lastrowid)  # type: ignore[arg-type]
 
@@ -357,16 +377,26 @@ class Store:
             raise KeyError(f"no capture {capture_id}")
         return _planted(row["planted"])
 
-    def captures(self) -> list[dict]:
-        """Lists captures without their bytes, oldest first.
+    def uncounted_captures(self) -> list[int]:
+        """Returns the IDs of captures whose packet count isn't stored yet, such as those from slice 3."""
+        with self._lock:
+            return [r["id"] for r in self._conn.execute("SELECT id FROM captures WHERE packets IS NULL ORDER BY id")]
 
-        Each item has `id`, `name`, `created`, `size`, `protocol`, `format`, `has_planted`,
+    def set_capture_packets(self, capture_id: int, packets: int) -> None:
+        """Stores a capture's packet count."""
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE captures SET packets = ? WHERE id = ?", (packets, capture_id))
+
+    def captures(self) -> list[dict]:
+        """Lists captures without their bytes, oldest first, and never parses them.
+
+        Each item has `id`, `name`, `created`, `size`, `protocol`, `format`, `packets`, `has_planted`,
         `labeled`, and `fault_kinds`, the distinct planted fault names in order.
         """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, name, created, length(pcap) AS size, planted, protocol, format, "
-                "labels IS NOT NULL AS labeled FROM captures ORDER BY id"
+                "SELECT id, name, created, length(pcap) AS size, planted IS NOT NULL AS has_planted, protocol, "
+                "format, labels IS NOT NULL AS labeled, packets, fault_kinds FROM captures ORDER BY id"
             ).fetchall()
         return [
             {
@@ -376,9 +406,10 @@ class Store:
                 "size": r["size"],
                 "protocol": r["protocol"],
                 "format": r["format"],
-                "has_planted": r["planted"] is not None,
+                "packets": r["packets"] or 0,
+                "has_planted": bool(r["has_planted"]),
                 "labeled": bool(r["labeled"]),
-                "fault_kinds": list(dict.fromkeys(p.fault for p in _planted(r["planted"]) or [])),
+                "fault_kinds": json.loads(r["fault_kinds"]) if r["fault_kinds"] else [],
             }
             for r in rows
         ]
@@ -726,6 +757,11 @@ class Store:
 
 def _planted(text: str | None) -> list[PlantedFault] | None:
     return None if text is None else [PlantedFault.model_validate(p) for p in json.loads(text)]
+
+
+def _fault_kinds(planted: list[PlantedFault] | None) -> list[str]:
+    """Returns the distinct planted fault names, in order."""
+    return list(dict.fromkeys(p.fault for p in planted or []))
 
 
 def _labels(text: str | None) -> Labels | None:

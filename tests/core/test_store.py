@@ -360,8 +360,12 @@ def _slice_3_database(path) -> None:
     with sqlite3.connect(path) as conn:
         conn.executescript(_SLICE_3_TABLES)
         for rule in dis_seeds:
-            conn.execute("INSERT INTO rules VALUES (?, 1, 'approved', 'seed', ?)", (rule.id, rule.model_dump_json()))
+            # A slice 3 rule body has no "protocol" key.
+            body = rule.model_dump_json(exclude={"protocol"})
+            conn.execute("INSERT INTO rules VALUES (?, 1, 'approved', 'seed', ?)", (rule.id, body))
         conn.execute("INSERT INTO captures (name, pcap, planted) VALUES ('old', x'00', NULL)")
+        planted = '[{"fault": "bad_length", "requirement": "UC1.4", "packets": [1]}]'
+        conn.execute("INSERT INTO captures (name, pcap, planted) VALUES ('planted', x'00', ?)", (planted,))
         conn.execute("INSERT INTO runs (capture_id) VALUES (1)")
         conn.execute("INSERT INTO verdicts VALUES (1, 1, 'SEED-LENGTH', 1, 'pass', 3, 0, '[]', '')")
 
@@ -370,8 +374,10 @@ def test_slice_3_database_migrates_to_dis_pcap_captures(tmp_path):
     path = tmp_path / "old.db"
     _slice_3_database(path)
     store = Store(path)
-    (old,) = store.captures()
+    old, planted = store.captures()
     assert (old["protocol"], old["format"], old["labeled"], old["fault_kinds"]) == ("dis", "pcap", False, [])
+    assert planted["fault_kinds"] == ["bad_length"]  # filled from `planted` in place
+    assert store.uncounted_captures() == [1, 2]  # the API counts their packets once at startup
     assert store.capture_row(1)["labels"] is None
     assert store.run(1)["verdicts"][0].not_evaluated == 0
     store.close()
@@ -382,7 +388,9 @@ def test_slice_3_database_gains_the_ipv6_seed_rules(tmp_path):
     path = tmp_path / "old.db"
     _slice_3_database(path)
     store = Store(path)
-    assert len(store.approved_rules("dis")) == 7
+    dis = store.approved_rules("dis")
+    assert len(dis) == 7
+    assert all(r.protocol == "dis" for r in dis)  # a body without "protocol" reads as DIS
     assert {r.id for r in store.approved_rules("ipv6")} >= {"SEED6-PAYLOAD-LENGTH", "SEED6-HOP-LIMIT"}
 
 
@@ -393,6 +401,17 @@ def test_capture_keeps_protocol_format_and_labels(store):
     assert (row["protocol"], row["format"], row["labels"]) == ("ipv6", "csv", labels)
     (item,) = store.captures()
     assert (item["protocol"], item["format"], item["labeled"], item["has_planted"]) == ("ipv6", "csv", True, False)
+
+
+def test_capture_packet_count_is_stored(store):
+    counted = store.add_capture("a", b"x", None, packets=12)
+    uncounted = store.add_capture("b", b"x", None)
+    assert [c["packets"] for c in store.captures()] == [12, 0]
+    assert store.uncounted_captures() == [uncounted]
+    store.set_capture_packets(uncounted, 3)
+    assert store.uncounted_captures() == []
+    assert [c["packets"] for c in store.captures()] == [12, 3]
+    assert counted != uncounted
 
 
 def test_capture_listing_names_the_planted_faults(store):
