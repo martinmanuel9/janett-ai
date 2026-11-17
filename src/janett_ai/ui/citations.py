@@ -79,7 +79,7 @@ def citation_panel(prefix: str) -> html.Aside:
     )
 
 
-def _chip(prefix: str, citation: dict, owner: str) -> html.Button:
+def _chip(prefix: str, citation: dict, owner: str, n: int) -> html.Button:
     status = citation.get("status") or "unverified"
     start, end = citation.get("start"), citation.get("end")
     parts: list = []
@@ -104,6 +104,7 @@ def _chip(prefix: str, citation: dict, owner: str) -> html.Button:
             "end": NO_OFFSET if end is None else end,
             "status": status,
             "owner": owner,
+            "n": n,
         },
         n_clicks=0,
         title=title,
@@ -115,8 +116,9 @@ def citation_chips(prefix: str, citations: list[dict], owner: str = "") -> html.
     """Builds a clickable chip for each citation that opens the page's citation panel.
 
     `owner` tells apart chips that cite the same place for different rules, so their IDs stay unique on a page.
+    Each chip's ID also carries its index `n`, because two citations of one page can share a place and a status.
     """
-    return html.Div([_chip(prefix, c, owner) for c in citations], className=CHIPS_CLASS)
+    return html.Div([_chip(prefix, c, owner, n) for n, c in enumerate(citations)], className=CHIPS_CLASS)
 
 
 def highlighted(text: str, start: int | None, end: int | None) -> list:
@@ -174,6 +176,7 @@ def register_citations(app, client: ApiClient, prefix: str) -> None:
         "end": ALL,
         "status": ALL,
         "owner": ALL,
+        "n": ALL,
     }
 
     @app.callback(

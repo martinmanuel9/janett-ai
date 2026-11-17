@@ -82,6 +82,7 @@ def test_chip_id_carries_what_the_panel_needs():
             "end": END,
             "status": "verified",
             "owner": "",
+            "n": 0,
         },
         {
             "type": "ai-cite-chip",
@@ -91,8 +92,29 @@ def test_chip_id_carries_what_the_panel_needs():
             "end": -1,
             "status": "unverified",
             "owner": "",
+            "n": 1,
         },
     ]
+
+
+def test_two_citations_of_one_page_get_distinct_ids_and_each_opens(monkeypatch):
+    other = {**INVALID, "quote": "another invented quote"}
+    chips = _chips(citations.citation_chips("rules-cite", [INVALID, other], "R1-1"))
+    ids = [c.id for c in chips]
+    assert len({json.dumps(i, sort_keys=True) for i in ids}) == 2
+    app = dash.Dash(__name__)
+    citations.register_citations(app, FakeClient(), "rules-cite")
+    body = citations.citation_ids("rules-cite")["body"]
+    (key,) = [k for k in app.callback_map if f"{body}.children" in k]
+    cite = app.callback_map[key]["callback"].__wrapped__
+    opened = []
+    monkeypatch.setattr(citations, "open_citation", lambda *args: opened.append(args) or (False, "t", "b"))
+    for n, clicked in enumerate(ids):
+        clicks = [1 if i == n else 0 for i in range(len(ids))]
+        inputs = [{"id": i, "property": "n_clicks", "value": c} for i, c in zip(ids, clicks, strict=True)]
+        monkeypatch.setattr(citations, "ctx", type("Ctx", (), {"triggered_id": clicked, "inputs_list": [inputs]}))
+        assert cite(clicks, 0) == (False, "t", "b")
+    assert [a[1:] for a in opened] == [("dis", "42", -1, -1, "invalid")] * 2
 
 
 def test_panel_opens_with_page_text():
