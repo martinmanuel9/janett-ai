@@ -281,6 +281,8 @@ def create_app(
                 other, labels = 0, labels or (parsed if parsed.labeled else None)
             else:
                 records, other = ipv6_records(data)
+                if not records and read_pcap(data).datagrams:
+                    raise HTTPException(422, "This capture holds IPv4 packets, such as DIS, not IPv6. Choose DIS.")
         except (PcapError, CsvError) as exc:
             raise HTTPException(422, str(exc)) from exc
         if protocol == "ipv6" and not records:

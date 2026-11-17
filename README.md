@@ -223,8 +223,10 @@ On **Captures**, choose **IPv6** under **Protocol** before you upload. An
 IPv6 upload is either of the following:
 
 - **A classic pcap.** Janett AI reads the IPv6 packets, including extension
-  headers. A pcap that holds only DIS is refused with a message that tells you
-  to choose DIS.
+  headers. A pcap with IPv4 packets, such as DIS, and no IPv6 packets is
+  refused with "This capture holds IPv4 packets, such as DIS, not IPv6. Choose
+  DIS." A file with no packets at all is refused with "The upload has no IPv6
+  packets."
 - **A CSV in the notebook's format.** Name the file `.csv`. One row is one
   packet, and the file has a header row.
 

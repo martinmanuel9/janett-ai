@@ -1,4 +1,5 @@
 import importlib
+import struct
 import sys
 import threading
 import time
@@ -984,7 +985,14 @@ def test_ipv4_pcap_uploaded_as_ipv6_is_422(make):
     client = make()
     pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content
     r = client.post("/captures", files={"file": ("dis.pcap", pcap)}, data={"protocol": "ipv6"})
-    assert r.status_code == 422 and "no IPv6 packets" in r.text
+    assert r.status_code == 422
+    assert r.json()["detail"] == "This capture holds IPv4 packets, such as DIS, not IPv6. Choose DIS."
+
+
+def test_empty_pcap_uploaded_as_ipv6_is_422(make):
+    header = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    r = make().post("/captures", files={"file": ("empty.pcap", header)}, data={"protocol": "ipv6"})
+    assert r.status_code == 422 and r.json()["detail"] == "The upload has no IPv6 packets."
 
 
 def test_csv_uploaded_as_dis_is_422(make):
