@@ -49,8 +49,15 @@ npm --prefix frontend run build  # Write src/janett_ui/ and src/janett_ai/ui/ass
 The browser tests in `tests/e2e/` start the API and the Dash dev server in
 threads, with a temporary database and the scripted demo model
 (`janett_ai.testing.ScriptedChat`). They fail on any console error or warning
-and on any Dash callback error. Playwright uses the Chromium at
-`JANETT_CHROMIUM`, or the DGX default under `~/.cache/ms-playwright/`.
+and on any Dash callback error. They launch Playwright's own Chromium when
+it's installed (`uv run playwright install chromium`). Otherwise they use the
+executable at `JANETT_CHROMIUM`, and they fail with a message that says so
+when neither exists. The DGX lacks the Chromium that this Playwright version
+pins, so set `JANETT_CHROMIUM` to the one under `~/.cache/ms-playwright/`:
+
+```bash
+JANETT_CHROMIUM=~/.cache/ms-playwright/chromium-1254/chrome-linux-arm64/chrome uv run pytest -m e2e
+```
 
 Outside Docker, Ollama is on `localhost`: set
 `JANETT_OLLAMA_URL=http://localhost:11434/v1` and

@@ -45,7 +45,8 @@ def test_every_page_loads_without_callback_errors(page):
         assert_no_dash_errors(page)
 
 
-def test_wizard_end_to_end(page):
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_wizard_end_to_end(page, theme):
     (planted,) = hello_world("UC1.4")[2]
 
     # 1. Home: Try it on UC1.4 creates the hello world and opens the wizard at Mode.
@@ -143,3 +144,76 @@ def test_reduced_motion(page, api_url, monkeypatch, context_options):
         cards = page.evaluate(_CARD_STATES)
         assert cards and all(c == _STILL for c in cards), cards
     _wait_for_run(page)
+
+
+# The WCAG contrast ratio of an element's text against what's behind it. A canvas turns any CSS color, oklch and
+# color-mix included, into sRGB; the backgrounds of the element and its ancestors are layered over white.
+_CONTRAST = """(el) => {
+    const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+    const rgba = (css) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = '#000';
+        ctx.fillStyle = css;
+        ctx.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+        return [r, g, b, a / 255];
+    };
+    const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+    const layers = [];
+    for (let node = el; node; node = node.parentElement) layers.push(rgba(getComputedStyle(node).backgroundColor));
+    const background = layers.reverse().reduce((under, top) => over(top, under), [255, 255, 255, 1]);
+    const text = over(rgba(getComputedStyle(el).color), background);
+    const luminance = (c) => {
+        const [r, g, b] = c.slice(0, 3).map((v) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const [hi, lo] = [luminance(text), luminance(background)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+}"""
+AA = 4.5
+
+
+def _contrast(locator) -> float:
+    return locator.evaluate(_CONTRAST)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_error_alert_is_readable_and_clears_on_navigation(page, theme):
+    # Run approved rules with no capture chosen raises the shared alert.
+    page.goto("/compare")
+    page.get_by_role("button", name="Run approved rules").click()
+    alert = page.locator("#alert [role=alert]")
+    expect(alert).to_contain_text("Choose a capture first.")
+    assert _contrast(alert.locator("span").first) >= AA
+    assert _contrast(alert.get_by_role("button", name="Dismiss")) >= AA
+    # The alert belongs to the page it came from.
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Home", exact=True).click()
+    page.wait_for_url("**/")
+    expect(page.locator("#alert [role=alert]")).to_have_count(0)
+
+
+def test_a_failed_run_shows_in_the_guided_banner(page, api_url, monkeypatch):
+    # Nothing listens on port 9, so a local model fails at once.
+    monkeypatch.setenv("JANETT_OLLAMA_HOST", "http://127.0.0.1:9")
+    page.locator("#hello-UC1\\.4").get_by_role("button", name="Try it").click()
+    page.wait_for_url("**/new?*step=mode*")
+    page.get_by_role("button", name=re.compile(r"^AI ")).click()
+    page.locator("#new-next").click()
+    page.wait_for_url("**/ai?*")
+    page.locator("#agent-model").click()
+    page.get_by_role("option", name="Ornith 1.5 9B (local)").click()
+    page.locator("#agent-run").click()
+    page.wait_for_url("**/runs/*")
+
+    text = page.locator("#wizard-text")
+    expect(text).to_contain_text("The run failed: Can't reach Ollama at http://127.0.0.1:9", timeout=15_000)
+    expect(text).to_contain_text("Run agent again")
+    expect(text).not_to_contain_text("on it")
+    expect(page.locator("#wizard-next")).to_be_disabled()
+    assert _contrast(text) >= AA
+    note = page.locator("#ai-canvas-note p")
+    expect(note).to_contain_text("The run failed")
+    assert _contrast(note) >= AA

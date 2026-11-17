@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from janett_ai.api.app import create_app
@@ -22,7 +23,6 @@ from janett_ai.ui.app import create_dash
 from janett_ai.ui.client import ApiClient
 
 API_KEY = "e2e-secret"
-DEFAULT_CHROMIUM = "/home/martymanny/.cache/ms-playwright/chromium-1254/chrome-linux-arm64/chrome"
 # The class names Dash's dev tools use for the error count and the error popup.
 DASH_ERRORS = ".dash-debug-menu__error-count, .dash-fe-error-item"
 
@@ -85,14 +85,30 @@ def ui_url(api_url):
     thread.join(10)
 
 
+def chromium_path(bundled: str, env: dict) -> str:
+    """Picks the Chromium to launch: Playwright's own when it's installed, otherwise `JANETT_CHROMIUM`.
+
+    Fails with a message that says how to get one when neither exists.
+    """
+    if Path(bundled).exists():
+        return bundled
+    custom = env.get("JANETT_CHROMIUM")
+    if custom and Path(custom).exists():
+        return custom
+    where = f"JANETT_CHROMIUM={custom} doesn't exist" if custom else "JANETT_CHROMIUM isn't set"
+    pytest.fail(
+        f"No Chromium for the browser tests: Playwright's isn't installed at {bundled}, and {where}."
+        " Run `uv run playwright install chromium`, or set JANETT_CHROMIUM to a Chromium executable.",
+        pytrace=False,
+    )
+
+
 @pytest.fixture(scope="session")
 def browser():
     from playwright.sync_api import sync_playwright
 
-    executable = os.environ.get("JANETT_CHROMIUM") or DEFAULT_CHROMIUM
-    if not Path(executable).exists():
-        pytest.skip(f"no Chromium at {executable}; set JANETT_CHROMIUM")
     with sync_playwright() as playwright:
+        executable = chromium_path(playwright.chromium.executable_path, os.environ)
         browser = playwright.chromium.launch(executable_path=executable)
         yield browser
         browser.close()
@@ -105,11 +121,23 @@ def context_options():
 
 
 @pytest.fixture
-def page(browser, ui_url, context_options):
+def theme():
+    """The app theme the page opens in: "dark", the default, or "light". A test parametrizes it to change it."""
+    return "dark"
+
+
+# Dash's local store keeps the theme as JSON, so this runs before the page's own theme script reads it.
+_STORE_THEME = 'try { localStorage.setItem("theme", JSON.stringify("%s")); } catch (e) {}'
+
+
+@pytest.fixture
+def page(browser, ui_url, context_options, theme):
     """A page at the UI's home. The test fails on any console error or warning, page error, or Dash error."""
     context = browser.new_context(
-        base_url=ui_url, viewport={"width": 1440, "height": 960}, color_scheme="dark", **context_options
+        base_url=ui_url, viewport={"width": 1440, "height": 960}, color_scheme=theme, **context_options
     )
+    if theme != "dark":
+        context.add_init_script(_STORE_THEME % theme)
     page = context.new_page()
     problems: list[str] = []
     page.on(
@@ -118,6 +146,7 @@ def page(browser, ui_url, context_options):
     )
     page.on("pageerror", lambda exc: problems.append(f"page error: {exc}"))
     page.goto("/")
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
     yield page
     if not page.is_closed():
         assert_no_dash_errors(page)
