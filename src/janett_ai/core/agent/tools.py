@@ -269,10 +269,7 @@ def _search_spec(ctx: AgentContext, args: dict) -> dict:
 
 def _propose_rule(ctx: AgentContext, args: dict) -> dict:
     try:
-        rule_args = args.get("rule")
-        if isinstance(rule_args, dict):
-            rule_args = {**rule_args, "protocol": ctx.protocol}  # the run's capture decides the protocol
-        draft = RuleDraft.model_validate(rule_args)
+        draft = RuleDraft.for_protocol(args.get("rule"), ctx.protocol)  # the run's capture decides the protocol
     except ValidationError as exc:
         raise ToolError(f"invalid rule: {exc}") from exc
     if draft.kind not in ctx.skill.rule_kinds:

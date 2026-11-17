@@ -150,14 +150,15 @@ def _format_fields(protocol: Protocol) -> str:
     return "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in fields_for(protocol).items())
 
 
-def _parse_rules(response: dict) -> list[RuleDraft]:
+def _parse_rules(response: dict, requirement: Requirement) -> list[RuleDraft]:
     items = response.get("rules")
     if not isinstance(items, list) or not items:
         raise ValueError('response needs a non-empty "rules" list')
     drafts: list[RuleDraft] = []
     for i, item in enumerate(items):
         try:
-            drafts.append(RuleDraft.model_validate(item))
+            # The requirement decides the protocol, never the LLM.
+            drafts.append(RuleDraft.for_protocol(item, requirement.protocol))
         except ValidationError as exc:
             raise ValueError(f"rules[{i}]: {exc}") from exc
     return drafts
@@ -172,6 +173,10 @@ def finalize_drafts(drafts: list[RuleDraft], requirement: Requirement) -> list[R
     seen: set[str] = set()
     rules: list[Rule] = []
     for draft in drafts:
+        if draft.protocol != requirement.protocol:
+            raise ValueError(
+                f"draft {draft.id} is for {draft.protocol}, but {requirement.id} is {requirement.protocol}"
+            )
         safe = _UNSAFE_ID_CHARS.sub("-", draft.id)
         base = safe if safe.startswith("AI-") else f"AI-{safe}"
         rule_id, n = base, 1
@@ -218,7 +223,7 @@ def draft_rules(provider: Provider, requirement: Requirement, excerpts: list[Spe
             continue
         raws.append(json.dumps(response))
         try:
-            return finalize_drafts(_parse_rules(response), requirement)
+            return finalize_drafts(_parse_rules(response, requirement), requirement)
         except ValueError as exc:
             errors.append(str(exc))
     raise DraftError(raws, errors)

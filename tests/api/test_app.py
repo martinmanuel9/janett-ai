@@ -193,6 +193,19 @@ def test_draft_bad_output(make):
     assert client.get("/rules", params={"status": "draft"}).json() == []
 
 
+def test_draft_ipv6_stores_an_ipv6_rule(make):
+    # The model omits "protocol" and uses a field both protocols share.
+    item = {"id": "AI-IP6.3-src", "title": "t", "cites": ["IP6.3"], "applies_to": None, "kind": "field",
+            "params": {"field": "src", "op": "ne", "value": "::"}}  # fmt: skip
+    client = make([{"rules": [item]}, CRITIQUE])
+    r = client.post("/requirements/IP6.3/draft")
+    assert r.status_code == 200
+    assert r.json()[0]["rule"]["protocol"] == "ipv6"
+    (stored,) = client.get("/rules", params={"status": "draft"}).json()
+    assert (stored["protocol"], stored["cites"]) == ("ipv6", ["IP6.3"])
+    assert client.get("/rules", params={"status": "draft", "protocol": "dis"}).json() == []
+
+
 def test_draft_covered(make):
     client = make(manifest={"UC1.5"})
     assert client.post("/requirements/UC1.5/draft").status_code == 409

@@ -139,3 +139,29 @@ def test_load_requirements_filters_by_protocol():
     assert len(load_requirements("dis")) == 8
     assert all(r.protocol == "dis" for r in load_requirements("dis"))
     assert len(load_requirements()) >= 8
+
+
+def test_rule_rejects_cites_of_the_other_protocol():
+    shared = {"field": "src", "op": "ne", "value": "::"}
+    with pytest.raises(ValidationError, match="DIS rule T can't cite IP6.3; IP6.3 is a requirement for IPv6"):
+        RuleDraft.model_validate(
+            {"id": "T", "title": "t", "cites": ["IP6.3"], "applies_to": None, "kind": "field", "params": shared}
+        )
+    with pytest.raises(ValidationError, match="IPv6 rule T can't cite UC1.1; UC1.1 is a requirement for DIS"):
+        RuleDraft.model_validate(
+            {
+                "id": "T",
+                "title": "t",
+                "cites": ["UC1.1"],
+                "applies_to": None,
+                "kind": "field",
+                "protocol": "ipv6",
+                "params": shared,
+            }
+        )
+
+
+def test_for_protocol_overrides_the_authors_protocol():
+    raw = {"id": "T", "title": "t", "cites": ["IP6.2"], "applies_to": None, "kind": "field", "params": HOP}
+    assert RuleDraft.for_protocol(raw, "ipv6").protocol == "ipv6"
+    assert RuleDraft.for_protocol({**raw, "protocol": "dis"}, "ipv6").protocol == "ipv6"

@@ -202,3 +202,42 @@ def test_draft_ipv6_uses_ipv6_fields_and_labels_rfc_sections():
     system, user = provider.calls[0][:2]
     assert "IPv6" in system and "hop_limit" in system and "pdu_type" not in system
     assert "[8200 §3]" in user
+
+
+def _ipv6_item(req_id, params):
+    # No "protocol" key: the requirement decides it, not the model.
+    return {
+        "id": f"AI-{req_id}-x",
+        "title": "t",
+        "cites": [req_id],
+        "applies_to": None,
+        "kind": "field",
+        "params": params,
+    }
+
+
+def test_draft_ipv6_without_protocol_key_uses_requirement_protocol():
+    provider = FakeProvider([{"rules": [_ipv6_item("IP6.1", {"field": "version", "op": "eq", "value": 6})]}])
+    (rule,) = draft_rules(provider, REQS["IP6.1"], [])
+    assert (rule.protocol, rule.cites) == ("ipv6", ["IP6.1"])
+
+
+def test_draft_ipv6_shared_field_rule_is_never_stored_as_dis():
+    provider = FakeProvider([{"rules": [_ipv6_item("IP6.3", {"field": "src", "op": "ne", "value": "::"})]}])
+    (rule,) = draft_rules(provider, REQS["IP6.3"], [])
+    assert (rule.protocol, rule.cites) == ("ipv6", ["IP6.3"])
+
+
+def test_draft_overrides_a_wrong_protocol_from_the_model():
+    item = {**_ipv6_item("IP6.3", {"field": "src", "op": "ne", "value": "::"}), "protocol": "dis"}
+    (rule,) = draft_rules(FakeProvider([{"rules": [item]}]), REQS["IP6.3"], [])
+    assert rule.protocol == "ipv6"
+
+
+def test_finalize_rejects_a_draft_of_the_other_protocol():
+    from janett_ai.core.drafting import finalize_drafts
+    from janett_ai.core.rules.model import RuleDraft
+
+    dis = RuleDraft.model_validate(_rule(cites=[]))
+    with pytest.raises(ValueError, match="is for dis, but IP6.3 is ipv6"):
+        finalize_drafts([dis], REQS["IP6.3"])

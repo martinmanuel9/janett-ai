@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
 from janett_ai.core.records import FieldInfo, Protocol, fields_for
+from janett_ai.core.requirements import load_requirements
 
 
 def _all_fields() -> dict[str, FieldInfo]:
@@ -19,6 +20,27 @@ def _check_field(name: str) -> str:
     if name not in known:
         raise ValueError(f"unknown field {name!r}; valid fields are {sorted(known)}")
     return name
+
+
+def cite_protocol(req_id: str) -> Protocol | None:
+    """Returns the protocol a cited requirement ID belongs to, or None for an ID nobody ships.
+
+    IPv6 requirement IDs start with `IP6.`. Any other shipped requirement is DIS.
+    """
+    if req_id.startswith("IP6."):
+        return "ipv6"
+    return _requirement_protocols().get(req_id)
+
+
+PROTOCOL_LABELS: dict[str, str] = {"dis": "DIS", "ipv6": "IPv6"}
+
+_REQ_PROTOCOLS: dict[str, Protocol] = {}
+
+
+def _requirement_protocols() -> dict[str, Protocol]:
+    if not _REQ_PROTOCOLS:
+        _REQ_PROTOCOLS.update({r.id: r.protocol for r in load_requirements()})
+    return _REQ_PROTOCOLS
 
 
 _NonEmptyInts = Annotated[list[StrictInt], Field(min_length=1)]
@@ -132,6 +154,17 @@ class RuleDraft(BaseModel):
     protocol: Protocol = "dis"
     params: FieldParams | CrossFieldParams | UniquenessParams
 
+    @classmethod
+    def for_protocol(cls, raw: Any, protocol: Protocol) -> "RuleDraft":
+        """Validates `raw` as a draft of `protocol`, whatever `protocol` the author wrote.
+
+        The requirement or capture decides a rule's protocol, never the author.
+        Raises ValidationError as `model_validate` does.
+        """
+        if isinstance(raw, dict):
+            raw = {**raw, "protocol": protocol}
+        return cls.model_validate(raw)
+
     @model_validator(mode="before")
     @classmethod
     def _parse_params_for_kind(cls, data: Any) -> Any:
@@ -157,6 +190,13 @@ class RuleDraft(BaseModel):
                 )
         if isinstance(self.params, FieldParams):
             self.params.check_types(known[self.params.field].type)
+        for cite in self.cites:
+            other = cite_protocol(cite)
+            if other is not None and other != self.protocol:
+                raise ValueError(
+                    f"{PROTOCOL_LABELS[self.protocol]} rule {self.id} can't cite {cite}; "
+                    f"{cite} is a requirement for {PROTOCOL_LABELS[other]}"
+                )
         return self
 
 
