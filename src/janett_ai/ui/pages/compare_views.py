@@ -21,7 +21,8 @@ HIGHLIGHT = "compare-highlight"
 NOT_RUN = "Not run"
 NOTHING_TO_FIND = "Nothing to find"
 PICK_CAPTURE = "Choose a capture to compare."
-PICK_FAILING = "Select a failing row to see its explanation."
+PICK_FAILING = "Select a row to see where its rule comes from. Select a failing row for its explanation too."
+NO_SOURCE = "This rule cites no source."
 NO_RUN_SELECTED = "Select Run approved rules, or pick an earlier run, to see each rule's verdict."
 NOTHING_TO_SUMMARIZE = (
     "Nothing to compare yet. Review this capture by hand or run the agent, and a summary appears here."
@@ -455,7 +456,7 @@ def row_citations(row: dict) -> list[dict]:
 
 def _rule_citations(rule_id: str | None, citations: list[dict] | None) -> list:
     if not citations:
-        return []
+        return [html.P(NO_SOURCE, className="mt-2 text-xs text-muted")]
     return [
         html.Div(
             [
@@ -489,12 +490,15 @@ def explanation_view(
     packets: list[int] | None = None,
     citations: list[dict] | None = None,
 ) -> tuple[html.Div, bool]:
-    """Shows a row's explanation and its failing packets, which open the inspector. Returns `(panel, hide Explain)`.
+    """Shows a row's rule citations and, for a failing row, its explanation and failing packets.
 
-    **Explain** shows only for a failing row that has no explanation yet.
+    Returns `(panel, hide Explain)`. Without a `rule_id`, nothing is selected. **Explain** shows only for a failing
+    row that has no explanation yet.
     """
-    if not failing:
+    if rule_id is None:
         return html.P(PICK_FAILING, className="text-sm text-muted"), True
+    if not failing:
+        return html.Div(_rule_citations(rule_id, citations)), True
     chips = [*_failing_packets(capture_id, packets), *_rule_citations(rule_id, citations)]
     if explanation:
         return (

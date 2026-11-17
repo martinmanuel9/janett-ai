@@ -303,7 +303,7 @@ def test_explain_selected_shows_the_button_only_when_it_can_help():
     panel, hidden, alert = compare.explain_selected(client, 1, ROWS, [], False)
     assert compare_views.PICK_FAILING in text_of(panel) and hidden is True and alert is None
     panel, hidden, _ = compare.explain_selected(client, 1, ROWS, [1], False)
-    assert compare_views.PICK_FAILING in text_of(panel) and hidden is True
+    assert "Select Explain" not in text_of(panel) and hidden is True
     panel, hidden, _ = compare.explain_selected(client, 1, ROWS, [0], False)
     assert "No explanation yet for r1" in text_of(panel) and hidden is False
     panel, hidden, _ = compare.explain_selected(client, 1, ROWS, [2], False)

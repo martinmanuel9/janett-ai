@@ -121,8 +121,10 @@ def explain_selected(client: ApiClient, run_id: int, rows: list[dict], selected:
     Returns `(panel, hide the Explain button, alert)`.
     """
     row = rows[selected[0]] if selected and rows and selected[0] < len(rows) else None
-    if row is None or row["outcome"] != "fail":
+    if row is None:
         return *explanation_view(None, None, False), None
+    if row["outcome"] != "fail":
+        return *explanation_view(row["rule_id"], None, False, citations=row_citations(row)), None
     explanation, alert = row["explanation"], None
     if explain_now:
         explanation, alert = _guarded(lambda: client.explain(run_id, row["rule_id"]))

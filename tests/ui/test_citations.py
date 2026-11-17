@@ -1,5 +1,7 @@
 """Tests for citation chips and the citation panel: highlighting, chip text, and the panel's three pages."""
 
+import json
+
 import dash
 import httpx
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from janett_ai.ui import app as ui
 from janett_ai.ui import citations
 from janett_ai.ui.client import ApiClient, ApiError
-from janett_ai.ui.pages import ai_views, compare_views, rules_views
+from janett_ai.ui.pages import ai_views, compare, compare_views, rules_views
 from tests.ui.test_callbacks import FakeClient, _layout_ids, text_of
 from tests.ui.test_inspector import _find
 
@@ -199,3 +201,39 @@ def test_each_page_has_its_own_citation_panel_and_callback(page, prefix):
     body = citations.citation_ids(prefix)["body"]
     (key,) = [k for k in app.callback_map if f"{body}.children" in k]
     assert citations.citation_ids(prefix)["close"] in [i["id"] for i in app.callback_map[key]["inputs"]]
+
+
+@pytest.mark.parametrize("outcome", ["pass", "not_applicable", "not_evaluated", "error"])
+def test_compare_any_selected_row_shows_its_rule_chips(outcome):
+    row = {
+        "rule_id": "R1",
+        "outcome": outcome,
+        "explanation": "",
+        "capture_id": 6,
+        "packets": "",
+        "citations": json.dumps([VERIFIED]),
+    }
+    panel, hidden, alert = compare.explain_selected(FakeClient(), 1, [row], [0], False)
+    assert hidden is True and alert is None
+    assert '"type": "compare-cite-chip"' in text_of(panel) and "Where R1 comes from" in text_of(panel)
+    assert "Failing packets" not in text_of(panel)
+
+
+def test_compare_row_without_citations_says_so():
+    row = {"rule_id": "R1", "outcome": "pass", "explanation": "", "citations": "[]"}
+    panel, hidden, _ = compare.explain_selected(FakeClient(), 1, [row], [0], False)
+    assert compare_views.NO_SOURCE in text_of(panel) and hidden is True
+
+
+def test_compare_failing_row_keeps_packets_citations_and_explain():
+    row = {
+        "rule_id": "R1",
+        "outcome": "fail",
+        "explanation": "",
+        "capture_id": 6,
+        "packets": "4",
+        "citations": json.dumps([VERIFIED]),
+    }
+    panel, hidden, _ = compare.explain_selected(FakeClient(), 1, [row], [0], False)
+    text = text_of(panel)
+    assert hidden is False and "compare-packet" in text and "compare-cite-chip" in text
