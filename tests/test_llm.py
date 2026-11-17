@@ -362,9 +362,17 @@ def test_ollama_malformed_tool_call_is_provider_error(calls):
     assert exc.value.raw
 
 
-def test_ollama_tool_call_parse_error_asks_the_model_again():
+@pytest.mark.parametrize(
+    "error",
+    [
+        "error parsing tool call: raw='{\"rule\": {' err=unexpected end",
+        # Ollama 0.34 and later, with the llama-server runner.
+        'llama-server returned invalid tool call arguments for "propose_rule": unexpected end of JSON input',
+    ],
+)
+def test_ollama_tool_call_parse_error_asks_the_model_again(error):
     def handler(request):
-        return httpx.Response(500, json={"error": "error parsing tool call: raw='{\"rule\": {' err=unexpected end"})
+        return httpx.Response(500, json={"error": error})
 
     turn = _ollama(handler).chat("s", [], [], think=False)
     assert turn == ChatTurn(text="(The tool call wasn't valid JSON.)", thinking="", tool_calls=[])

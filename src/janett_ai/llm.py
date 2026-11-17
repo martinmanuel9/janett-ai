@@ -118,6 +118,8 @@ class OpenAICompatProvider:
 
 
 BAD_TOOL_CALL_TEXT = "(The tool call wasn't valid JSON.)"
+# How Ollama reports a tool call it can't parse: before 0.34, and from 0.34 with the llama-server runner.
+_BAD_TOOL_CALL_ERRORS = ("error parsing tool call", "invalid tool call arguments")
 
 
 class OllamaChat:
@@ -169,7 +171,7 @@ class OllamaChat:
                 raw=response.text,
                 message=f"model {self.model} isn't available in Ollama; run: ollama pull {self.model}",
             )
-        if response.status_code == 500 and "error parsing tool call" in response.text:
+        if response.status_code == 500 and any(m in response.text for m in _BAD_TOOL_CALL_ERRORS):
             # Ollama couldn't parse the model's tool call. The loop's nudge asks the model to try again.
             return ChatTurn(text=BAD_TOOL_CALL_TEXT, thinking="", tool_calls=[])
         if response.status_code != 200:

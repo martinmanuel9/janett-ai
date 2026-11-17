@@ -341,7 +341,10 @@ def _propose_rule(ctx: AgentContext, args: dict) -> dict:
         raise ToolError(f"rule kind {draft.kind} isn't allowed by skill {ctx.skill.name}; use {ctx.skill.rule_kinds}")
     target = ctx.requirement.id
     if draft.cites and target not in draft.cites:
-        raise ToolError(f"This run checks {target}. Propose rules for {target} only.")
+        raise ToolError(
+            f'This run checks {target}, so set cites to ["{target}"]. '
+            "cites lists requirement IDs; put passage chunk_ids in the citations argument."
+        )
     draft = draft.model_copy(update={"citations": _checked_citations(ctx, args.get("citations"))})
     (rule,) = finalize_drafts([draft], ctx.requirement)
     saved = ctx.store.add_rule(rule)

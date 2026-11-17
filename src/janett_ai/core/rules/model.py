@@ -149,7 +149,10 @@ class RuleDraft(BaseModel):
 
     id: str
     title: str
-    cites: list[str]
+    cites: list[str] = Field(
+        description="The requirement IDs the rule checks, such as UC1.1. "
+        "Passage chunk_ids go in propose_rule's citations argument, not here."
+    )
     applies_to: _NonEmptyInts | None
     kind: Literal["field", "cross_field", "uniqueness"]
     protocol: Protocol = "dis"

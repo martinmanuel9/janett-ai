@@ -132,7 +132,7 @@ def test_off_target_rule_goes_back_to_model(ctx):
         "params": {"field": "exercise_id", "op": "ne", "value": 0},
     }
     _, steps, result = run(ctx, [call("propose_rule", {"rule": exercise}), *happy_turns()])
-    assert "UC1.4 only" in steps[1][1]["result"]["error"]
+    assert 'set cites to ["UC1.4"]' in steps[1][1]["result"]["error"]
     assert result.status == "done"
     assert [f.rule_id for f in result.findings] == ["AI-uc14-len"]
     assert [r.id for r in ctx.store.rules("draft")] == ["AI-uc14-len"]

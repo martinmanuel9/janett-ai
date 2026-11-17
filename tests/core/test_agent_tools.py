@@ -3,7 +3,7 @@ import pytest
 from janett_ai.core.agent.tools import TOOL_SPECS, call_tool, tools_for
 from janett_ai.core.ipv6.fields import IPV6_FIELDS
 from janett_ai.core.requirements import load_requirements
-from janett_ai.core.rules.model import load_seed_rules
+from janett_ai.core.rules.model import load_seed_rules, rule_json_schema
 from janett_ai.core.skills import AGENT_TOOLS, load_builtin_skills
 from janett_ai.core.spec import index_rfcs
 
@@ -69,10 +69,13 @@ def test_propose_rule_saves_draft_citing_the_target(ctx, cites):
     assert saved[0].cites == ["UC1.4"]
 
 
-@pytest.mark.parametrize("cites", [["UC1.2"], ["UC9.9"]])
+@pytest.mark.parametrize("cites", [["UC1.2"], ["UC9.9"], ["p59#2"]])
 def test_propose_rule_off_target_is_error(ctx, cites):
     out = call_tool(ctx, "propose_rule", {"rule": _draft(cites=cites)})
-    assert out == {"error": "This run checks UC1.4. Propose rules for UC1.4 only."}
+    assert out == {
+        "error": 'This run checks UC1.4, so set cites to ["UC1.4"]. '
+        "cites lists requirement IDs; put passage chunk_ids in the citations argument."
+    }
     assert ctx.store.rules("draft") == [] and ctx.proposed == {}
 
 
@@ -246,3 +249,8 @@ def test_search_spec_uses_the_context_embedder(ctx6):
     ctx6.embedder = Spy()
     assert call_tool(ctx6, "search_spec", {"query": "Hop Limit"})["passages"]
     assert calls == [["Hop Limit"]]
+
+
+def test_rule_schema_says_cites_holds_requirement_ids():
+    description = rule_json_schema()["properties"]["cites"]["description"]
+    assert "requirement IDs" in description and "citations" in description
