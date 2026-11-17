@@ -20,6 +20,7 @@ services:
       JANETT_LLM_MODEL: ${JANETT_LLM_MODEL:-ornith-1.5:35b}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       JANETT_OLLAMA_HOST: ${JANETT_OLLAMA_HOST:-http://host.docker.internal:11434}
+      JANETT_EMBED_MODEL: ${JANETT_EMBED_MODEL:-bge-m3}
       JANETT_OLLAMA_URL: ${JANETT_OLLAMA_URL:-http://host.docker.internal:11434/v1}
       JANETT_SCRIPTED_MODEL: ${JANETT_SCRIPTED_MODEL:-}
     volumes:

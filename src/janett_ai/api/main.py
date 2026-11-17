@@ -5,6 +5,7 @@ from pathlib import Path
 
 from janett_ai.api.app import create_app
 from janett_ai.core.capture import parse_dis_ports
+from janett_ai.core.embeddings import embedder_from_env
 from janett_ai.core.manifest import load_manifest
 from janett_ai.core.store import Store
 from janett_ai.llm import provider_from_env
@@ -31,4 +32,5 @@ app = create_app(
     load_manifest(Path(_manifest_path) if _manifest_path else None),
     dis_ports=_dis_ports,
     spec_pdf=_spec_path,
+    embedder=embedder_from_env(),
 )

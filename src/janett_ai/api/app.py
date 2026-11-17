@@ -21,6 +21,7 @@ from janett_ai.core.agent.loop import AgentResult, run_agent
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
+from janett_ai.core.embeddings import Embedder, embed_corpus
 from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
 from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
@@ -125,6 +126,7 @@ def create_app(
     spec_pdf: Path | None = None,
     chat_provider: Callable[[str], ChatProvider] = llm.chat_provider,
     models: Callable[[], list[dict]] = llm.available_models,
+    embedder: Embedder | None = None,
 ) -> FastAPI:
     """Builds the API over `store` and `provider`.
 
@@ -137,11 +139,22 @@ def create_app(
     `chat_provider` builds the agent's chat model from a model ID, and `models`
     lists the model IDs that agent runs accept. At most one agent run is
     running at a time; runs left running by an earlier process are marked failed.
+
+    When `embedder` is set, a background thread embeds the passages of each corpus once it is chunked, so search can
+    match meaning. Without an embedder, or when it fails, search uses keywords only.
     """
     indexing = threading.Event()  # set while the background index runs
     agent_lock = threading.Lock()  # makes the running check and the insert of a new run atomic
     stop_events: dict[int, threading.Event] = {}  # one per running agent run
     store.fail_running_agent_runs("interrupted by a restart")
+
+    def embed_in_background(corpus: str) -> None:
+        if embedder is None or not store.vectors_available:
+            return
+        try:
+            embed_corpus(store, embedder, corpus)
+        except Exception:  # noqa: BLE001 - a down embedder must not stop the app
+            _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
 
     def index_spec(path: Path) -> None:
         try:
@@ -150,6 +163,7 @@ def create_app(
             _log.exception("could not index %s; running without the spec", path)
         finally:
             indexing.clear()
+        embed_in_background("dis")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -157,6 +171,8 @@ def create_app(
             index_rfcs(store)  # two small text files; idempotent by sha256
         except Exception:  # noqa: BLE001 - a bad index must not stop the app
             _log.exception("could not index the IPv6 RFCs; running without them")
+        if embedder is not None:
+            threading.Thread(target=embed_in_background, args=("ipv6",), name="embed-ipv6", daemon=True).start()
         if spec_pdf is not None:
             indexing.set()
             threading.Thread(target=index_spec, args=(spec_pdf,), name="spec-index", daemon=True).start()

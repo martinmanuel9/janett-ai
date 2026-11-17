@@ -5,9 +5,13 @@ API service calls the store from worker threads.
 """
 
 import json
+import logging
+import re
 import sqlite3
 import threading
 from pathlib import Path
+
+import sqlite_vec
 
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.generate import PlantedFault
@@ -141,6 +145,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(corpus UNINDEXED, chunk_
 """
 )
 
+_log = logging.getLogger(__name__)
+_CORPUS = re.compile(r"[a-z0-9_]+")
+
 # Columns that slice 4 added; a database from slice 3 lacks them.
 _ADDED_COLUMNS = (
     ("captures", "protocol", "TEXT NOT NULL DEFAULT 'dis'"),
@@ -168,6 +175,7 @@ class Store:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self.vectors_available = self._load_vectors()
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
@@ -178,6 +186,17 @@ class Store:
             self._add_spec_corpus()
             self._seed()
             self._seed_skills()
+
+    def _load_vectors(self) -> bool:
+        """Loads the sqlite-vec extension. Returns False, and logs a warning, when the build can't."""
+        try:
+            self._conn.enable_load_extension(True)
+            sqlite_vec.load(self._conn)
+            self._conn.enable_load_extension(False)
+        except (AttributeError, sqlite3.Error, OSError) as exc:
+            _log.warning("sqlite-vec is unavailable; search uses keywords only: %s", exc)
+            return False
+        return True
 
     def close(self) -> None:
         """Closes the connection."""
@@ -341,6 +360,7 @@ class Store:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM spec_chunks WHERE corpus = ?", (corpus,))
             self._conn.execute("DELETE FROM chunk_fts WHERE corpus = ?", (corpus,))
+            self._drop_vectors(corpus)  # vector rows key on chunk rowids, which this rewrite reassigns
             self._conn.executemany(
                 "INSERT INTO spec_chunks (corpus, chunk_id, page, passage, start, end_, text) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -350,6 +370,65 @@ class Store:
                 "INSERT INTO chunk_fts (corpus, chunk_id, text) VALUES (?, ?, ?)",
                 [(c.corpus, c.chunk_id, c.text) for c in chunks],
             )
+
+    def corpus_chunks(self, corpus: str) -> list[Chunk]:
+        """Returns every passage of `corpus` in insertion order."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM spec_chunks WHERE corpus = ? ORDER BY rowid", (corpus,)).fetchall()
+        return [_to_chunk(r) for r in rows]
+
+    # Passage vectors
+
+    def _vec_table(self, corpus: str) -> str:
+        if not _CORPUS.fullmatch(corpus):
+            raise ValueError(f"invalid corpus name: {corpus!r}")
+        return f"chunk_vec_{corpus}"
+
+    def _drop_vectors(self, corpus: str) -> None:
+        """Drops the vector table of `corpus` and clears its meta marker. The caller holds the lock."""
+        if self.vectors_available:
+            self._conn.execute(f"DROP TABLE IF EXISTS {self._vec_table(corpus)}")
+        self._conn.execute("DELETE FROM meta WHERE key = ?", (f"vec:{corpus}",))
+
+    def replace_vectors(self, corpus: str, dim: int, rows: list[tuple[str, list[float]]]) -> None:
+        """Replaces the vectors of `corpus` with `rows` of (chunk ID, vector), recreating the table at `dim`."""
+        table = self._vec_table(corpus)
+        with self._lock, self._conn:
+            self._conn.execute(f"DROP TABLE IF EXISTS {table}")
+            self._conn.execute(f"CREATE VIRTUAL TABLE {table} USING vec0(embedding float[{int(dim)}])")
+            for chunk_id, vector in rows:
+                found = self._conn.execute(
+                    "SELECT rowid FROM spec_chunks WHERE corpus = ? AND chunk_id = ?", (corpus, chunk_id)
+                ).fetchone()
+                if found is not None:
+                    self._conn.execute(
+                        f"INSERT INTO {table} (rowid, embedding) VALUES (?, ?)",
+                        (found[0], sqlite_vec.serialize_float32(vector)),
+                    )
+
+    def vector_count(self, corpus: str) -> int:
+        """Returns how many vectors `corpus` has, or 0 when it has none or vectors are unavailable."""
+        table = self._vec_table(corpus)
+        with self._lock:
+            if not self.vectors_available or not self._has_table(table):
+                return 0
+            return self._conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def nearest_chunks(self, corpus: str, vector: list[float], k: int) -> list[Chunk]:
+        """Returns the `k` passages of `corpus` nearest to `vector`, closest first."""
+        table = self._vec_table(corpus)
+        with self._lock:
+            if not self.vectors_available or not self._has_table(table):
+                return []
+            rows = self._conn.execute(
+                f"SELECT c.* FROM (SELECT rowid, distance FROM {table} WHERE embedding MATCH ? AND k = ?) v "
+                "JOIN spec_chunks c ON c.rowid = v.rowid ORDER BY v.distance",
+                (sqlite_vec.serialize_float32(vector), k),
+            ).fetchall()
+        return [_to_chunk(r) for r in rows]
+
+    def _has_table(self, name: str) -> bool:
+        return self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone() is not None
 
     def chunk(self, corpus: str, chunk_id: str) -> Chunk | None:
         """Returns one passage, or None when `chunk_id` isn't stored."""
