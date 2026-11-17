@@ -36,8 +36,13 @@ def _labeled(label: str, control) -> html.Div:
 def _controls(
     options: dict, run: dict | None, history: list[dict], running: bool, preselect: dict | None = None
 ) -> BorderBeam:
-    """Builds the controls. Without a run, `preselect` (`{capture_id, requirement_id}`) chooses the dropdowns."""
+    """Builds the controls. Without a run, `preselect` (`{capture_id, requirement_id}`) chooses the dropdowns.
+
+    On `/ai` the capture and use case pickers remember your choice for the session. A run's page turns that
+    off, so the pickers show the run's own capture and use case, never a choice remembered from another one.
+    """
     picked = {"capture_id": run["capture_id"], "requirement_id": run["requirement_id"]} if run else preselect or {}
+    remember = run is None
     think = dcc.Checklist(
         id="agent-think",
         options=[{"label": " Show thinking", "value": "think"}],
@@ -75,7 +80,7 @@ def _controls(
                             value=picked.get("capture_id"),
                             placeholder="Select a capture",
                             className=_DROPDOWN,
-                            persistence=True,
+                            persistence=remember,
                             persistence_type="session",
                         ),
                     ),
@@ -87,6 +92,8 @@ def _controls(
                             value=picked.get("requirement_id"),
                             placeholder="Select a use case",
                             className=_DROPDOWN,
+                            persistence=remember,
+                            persistence_type="session",
                         ),
                     ),
                     _labeled(
@@ -118,6 +125,22 @@ def _controls(
         active=running,
         className="p-5 shadow-sm",
     )
+
+
+def replay_run(client: ApiClient, wizard: dict | None, run_id: int | None):
+    """Opens an earlier run. Returns `(href, wizard)`.
+
+    In a guided check's AI run, the wizard follows the replayed run, as it follows one you start, so **Next step**
+    works on it. Outside guided mode the wizard is left alone.
+    """
+    if not run_id:
+        return no_update, no_update
+    if not wizard or wizard.get("step") != "run" or wizard.get("part") != "ai":
+        return run_url(run_id), no_update
+    run, alert = _guarded(lambda: client.agent_run(run_id))
+    if alert is not None:
+        return run_url(run_id), no_update
+    return run_url(run_id), record_run(wizard, run["capture_id"], run["requirement_id"], run_id, run["status"])
 
 
 def run_outcome(run: dict | None) -> dict | None:
@@ -284,11 +307,13 @@ def register(app, client: ApiClient) -> None:
 
     @app.callback(
         Output("ai-url", "href", allow_duplicate=True),
+        Output("wizard", "data", allow_duplicate=True),
         Input("agent-history", "value"),
+        State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def replay(run_id):
-        return run_url(run_id) if run_id else no_update
+    def replay(run_id, wizard):
+        return replay_run(client, wizard, run_id)
 
     @app.callback(
         Output("agent-stopping", "data"),

@@ -736,7 +736,9 @@ def test_guided_banner_moves_the_wizard():
     moved, href = wz.banner_action(manual_run, "wizard-next", 1, "/manual?capture=9&usecase=UC1.4")
     assert (moved["step"], moved["part"]) == ("run", "ai") and href == "/ai?capture=9&usecase=UC1.4"
     # Run to Review stays on the run's page, so there's nothing to open.
-    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5, run_status="done"), "wizard-next", 1, "/runs/5")
+    moved, href = wz.banner_action(
+        _wizard(step="run", part="ai", run_id=5, run_status="done"), "wizard-next", 1, "/runs/5"
+    )
     assert moved["step"] == "review" and href is nc.no_update
     moved, href = wz.banner_action(manual_run, "wizard-back", 1, "/manual")
     assert moved["step"] == "mode" and href == "/new?capture=9&usecase=UC1.4&mode=both&step=mode"
@@ -782,8 +784,9 @@ def test_shell_keeps_the_wizard_in_a_session_store_and_wires_the_banner():
     assert [s.id for s in _find(root, "Stepper")] == ["wizard-stepper"]
     app = ui.create_dash(FakeClient())
     writers = [k for k in app.callback_map if "wizard.data" in k]
-    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI analysis's Run agent and outcome.
-    assert len(writers) == 6
+    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI analysis's Run agent, replay,
+    # and run outcome.
+    assert len(writers) == 7
 
 
 def test_home_buttons_navigate():
@@ -906,3 +909,53 @@ def test_captures_view_groups_cards_and_links_to_the_screens():
     ):
         assert expected in text
     assert captures_views.NO_CAPTURES in text_of(captures_views.captures_view([]))
+
+
+def test_proposed_rule_status_is_capitalized():
+    """Home, Rules, and Skills show statuses in sentence case, so the AI page does too."""
+    rule = {"id": "AI-x", "version": 1, "status": "approved", "title": "t", "kind": "field", "params": {}}
+    spans = [s.children for s in _find(ai_views.proposed_view(_run(proposed=[rule])), "Span")]
+    assert "Approved" in spans and "approved" not in spans
+
+
+def test_new_check_always_rerenders_next_after_a_busy_action():
+    """`running=` turns Next back on when the callback ends, so the state must go out to re-render it."""
+    state = {**wz.new_state(), "source": "generate"}
+    data = {"captures": [], "requirements": WIZARD_REQUIREMENTS}
+    # Generate capture with no faults changes nothing but shows an alert; Next must stay off.
+    out = nc.respond(FakeClient(), "new-generate", 1, state, data, [], None)
+    assert out[0] == state and nc.GENERATE_FIRST in text_of(out[2])
+    assert nc.view(out[0], data, {"sources": [], "usecases": [], "modes": []})["next_off"] is True
+    blocked = {**state, "source": "existing"}
+    out = nc.respond(FakeClient(), "new-next", 1, blocked, data, [], None)
+    assert out[0] == blocked
+    # A click that isn't one, as when a button is created, still sends the state.
+    assert nc.respond(FakeClient(), "new-next", 0, blocked, data, [], None)[0] == blocked
+    assert len(out) == 9
+
+
+def test_ai_pickers_persist_but_a_run_shows_its_own_choice():
+    """Both pickers remember your choice on /ai; on /runs/<id> the run's capture and use case win."""
+    page = ai.layout(_page_client(agent_runs=[]))
+    pickers = {d.id: d for d in _find(page, "Dropdown") if d.id in ("agent-capture", "agent-requirement")}
+    assert all(d.persistence is True and d.persistence_type == "session" for d in pickers.values())
+    run = _run(id=5, capture_id=1, requirement_id="UC1.4")
+    client = _page_client(captures=[{"id": 1, "name": "c"}], agent_run=run, agent_runs=[])
+    page = ai.layout(client, run_id="5")
+    pickers = {d.id: d for d in _find(page, "Dropdown") if d.id in ("agent-capture", "agent-requirement")}
+    assert pickers["agent-capture"].value == 1 and pickers["agent-requirement"].value == "UC1.4"
+    assert not any(d.persistence for d in pickers.values())
+
+
+def test_replaying_a_run_in_guided_mode_records_it():
+    ai_run = _wizard(step="run", part="ai")
+    client = FakeClient(agent_run=_run(id=4, capture_id=9, requirement_id="UC1.4", status="done"))
+    href, wizard = ai.replay_run(client, ai_run, 4)
+    assert href == "/runs/4" and wizard["run_id"] == 4 and wizard["run_status"] == "done"
+    # Outside guided mode, replay only opens the run, with no extra call.
+    quiet = FakeClient()
+    assert ai.replay_run(quiet, None, 4) == ("/runs/4", ai.no_update) and quiet.calls == []
+    assert ai.replay_run(FakeClient(), ai_run, None) == (ai.no_update, ai.no_update)
+    # A run that can't load still opens; its page says what went wrong.
+    broken = FakeClient(agent_run=ApiError(0, "down"))
+    assert ai.replay_run(broken, ai_run, 4) == ("/runs/4", ai.no_update)

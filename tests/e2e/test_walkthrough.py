@@ -81,7 +81,7 @@ def test_wizard_end_to_end(page):
     approve = page.get_by_role("button", name="Approve", exact=True)
     expect(approve).to_be_enabled()
     approve.click()
-    expect(page.get_by_text("approved", exact=True)).to_be_visible()
+    expect(page.locator("#agent-proposed").get_by_text("Approved", exact=True)).to_be_visible()
     expect(approve).to_be_disabled()
     page.locator("#wizard-next").click()
 

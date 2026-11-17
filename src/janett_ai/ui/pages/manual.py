@@ -24,14 +24,14 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
-from janett_ai.ui.wizard import record_review
+from janett_ai.ui.wizard import record_review, review_mismatch
 
 DEFAULT_FIELDS = ["index", "src", "pdu_type"]
 NO_SELECTION = "Select one or more packets first."
 NO_REQUIREMENT = "Choose a use case first."
 START_FIRST = "Choose a capture and start the review first."
 TRUNCATED = "Showing the first 5000 packets."
-SUBMITTED = "Review submitted. Your score is below. Click Start review to begin another."
+SUBMITTED = "Review submitted. Your score is below. Select Start review to begin another."
 NO_FLAGS = "No flags yet. Select packets in the table, and then select Flag selected."
 
 _DROPDOWN = "jn-dropdown"
@@ -99,6 +99,17 @@ def submit(client: ApiClient, session: dict | None, flags: list[dict], now: floa
         return html.Div(), alert, no_update, no_update, None
     note = html.P(SUBMITTED, className="manual-submitted mb-4 text-sm font-medium text-fg")
     return html.Div([note, score_view(review.get("score"))]), None, None, [], review.get("id")
+
+
+def guided_submit(body, wizard: dict | None, capture_id: int, review_id: int):
+    """Returns `(score view, wizard)` after a submit: a guided check takes the review and moves on.
+
+    A review of another capture than the guided check's doesn't count, and the score view says why.
+    """
+    why = review_mismatch(wizard, capture_id)
+    if why is not None:
+        body = html.Div([html.P(why, className="mb-4 text-sm font-medium text-amber-700 dark:text-amber-300"), body])
+    return body, record_review(wizard, capture_id, review_id)
 
 
 def flags_view(flags: list[dict]) -> html.Div:
@@ -496,5 +507,5 @@ def register(app, client: ApiClient) -> None:
         if alert:
             return no_update, alert, no_update, no_update, no_update, no_update, no_update, no_update
         # The review is over: empty the table, so the page no longer looks mid-review. A guided check moves on.
-        guided = record_review(wizard, session["capture_id"], review_id)
+        body, guided = guided_submit(body, wizard, session["capture_id"], review_id)
         return body, None, new_session, new_flags, [], [], "", guided

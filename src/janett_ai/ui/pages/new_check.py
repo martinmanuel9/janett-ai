@@ -160,6 +160,21 @@ def update(
     return no_update, no_update, None, started, url_for(started)
 
 
+def respond(client: ApiClient, trigger, value, state: dict, data: dict, faults: list[str] | None, picked):
+    """Returns the `/new` update callback's nine outputs for one event.
+
+    The first output, `new-state`, always carries the state, even an unchanged one. The callback's `running=`
+    turns **Next** back on when it ends, so the render callback must run to turn it off again when it should be.
+    """
+    is_button = trigger not in ("new-stepper", "new-capture")
+    if trigger is None or (is_button and not value):
+        return state, *(no_update,) * 8
+    new, new_data, alert, wizard, href = update(client, state, data, trigger, value, faults, picked)
+    options = capture_options(new_data["captures"]) if new_data is not no_update else no_update
+    shown = state if new is no_update else new
+    return shown, new_data, alert, wizard, href, options, *stepper_props(shown)
+
+
 # Views
 
 _CHOICE = (
@@ -531,15 +546,8 @@ def register(app, client: ApiClient) -> None:
     )
     def new_update(*args):
         state, data, faults, picked = args[-4:]
-        trigger = ctx.triggered_id
         value = ctx.triggered[0]["value"] if ctx.triggered else None
-        is_button = trigger not in ("new-stepper", "new-capture")
-        if trigger is None or (is_button and not value):
-            return (no_update,) * 9
-        new, new_data, alert, wizard, href = update(client, state, data, trigger, value, faults, picked)
-        options = capture_options(new_data["captures"]) if new_data is not no_update else no_update
-        shown = state if new is no_update else new
-        return new, new_data, alert, wizard, href, options, *stepper_props(shown)
+        return respond(client, ctx.triggered_id, value, state, data, faults, picked)
 
     @app.callback(
         Output("new-panel-capture", "className"),

@@ -133,3 +133,20 @@ def test_resume_review_drops_a_review_of_another_capture():
     assert client.calls == []
     assert (rows, text, session, flags) == ([], "", None, [])
     assert alert is manual.no_update
+
+
+def test_a_review_of_another_capture_says_why_the_wizard_stayed():
+    from dash import html, no_update
+
+    from janett_ai.ui import wizard as wz
+
+    guided = {**wz.new_state(9, "UC1.4", "both", "mode"), "step": "run", "part": "manual"}
+    body, moved = manual.guided_submit(html.Div("score"), guided, 9, 4)
+    assert moved["review_id"] == 4 and "didn't move on" not in str(body.to_plotly_json())
+    body, moved = manual.guided_submit(html.Div("score"), guided, 3, 4)
+    assert moved is no_update
+    note = json.dumps(body.to_plotly_json(), default=lambda o: o.to_plotly_json())
+    assert "The guided check didn't move on" in note and "capture 3" in note and "capture 9" in note
+    # Outside guided mode there's nothing to explain.
+    body, moved = manual.guided_submit(html.Div("score"), None, 3, 4)
+    assert moved is no_update and "didn't move on" not in str(body.to_plotly_json())

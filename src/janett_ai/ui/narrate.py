@@ -120,11 +120,31 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
+# How a packet search's filter reads in a headline. The symbols cover a model that writes them instead.
+_MATCH_PHRASES = {
+    "eq": "equals",
+    "ne": "doesn't equal",
+    "lt": "is less than",
+    "gt": "is greater than",
+    "in": "is one of",
+    "==": "equals",
+    "!=": "doesn't equal",
+    "<": "is less than",
+    ">": "is greater than",
+}
+
+
+def _condition(c: dict) -> str:
+    """Reads one filter, such as `{field: protocol_version, op: eq, value: 6}`, as "protocol version equals 6"."""
+    field, op = str(c.get("field", "")), str(c.get("op", ""))
+    return f"{_inline(field)} {_MATCH_PHRASES.get(op, op)} {_value(c.get('value'))}"
+
+
 def _conditions(arguments: dict) -> str:
     where = arguments.get("where")
     if not isinstance(where, list) or not where:
         return "all packets"
-    return " and ".join(f"{c.get('field')} {c.get('op')} {c.get('value')}" for c in where if isinstance(c, dict))
+    return " and ".join(_condition(c) for c in where if isinstance(c, dict))
 
 
 def _packets(result: dict) -> list:
@@ -507,7 +527,7 @@ def describe_rule(rule: dict) -> dict:
     """Describes a rule in plain language, from fixed templates.
 
     Returns `{sentence, applies_to, kind_label, status, author, cites}`, for example the sentence "Declared length
-    (bytes) must equal Captured length (bytes)." and "All PDUs".
+    (bytes) must equal captured length (bytes)." and "All PDUs".
     """
     kind = rule.get("kind", "")
     status = rule.get("status", "")

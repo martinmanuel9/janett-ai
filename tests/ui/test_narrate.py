@@ -72,9 +72,30 @@ def test_capture_summary():
 def test_query_packets_with_conditions():
     args = {"where": [{"field": "pdu_type", "op": "==", "value": 1}, {"field": "length", "op": ">", "value": 5}]}
     card = narrate.narrate_step(tool(5, "query_packets", args, {"matched": 7, "rows": [{"index": 3}, {"index": 9}]}))
-    assert card["headline"] == "Searched the packets: 7 match pdu_type == 1 and length > 5"
+    assert (
+        card["headline"]
+        == "Searched the packets: 7 match PDU type equals 1 and declared length (bytes) is greater than 5"
+    )
     assert {"label": "Packet", "value": "3"} in card["evidence"]
     assert {"label": "Field", "value": "pdu_type"} in card["evidence"]
+
+
+def test_query_packets_conditions_read_as_plain_language():
+    """D28: the headline uses field labels and operator phrases, never raw identifiers."""
+    args = {
+        "where": [
+            {"field": "protocol_version", "op": "eq", "value": 6},
+            {"field": "exercise_id", "op": "ne", "value": 0},
+            {"field": "status_lvc", "op": "in", "value": [0, 1]},
+            {"field": "length", "op": "lt", "value": 12},
+        ]
+    }
+    card = narrate.narrate_step(tool(5, "query_packets", args, {"matched": 2, "rows": []}))
+    assert card["headline"] == (
+        "Searched the packets: 2 match protocol version equals 6 and exercise ID doesn't equal 0"
+        " and LVC is one of 0, 1 and declared length (bytes) is less than 12"
+    )
+    assert "protocol_version" not in card["headline"] and " eq " not in card["headline"]
 
 
 def test_query_packets_without_conditions():

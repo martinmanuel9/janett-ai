@@ -224,9 +224,19 @@ def record_review(wizard: dict | None, capture_id: int, review_id: int):
     return {**wizard, "review_id": review_id}
 
 
-def record_run(
-    wizard: dict | None, capture_id: int, requirement_id: str, run_id: int, status: str = "running"
-):
+def review_mismatch(wizard: dict | None, capture_id: int) -> str | None:
+    """Says why the wizard didn't take a review of another capture, or returns None when there's nothing to say."""
+    if not wizard or wizard.get("step") != "run" or wizard.get("part") != "manual":
+        return None
+    if capture_id == wizard.get("capture_id"):
+        return None
+    return (
+        f"The guided check didn't move on: you reviewed capture {capture_id}, and the check is on capture"
+        f" {wizard.get('capture_id')}. Review capture {wizard.get('capture_id')} to go on."
+    )
+
+
+def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id: int, status: str = "running"):
     """Returns the wizard state with the started or replayed agent run, or `no_update` outside the wizard's AI run.
 
     The wizard follows the run you started, so a changed capture or use case carries on to **Compare**. Your

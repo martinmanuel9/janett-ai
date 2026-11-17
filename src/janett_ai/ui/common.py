@@ -7,7 +7,6 @@ from dash import ctx, html, no_update
 
 from janett_ai.ui.client import ApiError
 
-
 # Readable in both themes: dark red text on a pale tint in light, light red text on a dark tint in dark.
 ALERT = (
     "mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10"
