@@ -269,6 +269,8 @@ def create_app(
                 capture = read_pcap(data)
                 records, other = capture_records(capture, dis_ports)
                 skipped = capture.skipped_frames
+                if not capture.datagrams and ipv6_records(data)[0]:
+                    raise HTTPException(422, "This capture holds IPv6 packets, not DIS. Choose IPv6.")
             elif fmt == "csv":
                 records, parsed = ipv6_csv_records(data)
                 other, labels = 0, labels or (parsed if parsed.labeled else None)
@@ -496,11 +498,16 @@ def create_app(
             ]
         rows = []
         for target_id, title in targets:
-            # A labeled capture has one row for every requirement, so every finished agent run counts toward it.
+            # Each requirement counts its newest finished run. A labeled capture's one row spans every requirement.
+            newest: dict[str, dict] = {}
+            for r in agent_done:
+                newest.setdefault(r["requirement_id"], r)
             ai_runs = (
-                agent_done
+                sorted(newest.values(), key=lambda r: r["id"], reverse=True)
                 if info["labels"] is not None
-                else [r for r in agent_done if r["requirement_id"] == target_id]
+                else [newest[target_id]]
+                if target_id in newest
+                else []
             )
             ai = None
             if ai_runs:

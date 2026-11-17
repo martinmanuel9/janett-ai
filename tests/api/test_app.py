@@ -10,6 +10,7 @@ from janett_ai.api.app import create_app
 from janett_ai.core.generate import FAULTS
 from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderError
 from janett_ai.core.records import FIELDS, fields_for
+from janett_ai.core.score import Finding
 from janett_ai.core.store import Store
 from tests.agent_turns import call, finish, happy_turns
 
@@ -1172,3 +1173,42 @@ def test_pcap_padding_does_not_fail_ip6_4_end_to_end(make):
     capture_id = client.post("/captures", files={"file": ("p.pcap", pcap)}, data={"protocol": "ipv6"}).json()["id"]
     verdicts = {v["rule_id"]: v for v in _run(client, capture_id)["verdicts"]}
     assert verdicts["SEED6-PAYLOAD-LENGTH"]["outcome"] == "pass"
+
+
+def test_labeled_compare_counts_only_the_newest_run_per_requirement(make):
+    client = make()
+    capture_id = client.post("/captures/hello-world/notebook-example").json()["id"]
+
+    def finished(requirement, packets, seconds):
+        run_id = client.store.add_agent_run(capture_id, requirement, "s", 1, "fake:m", False)
+        findings = [Finding(requirement=requirement, packets=packets)]
+        client.store.finish_agent_run(run_id, "done", findings, "", None, seconds)
+        return run_id
+
+    finished("IP6.1", [1, 2, 3], 100)  # an older rerun whose findings must not count
+    finished("IP6.1", [1], 10)
+    newest = finished("IP6.3", [6], 5)
+    (row,) = client.get(f"/captures/{capture_id}/compare").json()["rows"]
+    assert (row["ai"]["detected"], row["ai"]["false_alarms"], row["ai"]["seconds"]) == (2, 0, 15)
+    assert row["ai"]["run_id"] == newest
+
+
+def test_dis_upload_of_an_ipv6_pcap_is_422(make):
+    client = make()
+    pcap = client.get(f"/captures/{_generate(client, protocol='ipv6')['id']}/pcap").content
+    r = client.post("/captures", files={"file": ("v6.pcap", pcap)})
+    assert r.status_code == 422 and "Choose IPv6" in r.text
+    assert client.get("/captures").json() and len(client.get("/captures").json()) == 1  # nothing was stored
+
+
+def test_dis_upload_with_udp_on_other_ports_keeps_its_200(tmp_path):
+    store = Store(tmp_path / "db")
+    try:
+        app = create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000}))
+        client = TestClient(app, headers=KEY)
+        pcap = _mixed_pcap(client)
+        r = client.post("/captures", files={"file": ("mixed.pcap", pcap)})
+        assert r.status_code == 200
+        assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
+    finally:
+        store.close()
