@@ -44,6 +44,18 @@ FIELDS: dict[str, FieldInfo] = {
 }
 
 
+Protocol = Literal["dis", "ipv6"]
+
+
+def fields_for(protocol: Protocol) -> dict[str, FieldInfo]:
+    """Returns the record fields of `protocol`."""
+    if protocol == "dis":
+        return FIELDS
+    from janett_ai.core.ipv6.fields import IPV6_FIELDS  # deferred: ipv6.fields imports this module
+
+    return IPV6_FIELDS
+
+
 def to_record(d: Datagram) -> dict[str, int | str | None]:
     """Flattens `d` into a record with exactly the keys in `FIELDS`.
 

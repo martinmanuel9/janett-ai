@@ -6,12 +6,18 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
-from janett_ai.core.records import FIELDS
+from janett_ai.core.records import FieldInfo, Protocol, fields_for
+
+
+def _all_fields() -> dict[str, FieldInfo]:
+    """Returns the fields of every protocol. A shared name has the same type in both."""
+    return {**fields_for("ipv6"), **fields_for("dis")}
 
 
 def _check_field(name: str) -> str:
-    if name not in FIELDS:
-        raise ValueError(f"unknown field {name!r}; valid fields are {sorted(FIELDS)}")
+    known = _all_fields()
+    if name not in known:
+        raise ValueError(f"unknown field {name!r}; valid fields are {sorted(known)}")
     return name
 
 
@@ -39,8 +45,16 @@ class FieldParams(BaseModel):
 
     @model_validator(mode="after")
     def _value_matches_op(self) -> "FieldParams":
+        self.check_types(_all_fields()[self.field].type)
+        return self
+
+    def check_types(self, field_type: str) -> None:
+        """Checks that the op and value fit a field of `field_type`.
+
+        Raises:
+            ValueError: If they don't.
+        """
         v = self.value
-        field_type = FIELDS[self.field].type
         if self.op in ("eq", "ne"):
             if isinstance(v, list):
                 raise ValueError(f"op {self.op!r} needs a single value")
@@ -56,7 +70,6 @@ class FieldParams(BaseModel):
             raise ValueError(f"field {self.field!r} is {field_type}; every value must be {field_type}")
         if self.op == "range" and (len(items) != 2 or items[0] > items[1]):
             raise ValueError("op 'range' needs [low, high] with low <= high")
-        return self
 
 
 class CrossFieldParams(BaseModel):
@@ -93,6 +106,14 @@ class UniquenessParams(BaseModel):
         return _check_field(v)
 
 
+def _param_fields(p: "FieldParams | CrossFieldParams | UniquenessParams") -> list[str]:
+    if isinstance(p, FieldParams):
+        return [p.field]
+    if isinstance(p, CrossFieldParams):
+        return [p.left, p.right]
+    return [*p.key, p.distinct]
+
+
 _PARAMS_FOR_KIND: dict[str, type[BaseModel]] = {
     "field": FieldParams,
     "cross_field": CrossFieldParams,
@@ -108,6 +129,7 @@ class RuleDraft(BaseModel):
     cites: list[str]
     applies_to: _NonEmptyInts | None
     kind: Literal["field", "cross_field", "uniqueness"]
+    protocol: Protocol = "dis"
     params: FieldParams | CrossFieldParams | UniquenessParams
 
     @model_validator(mode="before")
@@ -125,6 +147,16 @@ class RuleDraft(BaseModel):
         expected = _PARAMS_FOR_KIND[self.kind]
         if not isinstance(self.params, expected):
             raise ValueError(f"kind {self.kind!r} needs {expected.__name__}")  # noqa: TRY004
+        if self.protocol == "ipv6" and self.applies_to is not None:
+            raise ValueError("applies_to must be null for an ipv6 rule; IPv6 records have no PDU type")
+        known = fields_for(self.protocol)
+        for name in _param_fields(self.params):
+            if name not in known:
+                raise ValueError(
+                    f"unknown field {name!r} for protocol {self.protocol!r}; valid fields are {sorted(known)}"
+                )
+        if isinstance(self.params, FieldParams):
+            self.params.check_types(known[self.params.field].type)
         return self
 
 
@@ -141,9 +173,10 @@ class Verdict(BaseModel):
 
     rule_id: str
     rule_version: int
-    outcome: Literal["pass", "fail", "not_applicable", "error"]
+    outcome: Literal["pass", "fail", "not_applicable", "not_evaluated", "error"]
     checked: int
     failed: int
+    not_evaluated: int = 0
     packets: list[int]
     detail: str
 

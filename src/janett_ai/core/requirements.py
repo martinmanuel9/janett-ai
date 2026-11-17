@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from janett_ai.core.records import Protocol
+
 
 class Requirement(BaseModel):
     """One requirement, paraphrased from a use-case bullet.
@@ -21,9 +23,14 @@ class Requirement(BaseModel):
     drafting: Literal["now", "later"]
     fields: list[str]
     hello_world: str | None
+    protocol: Protocol = "dis"
 
 
-def load_requirements() -> list[Requirement]:
-    """Returns the requirements that ship with the package."""
+def load_requirements(protocol: Protocol | None = None) -> list[Requirement]:
+    """Returns the requirements that ship with the package.
+
+    Pass `protocol` to keep only that protocol's requirements.
+    """
     raw = resources.files("janett_ai.core").joinpath("data/requirements.json").read_text(encoding="utf-8")
-    return [Requirement.model_validate(item) for item in json.loads(raw)]
+    reqs = [Requirement.model_validate(item) for item in json.loads(raw)]
+    return [r for r in reqs if protocol is None or r.protocol == protocol]
