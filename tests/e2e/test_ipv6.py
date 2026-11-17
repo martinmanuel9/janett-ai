@@ -24,6 +24,12 @@ def test_home_switches_to_ipv6_and_try_it_opens_the_guided_flow(page):
     page.goto("/")
     expect(page.locator("#home-hello-ipv6")).to_be_visible()
     expect(page.locator("#home-hello-dis")).to_be_hidden()
+    # The query string wins over the remembered choice, both ways, and the plain page still remembers IPv6.
+    page.goto("/?protocol=dis")
+    expect(page.locator("#home-hello-dis")).to_be_visible()
+    expect(page.locator("#home-hello-ipv6")).to_be_hidden()
+    page.goto("/")
+    expect(page.locator("#home-hello-ipv6")).to_be_visible()
 
     page.locator("#hello-IP6\\.3").get_by_role("button", name="Try it").click()
     page.wait_for_url("**/new?*step=mode*")

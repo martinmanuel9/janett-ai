@@ -31,6 +31,24 @@ def render(
     return _render(lambda: rules_view(client.requirements(), client.rules(), use_case, status, search, protocol))
 
 
+def use_case_choices(requirements: list[dict], protocol: str | None, current: str | None) -> tuple[list[dict], str]:
+    """Returns the use-case filter's `(options, value)` for a protocol.
+
+    The options are the protocol's use cases, or every use case for `ALL`. A chosen use case of another protocol
+    falls back to `ALL`, so the filters never combine into an empty page.
+    """
+    shown = [
+        r
+        for r in requirements
+        if not protocol or protocol == rules_views.ALL or (r.get("protocol") or "dis") == protocol
+    ]
+    options = [{"label": "All use cases", "value": rules_views.ALL}] + [
+        {"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in shown
+    ]
+    value = current if any(o["value"] == current for o in options) else rules_views.ALL
+    return options, value
+
+
 def draft_rules(client: ApiClient, requirement_id: str) -> html.Div | None:
     _, alert = _guarded(lambda: client.draft(requirement_id))
     return alert
@@ -64,9 +82,7 @@ def _labeled(label: str, control) -> html.Div:
 
 
 def _filters(requirements: list[dict]) -> html.Div:
-    use_cases = [{"label": "All use cases", "value": rules_views.ALL}] + [
-        {"label": f"{r['id']}  {r['title']}", "value": r["id"]} for r in requirements
-    ]
+    use_cases, _ = use_case_choices(requirements, rules_views.ALL, rules_views.ALL)
     statuses = [
         {"label": "Current (not retired)", "value": rules_views.CURRENT},
         {"label": "All statuses", "value": rules_views.ALL},
@@ -134,6 +150,11 @@ def layout(client: ApiClient, **_query) -> html.Div:
             _filters(requirements or []),
             html.Div(body, id="rules-body"),
             dcc.Store(id="rules-refresh", data=0),
+            # Only what the use-case filter needs, so the page carries no rule fields.
+            dcc.Store(
+                id="rules-requirements",
+                data=[{k: r.get(k) for k in ("id", "title", "protocol")} for r in requirements or []],
+            ),
         ],
         className="flex flex-col gap-6",
     )
@@ -155,6 +176,18 @@ def register(app, client: ApiClient) -> None:
     )
     def rules_body(_refresh, protocol, use_case, status, search):
         return render(client, use_case, status, search, protocol)
+
+    @app.callback(
+        Output("rules-use-case", "options"),
+        Output("rules-use-case", "value"),
+        Input("rules-protocol", "value"),
+        State("rules-use-case", "value"),
+        State("rules-requirements", "data"),
+        prevent_initial_call=True,
+    )
+    def narrow_use_cases(protocol, current, requirements):
+        options, value = use_case_choices(requirements or [], protocol, current)
+        return options, (no_update if value == current else value)
 
     @app.callback(
         Output("rules-refresh", "data"),

@@ -1003,7 +1003,8 @@ def test_home_switches_to_ipv6_cards_from_the_query_string():
     client = _home_client(requirements=[*HOME_REQUIREMENTS, *IPV6_REQUIREMENTS])
     page = home.layout(client, protocol="ipv6")
     (switch,) = [c for c in _find(page, "RadioItems") if c.id == "home-protocol"]
-    assert switch.value == "ipv6" and switch.persistence is True and switch.persistence_type == "session"
+    # A page opened from the query string doesn't replay the remembered choice, so the query wins.
+    assert switch.value == "ipv6" and not switch.persistence
     assert [o["label"] for o in switch.options] == ["DIS", "IPv6"]
     grids = {g.id: g for g in _find(page, "Div") if str(getattr(g, "id", "")).startswith("home-hello-")}
     assert "hidden" in grids["home-hello-dis"].className and "hidden" not in grids["home-hello-ipv6"].className
@@ -1017,7 +1018,7 @@ def test_home_switches_to_ipv6_cards_from_the_query_string():
     # Without the query string, DIS shows, and the switch remembers your choice for the session.
     plain = home.layout(client)
     (switch,) = [c for c in _find(plain, "RadioItems") if c.id == "home-protocol"]
-    assert switch.value == "dis"
+    assert switch.value == "dis" and switch.persistence is True
     dis_class, ipv6_class = home.protocol_classes("dis")
     assert "hidden" not in dis_class and "hidden" in ipv6_class
 
@@ -1176,3 +1177,44 @@ def test_manual_and_ai_use_cases_follow_the_captures_protocol():
     assert [g["headerName"] for g in groups][:2] == ["Capture", "IPv6 header"]
     fields = {c["field"]: c["headerName"] for g in groups for c in g["children"]}
     assert fields["hop_limit"] == "Hop limit" and "pdu_type" not in fields
+
+
+def test_a_dis_query_wins_over_a_remembered_ipv6_choice():
+    """Dash replays a remembered edit when the rendered value equals its original, so `?protocol=dis` must not persist."""
+    from janett_ai.ui.pages import home
+
+    client = _home_client(requirements=[*HOME_REQUIREMENTS, *IPV6_REQUIREMENTS])
+    for query in ("dis", "ipv6"):
+        (switch,) = [c for c in _find(home.layout(client, protocol=query), "RadioItems") if c.id == "home-protocol"]
+        assert switch.value == query and not switch.persistence
+    (switch,) = [c for c in _find(home.layout(client), "RadioItems") if c.id == "home-protocol"]
+    assert switch.persistence is True and switch.persistence_type == "session"
+
+
+def test_home_hint_and_notebook_card_say_it_is_scored_by_labels():
+    from janett_ai.ui.pages import home
+
+    page = home.layout(_home_client(requirements=[*HOME_REQUIREMENTS, *IPV6_REQUIREMENTS]), protocol="ipv6")
+    text = text_of(page)
+    assert home.HELLO_HINT in text and "Each one generates a small capture with one planted fault" not in text
+    (notebook,) = [c for c in _find(page, "BentoCard") if getattr(c, "id", None) == "hello-notebook-example"]
+    assert "labeled packets" in notebook.description
+    assert home.NOTEBOOK_SCORING in text_of(notebook) and "labels" in home.NOTEBOOK_SCORING
+
+
+def test_rules_use_cases_follow_the_protocol_filter():
+    from janett_ai.ui.pages import rules, rules_views
+
+    reqs = [UC14, *IPV6_REQUIREMENTS]
+    options, value = rules.use_case_choices(reqs, "ipv6", "UC1.4")
+    assert [o["value"] for o in options] == [rules_views.ALL, *(r["id"] for r in IPV6_REQUIREMENTS)]
+    assert value == rules_views.ALL  # UC1.4 isn't an IPv6 use case, so the filter clears it
+    options, value = rules.use_case_choices(reqs, "ipv6", "IP6.3")
+    assert value == "IP6.3"
+    options, value = rules.use_case_choices(reqs, "dis", "IP6.3")
+    assert [o["value"] for o in options] == [rules_views.ALL, "UC1.4"] and value == rules_views.ALL
+    assert len(rules.use_case_choices(reqs, rules_views.ALL, "UC1.4")[0]) == len(reqs) + 1
+    app = ui.create_dash(FakeClient())
+    (key,) = [k for k in app.callback_map if "rules-use-case.options" in k]
+    assert "rules-use-case.value" in key
+    assert [i["id"] for i in app.callback_map[key]["inputs"]] == ["rules-protocol"]

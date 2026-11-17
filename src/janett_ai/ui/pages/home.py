@@ -1,8 +1,9 @@
 """The Home page: the hello-world library, a way to start a new check, and what happened lately.
 
-Each hello-world card generates a small capture with one planted fault for its use case, then opens the new-check
-wizard on that capture, so a newcomer sees a check end to end in one click. A **DIS / IPv6** switch picks which
-protocol's cards show. It remembers your choice for the session, and `?protocol=ipv6` overrides it.
+Each use case's hello-world card generates a small capture with one planted fault, then opens the new-check wizard
+on that capture, so a newcomer sees a check end to end in one click. The IPv6 **Notebook example** card instead holds
+10 labeled packets from the notebook, scored against their labels. A **DIS / IPv6** switch picks which protocol's
+cards show. It remembers your choice for the session, and a `?protocol=` query value overrides it.
 """
 
 import re
@@ -28,6 +29,11 @@ PROTOCOLS = {"dis": "DIS", "ipv6": "IPv6"}
 NOTEBOOK = "notebook-example"
 NOTEBOOK_TITLE = "Notebook example"
 NOTEBOOK_TEXT = "10 labeled packets from the AI-Enabled JANETT IPv6 notebook"
+NOTEBOOK_SCORING = "Scored against the packets' labels, not a planted fault."
+HELLO_HINT = (
+    "Each use case's hello world generates a small capture with one planted fault. The notebook example holds"
+    " labeled packets from the notebook instead, scored against their labels. Try one to run a check on it."
+)
 _HELLO_GRID = "mt-4 md:grid-cols-2 xl:grid-cols-4"
 
 # Every use case shows these packet fields for context; a card lists only the fields that it checks.
@@ -145,8 +151,9 @@ def _notebook_card() -> BentoCard:
         n_clicks=0,
         className=BUTTON_PRIMARY,
     )
+    scoring = html.P(NOTEBOOK_SCORING, className="mt-3 text-xs text-muted")
     return BentoCard(
-        html.Div([checks, html.Div(action, className="mt-4")]),
+        html.Div([checks, scoring, html.Div(action, className="mt-4")]),
         id=f"hello-{NOTEBOOK}",
         name=NOTEBOOK_TITLE,
         eyebrow="Notebook",
@@ -166,7 +173,13 @@ def _hello_grids(requirements: list[dict], protocol: str) -> list[html.Div]:
     return groups
 
 
-def _protocol_switch(protocol: str) -> html.Div:
+def _protocol_switch(protocol: str, from_query: bool) -> html.Div:
+    """Builds the switch. It remembers your choice for the session, except on a page opened with `?protocol=`.
+
+    Dash replays a remembered choice whenever the rendered value equals the value it first had, so `?protocol=dis`
+    would lose to a remembered IPv6. A page opened from the query string doesn't persist, so the query always wins
+    and the remembered choice comes back on a plain visit.
+    """
     return html.Div(
         [
             html.Span("Protocol", id="home-protocol-label", className="text-xs font-medium text-muted"),
@@ -175,7 +188,7 @@ def _protocol_switch(protocol: str) -> html.Div:
                     id="home-protocol",
                     options=[{"label": label, "value": key} for key, label in PROTOCOLS.items()],
                     value=protocol,
-                    persistence=True,
+                    persistence=not from_query,
                     persistence_type="session",
                     className="jn-chips flex gap-2",
                 ),
@@ -404,11 +417,9 @@ def layout(client: ApiClient, protocol: str | None = None, **_query) -> html.Div
         [
             _section_head(
                 "Hello world",
-                "Each one generates a small capture with one planted fault for its use case."
-                " Try it to run a check on that capture.",
+                HELLO_HINT,
             ),
-            # A query-string protocol differs from the persisted original, so it wins over the remembered choice.
-            _protocol_switch(chosen_protocol(protocol)),
+            _protocol_switch(chosen_protocol(protocol), protocol is not None),
             *_hello_grids(requirements, chosen_protocol(protocol)),
         ]
     )
