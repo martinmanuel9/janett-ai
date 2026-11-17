@@ -2,8 +2,8 @@
 
 The wizard state lives in the shell's session store `wizard`, so it survives page changes. It holds
 `{capture_id, requirement_id, mode, run_id, review_id, step}`, plus `part` (`manual` or `ai`, which half of
-**Run** you're on), `source` (where the capture comes from), and `hello_for` (the use case whose hello world
-the wizard created). Every helper here is pure, except the banner's layout and wiring.
+**Run** you're on), `source` (where the capture comes from), `hello_for` (the use case whose hello world
+the wizard created), and `run_status` and `run_error` (how the agent run went, which the AI page records). Every helper here is pure, except the banner's layout and wiring.
 """
 
 from urllib.parse import urlencode
@@ -55,6 +55,8 @@ def new_state(
         "requirement_id": requirement_id,
         "mode": mode if mode in MODES else None,
         "run_id": None,
+        "run_status": None,
+        "run_error": None,
         "review_id": None,
         "step": step,
         "part": None,
@@ -113,10 +115,10 @@ def can_advance(state: dict, step: str) -> bool:
         return bool(state.get("requirement_id"))
     if step == "mode":
         return state.get("mode") in MODES and bool(state.get("capture_id")) and bool(state.get("requirement_id"))
-    if step == "run":
-        return state.get("review_id" if state.get("part") == "manual" else "run_id") is not None
-    if step == "review":
-        return state.get("run_id") is not None
+    if step == "run" and state.get("part") == "manual":
+        return state.get("review_id") is not None
+    if step in ("run", "review"):
+        return state.get("run_id") is not None and state.get("run_status") == "done"
     return step == "compare"
 
 
@@ -163,6 +165,28 @@ def banner_page(state: dict | None) -> str | None:
     return {"review": "ai", "compare": "compare"}.get(step)
 
 
+# The longest error the banner quotes; the page shows the whole error.
+_REASON_CHARS = 120
+
+
+def short_reason(error: str | None) -> str:
+    """Returns the first line of a run's error, cut to a length that fits the banner."""
+    line = (error or "").strip().splitlines()[0].strip() if (error or "").strip() else "no details"
+    line = line.rstrip(".")
+    return line if len(line) <= _REASON_CHARS else line[: _REASON_CHARS - 1].rstrip() + "…"
+
+
+def _run_text(state: dict) -> str:
+    status = state.get("run_status")
+    if status == "failed":
+        return f"The run failed: {short_reason(state.get('run_error'))}. Check the model, then select Run agent again."
+    if status == "stopped":
+        return "The run stopped before it finished. Select Run agent to start a new one."
+    if status == "done":
+        return "The agent finished. Read its steps below, then select Next step to review its rules."
+    return "The agent is on it. Follow its steps below. Next step turns on when the run finishes."
+
+
 def banner_text(state: dict) -> str:
     """Tells you what to do on the current stop."""
     req, step, part = state.get("requirement_id"), state.get("step"), state.get("part")
@@ -173,7 +197,7 @@ def banner_text(state: dict) -> str:
         return f"Select Start review, flag the packets that break {req}, and then select Submit review."
     if step == "run":
         if state.get("run_id") is not None:
-            return "The agent is on it. Follow its steps below, then select Next step to review its rules."
+            return _run_text(state)
         return f"Select Run agent. The agent investigates the capture for {req}, and each step appears below."
     if step == "review":
         return "Under Proposed rules, approve the rules you trust. Code runs only the rules you approve."
@@ -200,11 +224,14 @@ def record_review(wizard: dict | None, capture_id: int, review_id: int):
     return {**wizard, "review_id": review_id}
 
 
-def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id: int):
-    """Returns the wizard state with the started agent run, or `no_update` outside the wizard's AI run.
+def record_run(
+    wizard: dict | None, capture_id: int, requirement_id: str, run_id: int, status: str = "running"
+):
+    """Returns the wizard state with the started or replayed agent run, or `no_update` outside the wizard's AI run.
 
     The wizard follows the run you started, so a changed capture or use case carries on to **Compare**. Your
     manual review was of the old pair, so a change drops it rather than compare it against the wrong capture.
+    `status` is the run's status: a new run is running, and a replayed run may already be done or failed.
     """
     if not wizard or wizard.get("step") != "run" or wizard.get("part") != "ai":
         return no_update
@@ -213,10 +240,26 @@ def record_run(wizard: dict | None, capture_id: int, requirement_id: str, run_id
     return {
         **wizard,
         "run_id": run_id,
+        "run_status": status,
+        "run_error": None,
         "capture_id": capture_id,
         "requirement_id": requirement_id,
         "review_id": review_id,
     }
+
+
+def record_run_status(wizard: dict | None, run: dict):
+    """Returns the wizard state with the status of its agent run, or `no_update` when nothing changes.
+
+    Only the wizard's own run counts, and only while the wizard is on **Run** or **Review**, so a run you open
+    outside guided mode never touches it.
+    """
+    if not wizard or wizard.get("step") not in ("run", "review") or wizard.get("run_id") != run.get("id"):
+        return no_update
+    status, error = run.get("status"), run.get("error")
+    if (status, error) == (wizard.get("run_status"), wizard.get("run_error")):
+        return no_update
+    return {**wizard, "run_status": status, "run_error": error}
 
 
 def stepper_props(state: dict) -> tuple[list[dict], str, list[str]]:

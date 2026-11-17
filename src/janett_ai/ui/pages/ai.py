@@ -18,7 +18,7 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
-from janett_ai.ui.wizard import record_run
+from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
 
 _DROPDOWN = "jn-dropdown"
@@ -120,6 +120,11 @@ def _controls(
     )
 
 
+def run_outcome(run: dict | None) -> dict | None:
+    """Returns how a run stands, `{id, status, error}`, for the guided banner, or None without a run."""
+    return None if run is None else {"id": run["id"], "status": run["status"], "error": run.get("error")}
+
+
 def _options(client: ApiClient) -> tuple[dict, list]:
     """Loads the dropdown choices; a failed call leaves its list empty and adds a message."""
     errors = []
@@ -212,6 +217,8 @@ def layout(
             _controls(options, run, history, state["running"], preselect),
             run_view(state),
             dcc.Store(id="agent-run-id", data=run["id"] if run else None),
+            # How the run stands. A guided check follows it, so its banner knows when the run fails or ends.
+            dcc.Store(id="agent-run-outcome", data=run_outcome(run)),
             dcc.Store(id="agent-tick", data=0),
             dcc.Store(id="agent-stopping"),  # ID of the run that Stop asked to stop
             dcc.Store(id="ai-selected", data=0),
@@ -330,6 +337,7 @@ def register(app, client: ApiClient) -> None:
         Output("agent-poll", "disabled"),
         Output("agent-run", "disabled"),
         Output("agent-stop", "disabled"),
+        Output("agent-run-outcome", "data"),
         Output("alert", "children", allow_duplicate=True),
         Input("agent-run-id", "data"),
         Input("agent-poll", "n_intervals"),
@@ -337,11 +345,12 @@ def register(app, client: ApiClient) -> None:
         Input("agent-stopping", "data"),
         Input("ai-selected", "data"),
         State("ai-requirements", "data"),
+        State("agent-run-outcome", "data"),
         prevent_initial_call=True,
     )
-    def show_run(run_id, _n, _tick, stopping, selected, requirements):
+    def show_run(run_id, _n, _tick, stopping, selected, requirements, outcome):
         """Updates the props of the page's components; it never rebuilds them."""
-        nothing = (no_update,) * (len(_RUN_OUTPUTS) + 3)
+        nothing = (no_update,) * (len(_RUN_OUTPUTS) + 4)
         if not run_id:
             return *nothing, no_update
         run, alert = _guarded(lambda: client.agent_run(run_id))
@@ -349,4 +358,23 @@ def register(app, client: ApiClient) -> None:
             return *nothing, alert
         state = run_state(run, requirements or [], selected or 0, stopping)
         running = state["running"]
-        return *(state[key] for _, _, key in _RUN_OUTPUTS), not running, running, not running, no_update
+        # The outcome changes once or twice a run, so the guided banner doesn't update on every poll.
+        latest = run_outcome(run)
+        return (
+            *(state[key] for _, _, key in _RUN_OUTPUTS),
+            not running,
+            running,
+            not running,
+            no_update if latest == outcome else latest,
+            no_update,
+        )
+
+    @app.callback(
+        Output("wizard", "data", allow_duplicate=True),
+        Input("agent-run-outcome", "data"),
+        State("wizard", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def follow_run(outcome, wizard):
+        """Records the run's outcome in a guided check, so its banner says when the run failed or finished."""
+        return record_run_status(wizard, outcome) if outcome else no_update

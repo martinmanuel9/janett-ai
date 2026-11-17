@@ -156,7 +156,7 @@ def update(
     following = next_step(state)
     if following["step"] in ON_NEW:
         return following, no_update, no_update, no_update, no_update
-    started = {**following, "run_id": None, "review_id": None}
+    started = {**following, "run_id": None, "run_status": None, "run_error": None, "review_id": None}
     return no_update, no_update, None, started, url_for(started)
 
 

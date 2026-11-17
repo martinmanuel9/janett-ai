@@ -174,6 +174,21 @@ def test_ai_page_opens_the_running_run():
     assert poll.disabled is False
 
 
+def test_ai_page_tells_the_wizard_how_its_run_went():
+    """The page records its run's outcome, even a run that failed before the page first loaded it."""
+    failed = _run(id=5, status="failed", error="connection refused", steps=[])
+    page = ai.layout(_page_client(agent_run=failed, agent_runs=[]), run_id="5")
+    (outcome,) = [s.data for s in _find(page, "Store") if s.id == "agent-run-outcome"]
+    assert outcome == {"id": 5, "status": "failed", "error": "connection refused"}
+    assert ai.run_outcome(None) is None
+    app = ui.create_dash(_page_client(agent_runs=[]))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "follow_run"]
+    assert key.startswith("wizard.data")
+    assert [i["id"] for i in app.callback_map[key]["inputs"]] == ["agent-run-outcome"]
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "show_run"]
+    assert "agent-run-outcome.data" in key
+
+
 def test_ai_page_without_a_running_run_starts_empty():
     client = _page_client(agent_runs=[{"id": 4, "status": "done"}])
     page = ai.layout(client)
@@ -515,9 +530,9 @@ def test_wizard_can_advance_needs_each_steps_choice():
     manual_run = _wizard(step="run", part="manual")
     assert not wz.can_advance(manual_run, "run") and wz.can_advance({**manual_run, "review_id": 4}, "run")
     ai_run = _wizard(step="run", part="ai", review_id=4)
-    assert not wz.can_advance(ai_run, "run") and wz.can_advance({**ai_run, "run_id": 5}, "run")
+    assert not wz.can_advance(ai_run, "run") and wz.can_advance({**ai_run, "run_id": 5, "run_status": "done"}, "run")
     assert not wz.can_advance(_wizard(step="review"), "review")
-    assert wz.can_advance(_wizard(step="review", run_id=5), "review")
+    assert wz.can_advance(_wizard(step="review", run_id=5, run_status="done"), "review")
     assert wz.can_advance(_wizard(step="compare"), "compare")
 
 
@@ -666,6 +681,34 @@ def test_wizard_records_the_review_and_the_run():
     assert wz.record_run(manual_run, 9, "UC1.4", 5) is nc.no_update
 
 
+def test_guided_banner_follows_the_runs_outcome():
+    """A failed or stopped run must not read as still going, and Next step turns on only when it's done."""
+    started = wz.record_run(_wizard(step="run", part="ai"), 9, "UC1.4", 5)
+    assert started["run_status"] == "running"
+    assert "on it" in wz.banner_text(started) and not wz.can_advance(started, "run")
+    failed = wz.record_run_status(started, {"id": 5, "status": "failed", "error": "connection refused"})
+    assert failed["run_status"] == "failed" and failed["run_error"] == "connection refused"
+    text = wz.banner_text(failed)
+    assert text.startswith("The run failed: connection refused.") and "Run agent again" in text
+    assert "on it" not in text and not wz.can_advance(failed, "run")
+    stopped = wz.record_run_status(started, {"id": 5, "status": "stopped", "error": None})
+    assert "stopped" in wz.banner_text(stopped) and not wz.can_advance(stopped, "run")
+    done = wz.record_run_status(started, {"id": 5, "status": "done"})
+    assert "Next step" in wz.banner_text(done) and wz.can_advance(done, "run")
+    assert not wz.can_advance({**done, "step": "review", "run_status": "failed"}, "review")
+    # Nothing changes for another run, an unchanged status, or outside guided mode.
+    assert wz.record_run_status(started, {"id": 6, "status": "failed"}) is nc.no_update
+    assert wz.record_run_status(started, {"id": 5, "status": "running"}) is nc.no_update
+    assert wz.record_run_status(None, {"id": 5, "status": "failed"}) is nc.no_update
+    assert wz.record_run_status(_wizard(step="compare", run_id=5), {"id": 5, "status": "failed"}) is nc.no_update
+    # A long error is cut short, on its first line.
+    long = wz.record_run_status(started, {"id": 5, "status": "failed", "error": "x" * 300 + "\nmore"})
+    reason = wz.banner_text(long).split(": ", 1)[1].split(". Check", 1)[0]
+    assert len(reason) < 160 and "more" not in reason
+    # Replaying a finished run records its status at once.
+    assert wz.record_run(_wizard(step="run", part="ai"), 9, "UC1.4", 7, "done")["run_status"] == "done"
+
+
 def test_wizard_follows_a_run_on_another_capture_or_use_case():
     ai_run = _wizard(step="run", part="ai", review_id=4)
     moved = wz.record_run(ai_run, 3, "UC1.4", 5)
@@ -693,7 +736,7 @@ def test_guided_banner_moves_the_wizard():
     moved, href = wz.banner_action(manual_run, "wizard-next", 1, "/manual?capture=9&usecase=UC1.4")
     assert (moved["step"], moved["part"]) == ("run", "ai") and href == "/ai?capture=9&usecase=UC1.4"
     # Run to Review stays on the run's page, so there's nothing to open.
-    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5")
+    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5, run_status="done"), "wizard-next", 1, "/runs/5")
     assert moved["step"] == "review" and href is nc.no_update
     moved, href = wz.banner_action(manual_run, "wizard-back", 1, "/manual")
     assert moved["step"] == "mode" and href == "/new?capture=9&usecase=UC1.4&mode=both&step=mode"
@@ -739,8 +782,8 @@ def test_shell_keeps_the_wizard_in_a_session_store_and_wires_the_banner():
     assert [s.id for s in _find(root, "Stepper")] == ["wizard-stepper"]
     app = ui.create_dash(FakeClient())
     writers = [k for k in app.callback_map if "wizard.data" in k]
-    # The banner, /new's Start, Manual review's submit, AI analysis's Run agent, and Home's buttons.
-    assert len(writers) == 5
+    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI analysis's Run agent and outcome.
+    assert len(writers) == 6
 
 
 def test_home_buttons_navigate():
@@ -832,7 +875,9 @@ def test_new_check_opens_on_its_step_without_waiting_for_a_callback():
 
 
 def test_guided_banner_stays_on_a_run_page_that_keeps_its_query():
-    moved, href = wz.banner_action(_wizard(step="run", part="ai", run_id=5), "wizard-next", 1, "/runs/5?capture=9")
+    moved, href = wz.banner_action(
+        _wizard(step="run", part="ai", run_id=5, run_status="done"), "wizard-next", 1, "/runs/5?capture=9"
+    )
     assert moved["step"] == "review" and href is nc.no_update
 
 
