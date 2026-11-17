@@ -54,7 +54,7 @@ Omit `applies_to`. It applies to PDU types, and IPv6 has none.
 
 ## Citations
 
-Back each rule with the IPv6 RFCs. Call `search_spec` and pick the passage that states the requirement. Pass `citations` to `propose_rule` beside `rule`: each names a passage's `chunk_id`, such as `8200 §3#2`, and a `quote` copied exactly from that passage's text. Code checks every quote. While the IPv6 RFCs is indexed, `propose_rule` rejects a rule with no quote that matches, and a finding whose rule cites nothing that checks out is inconclusive.
+Back each rule with the IPv6 RFCs. Call `search_spec` and pick the passage that states the requirement. Pass `citations` to `propose_rule` beside `rule`: each names a passage's `chunk_id`, such as `8200 §3#2`, and a `quote` copied exactly from that passage's text. Code checks every quote. While the IPv6 RFCs are indexed, `propose_rule` rejects a rule with no quote that matches, and a finding whose rule cites nothing that checks out is inconclusive.
 
 ## Findings
 

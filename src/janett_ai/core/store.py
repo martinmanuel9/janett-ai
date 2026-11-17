@@ -285,13 +285,27 @@ class Store:
                     )
 
     def _seed_skills(self) -> None:
-        """Adds each built-in skill that has no row yet as approved version 1."""
+        """Adds each built-in skill that has no row yet as approved version 1, and refreshes the rest.
+
+        Version 1 is always the built-in text, and user edits are later versions. A stored version 1 whose body
+        differs from the shipped text gains the shipped text and keeps its status, so an upgraded database runs
+        the current instructions.
+        """
         with self._conn:
             for skill in load_builtin_skills():
-                if self._conn.execute("SELECT 1 FROM skills WHERE name = ?", (skill.name,)).fetchone() is None:
+                body = render_skill(skill)
+                row = self._conn.execute(
+                    "SELECT body FROM skills WHERE name = ? AND version = 1", (skill.name,)
+                ).fetchone()
+                if row is not None:
+                    if row["body"] != body:
+                        self._conn.execute(
+                            "UPDATE skills SET body = ? WHERE name = ? AND version = 1", (body, skill.name)
+                        )
+                elif self._conn.execute("SELECT 1 FROM skills WHERE name = ?", (skill.name,)).fetchone() is None:
                     self._conn.execute(
                         "INSERT INTO skills (name, version, status, body) VALUES (?, 1, 'approved', ?)",
-                        (skill.name, render_skill(skill)),
+                        (skill.name, body),
                     )
 
     def _insert_rule(self, rule: Rule) -> None:

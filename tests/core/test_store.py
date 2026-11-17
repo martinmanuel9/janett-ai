@@ -7,6 +7,7 @@ from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
+from janett_ai.core.skills import load_builtin_skills, render_skill
 from janett_ai.core.store import Conflict, Store
 
 
@@ -241,6 +242,31 @@ def test_skill_seed_adds_new_builtin_to_existing_db(tmp_path):
         conn.execute("DELETE FROM skills WHERE name = 'unique-identification'")
     s = Store(path)
     assert [r["name"] for r in s.skills()] == ["header-identification", "ipv6-header-check", "unique-identification"]
+    s.close()
+
+
+def test_skill_seed_refreshes_builtin_version_1_and_keeps_its_status(tmp_path):
+    path = tmp_path / "janett.db"
+    s = Store(path)
+    base = s.skill("header-identification", 1)["skill"]
+    s.add_skill(base.model_copy(update={"description": "Edited by a user."}))
+    s.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE skills SET body = ?, status = 'retired' WHERE name = 'header-identification' AND version = 1",
+            ("---\nname: header-identification\n---\nOld text from an earlier slice.\n",),
+        )
+        user_body = conn.execute(
+            "SELECT body FROM skills WHERE name = 'header-identification' AND version = 2"
+        ).fetchone()[0]
+    s = Store(path)
+    with sqlite3.connect(path) as conn:
+        query = "SELECT version, status, body FROM skills WHERE name = 'header-identification'"
+        rows = {v: (status, body) for v, status, body in conn.execute(query)}
+    builtin = next(k for k in load_builtin_skills() if k.name == "header-identification")
+    assert rows[1] == ("retired", render_skill(builtin))
+    assert "## Citations" in rows[1][1]
+    assert rows[2] == ("draft", user_body)
     s.close()
 
 
