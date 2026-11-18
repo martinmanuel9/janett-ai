@@ -114,9 +114,10 @@ The use cases fall into seven groups:
 
 - **D11. One provider interface.** *Amended in slice 2:* local Ollama with
   `ornith-1.5:35b` is the default, and `ornith-1.5:9b` is the second choice.
-  *Amended 2026-11-17:* the default is `ornith-1.5:35b-32k`, the same weights
-  with a 32,768-token context, because the base Modelfile's 8,192 tokens cut off
-  long agent runs.
+  *Amended 2026-11-17:* the default was briefly `ornith-1.5:35b-32k`, the same
+  weights with a 32,768-token context. It's back to `ornith-1.5:35b` until the
+  agentic-os GPU gate calibrates the variant; the gate refuses uncalibrated
+  models.
   Claude stays in the code and appears as a choice only when
   `ANTHROPIC_API_KEY` is set. OpenAI remains a configuration option. janett-ai contains no gpu-gate code. Once
   agentic-os kernel phase 1 places Ollama's port behind the gate, local calls

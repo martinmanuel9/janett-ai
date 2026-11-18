@@ -14,7 +14,7 @@ from janett_ai.testing import ScriptedChat
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
 DEFAULT_OLLAMA_HOST = "http://host.docker.internal:11434"
-DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b-32k"
+DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b"
 # Local variants that `ollama pull` can't fetch: each is a base model with a larger context window.
 # Ollama 0.34 ignores a per-request num_ctx, and Ornith 35B's own Modelfile pins 8192 tokens,
 # which cuts off long agent runs.
@@ -278,7 +278,7 @@ def _missing_model_message(model: str) -> str:
 
 
 _OLLAMA_MODELS = [
-    ("ornith-1.5:35b-32k", "Ornith 1.5 35B, 32K context (local)"),
+    ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
     ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
     ("qwen3.6:latest", "Qwen 3.6 36B (local)"),
 ]
