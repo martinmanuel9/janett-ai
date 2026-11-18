@@ -8,7 +8,15 @@ import anthropic
 import httpx
 import openai
 
-from janett_ai.core.provider import ChatProvider, ChatTurn, Provider, ProviderError, ToolCall, ToolSpec
+from janett_ai.core.provider import (
+    BAD_TOOL_CALL_TEXT,
+    ChatProvider,
+    ChatTurn,
+    Provider,
+    ProviderError,
+    ToolCall,
+    ToolSpec,
+)
 from janett_ai.testing import ScriptedChat
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
@@ -121,7 +129,6 @@ class OpenAICompatProvider:
         return parsed
 
 
-BAD_TOOL_CALL_TEXT = "(The tool call wasn't valid JSON.)"
 # How Ollama reports a tool call it can't parse: before 0.34, and from 0.34 with the llama-server runner.
 _BAD_TOOL_CALL_ERRORS = ("error parsing tool call", "invalid tool call arguments")
 

@@ -3,6 +3,9 @@
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+# What a provider returns as the turn's text when the model's tool call wasn't valid JSON.
+BAD_TOOL_CALL_TEXT = "(The tool call wasn't valid JSON.)"
+
 
 class ProviderError(Exception):
     """The model call failed or returned unusable output. The raw text is kept on `.raw`."""

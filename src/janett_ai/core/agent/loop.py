@@ -7,8 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for
-from janett_ai.core.provider import ChatProvider, ProviderError
+from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for, unreported_failures
+from janett_ai.core.provider import BAD_TOOL_CALL_TEXT, ChatProvider, ProviderError
 from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
 from janett_ai.core.search import STANDARD_PROTOCOL, related_standard
@@ -17,6 +17,11 @@ MAX_STEPS = 25
 TIME_LIMIT_S = 300
 START_MESSAGE = "Start. Check the capture against the target requirement."
 NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
+BAD_JSON_MESSAGE = (
+    "Your last tool call wasn't valid JSON, so it didn't run. Try again with one tool call, short strings, and no "
+    "quotation marks inside a string."
+)
+STOPPED_SUMMARY = "The run stopped before finish. Rules whose trial failed are kept as inconclusive findings."
 RELATED_HEADING = "Related standard requirements (reference only; search_requirements finds more):"
 RELATED_LIMIT = 2000
 BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
@@ -182,6 +187,11 @@ def run_agent(
     start = clock()
 
     def stopped(reason: str) -> AgentResult:
+        if ctx.findings is None and ctx.clauses:
+            # A checklist round never drops a failing rule, even when it stops before finish (D78).
+            kept = unreported_failures(ctx, [], set())
+            if kept:
+                ctx.findings, ctx.summary = kept, STOPPED_SUMMARY
         return AgentResult(status="stopped", findings=ctx.findings or [], summary=ctx.summary, error=reason)
 
     for _ in range(max_steps):
@@ -201,7 +211,8 @@ def run_agent(
         record("model", {**step, "trimmed": trimmed} if trimmed else step)
         messages.append({"role": "assistant", "content": turn.text, "tool_calls": calls})
         if not turn.tool_calls:
-            messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            nudge = BAD_JSON_MESSAGE if turn.text == BAD_TOOL_CALL_TEXT else NUDGE_MESSAGE
+            messages.append({"role": "user", "content": nudge})
             continue
         for c, args in parsed:
             if c.name == "trial_run":

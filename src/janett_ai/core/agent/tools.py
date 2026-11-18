@@ -184,7 +184,10 @@ TOOL_SPECS: dict[str, ToolSpec] = {
                     "properties": {
                         "clause": {"type": "string", "description": "The clause label, such as C1."},
                         "rule_id": {"type": "string", "description": "A rule you trial-ran for the clause."},
-                        "reason": {"type": "string", "description": "Why no rule can check the clause."},
+                        "reason": {
+                            "type": "string",
+                            "description": "Why no rule can check the clause, in at most 150 characters.",
+                        },
                     },
                     "required": ["clause"],
                 },
@@ -464,13 +467,13 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
         ctx.findings, ctx.summary = findings, summary
         return {"accepted": len(findings)}
     covered, entries = checked
-    added = _unreported_failures(ctx, entries, {f.rule_id for f in findings})
+    added = unreported_failures(ctx, entries, {f.rule_id for f in findings})
     ctx.findings, ctx.summary = findings + added, summary
     result = {"accepted": len(findings), "clauses": covered}
     return {**result, "inconclusive": len(added)} if added else result
 
 
-def _unreported_failures(ctx: AgentContext, entries: list[dict], reported: set[str | None]) -> list[Finding]:
+def unreported_failures(ctx: AgentContext, entries: list[dict], reported: set[str | None]) -> list[Finding]:
     """Returns an inconclusive finding for each rule whose latest trial failed but that `finish` didn't report (D78).
 
     Only a round with a clause checklist gets them. The finding keeps the rule's failing packets. When a clause entry

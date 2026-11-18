@@ -549,8 +549,9 @@ manual verdicts, naming, and the architecture view.
   report becomes an inconclusive finding, whether or not a clause names it.
   The finding keeps the failing packets; when a clause entry names the rule,
   its reason holds the model's own explanation, so the reviewer decides a
-  conflict between the requirement and the standard. Inconclusive findings
-  count toward no score.
+  conflict between the requirement and the standard. A checklist round that
+  stops at a limit before `finish` keeps its failing rules the same way.
+  Inconclusive findings count toward no score.
 - **D79. The context budget (Q39).** Ornith 35B's window is 8,192 tokens,
   and Ollama silently drops the oldest messages when a run outgrows it, which
   lost the brief and its clause checklist. The loop now keeps the start
@@ -562,7 +563,9 @@ manual verdicts, naming, and the architecture view.
   become a one-line stub, then the oldest assistant texts are cut to 300
   characters. The latest two results, and the short ones that hold rule IDs
   and trial outcomes, stay whole. A model step records how many messages it
-  trimmed. Calibrating a 32K model through the GPU gate comes later and needs
+  trimmed. After a tool call that isn't valid JSON, the nudge says so and
+  asks for one call with short strings, and a clause reason is described as
+  at most 150 characters. Calibrating a 32K model through the GPU gate comes later and needs
   a maintenance window.
 
 ## Out of scope for v1

@@ -3,11 +3,13 @@ import json
 import httpx
 
 from janett_ai.core.agent.loop import (
+    BAD_JSON_MESSAGE,
     HISTORY_CHARS,
     MAX_STEPS,
     RELATED_LIMIT,
     SEARCH_RESULT_CHARS,
     START_MESSAGE,
+    STOPPED_SUMMARY,
     TEXT_CHARS,
     TIME_LIMIT_S,
     TOOL_RESULT_CHARS,
@@ -19,7 +21,7 @@ from janett_ai.core.agent.loop import (
     tool_content,
 )
 from janett_ai.core.embeddings import HashEmbedder, embed_pending
-from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
+from janett_ai.core.provider import BAD_TOOL_CALL_TEXT, ChatTurn, FakeChatProvider, ProviderError
 from janett_ai.core.records import FIELDS
 from janett_ai.core.standard import StandardRequirement
 from janett_ai.llm import OllamaChat
@@ -297,3 +299,25 @@ def test_long_runs_send_the_model_a_bounded_history(ctx):
     for _, messages, _, _ in provider.calls:
         assert sum(len(m.get("content") or "") for m in messages[1:]) <= HISTORY_CHARS + 2 * TOOL_RESULT_CHARS
     assert any(c.get("trimmed") for k, c in steps if k == "model")
+
+
+def test_a_bad_tool_call_gets_a_specific_nudge(ctx):
+    provider = FakeChatProvider([ChatTurn(text=BAD_TOOL_CALL_TEXT), finish()])
+    run_agent(provider, ctx, record=lambda k, c: None)
+    assert provider.calls[1][1][-1] == {"role": "user", "content": BAD_JSON_MESSAGE}
+
+
+def test_a_checklist_round_that_stops_keeps_its_failing_rules(ctx, planted):
+    ctx.clauses = ["The length counts every octet."]
+    turns = [call("propose_rule", {"rule": DRAFT}), call("trial_run", {"rule_id": "AI-uc14-len"})]
+    result = run_agent(FakeChatProvider(turns), ctx, record=lambda k, c: None, max_steps=2)
+    assert result.status == "stopped" and result.error == "step limit reached (2 steps)"
+    (finding,) = result.findings
+    assert (finding.rule_id, finding.status) == ("AI-uc14-len", "inconclusive")
+    assert finding.packets == planted[0].packets and result.summary == STOPPED_SUMMARY
+
+
+def test_a_stop_without_a_checklist_keeps_no_findings(ctx):
+    turns = [call("propose_rule", {"rule": DRAFT}), call("trial_run", {"rule_id": "AI-uc14-len"})]
+    result = run_agent(FakeChatProvider(turns), ctx, record=lambda k, c: None, max_steps=2)
+    assert result.status == "stopped" and result.findings == []
