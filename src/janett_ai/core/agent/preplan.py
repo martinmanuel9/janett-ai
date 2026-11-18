@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable
 
 from janett_ai.core.agent.loop import PROTOCOL_NAMES
-from janett_ai.core.agent.tools import AgentContext, call_tool
+from janett_ai.core.agent.tools import AgentContext, call_tool, styled
 from janett_ai.core.citations import page_label
 from janett_ai.core.provider import ChatProvider
 from janett_ai.core.search import STANDARD_PROTOCOL, search_passages, search_standard
@@ -193,7 +193,7 @@ def pre_plan(
             evidence=listed or "(RAG Knowledge found no evidence, so there's nothing to cite.)",
             max_clauses=MAX_CLAUSES,
         )
-        system = EXPECT_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+        system = styled(EXPECT_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol]), ctx)
         turn = model.chat(system, [{"role": "user", "content": prompt}], [], think)
         clauses, text = split_clauses((turn.text or "").strip())
         if not text and not clauses:

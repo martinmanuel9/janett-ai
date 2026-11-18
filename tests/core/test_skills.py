@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from janett_ai.core.rules.model import RuleDraft
-from janett_ai.core.skills import AGENT_TOOLS, Skill, load_builtin_skills, parse_skill, render_skill
+from janett_ai.core.skills import AGENT_TOOLS, STYLE_LIMIT, Skill, load_builtin_skills, parse_skill, render_skill
 
 _ALL_TOOLS = list(AGENT_TOOLS)
 
@@ -22,8 +22,18 @@ def _skill(**over) -> dict:
     return {**base, **over}
 
 
+def _protocol_skills() -> list:
+    return [s for s in load_builtin_skills() if s.kind == "protocol"]
+
+
 def test_builtin_skills_parse():
-    skills = {s.name: s for s in load_builtin_skills()}
+    skills = {s.name: s for s in _protocol_skills()}
+    assert [s.name for s in load_builtin_skills()] == [
+        "concise-writing",
+        "header-identification",
+        "ipv6-header-check",
+        "unique-identification",
+    ]
     assert list(skills) == ["header-identification", "ipv6-header-check", "unique-identification"]
     assert skills["header-identification"].covers == ["UC1.1", "UC1.2", "UC1.3", "UC1.4", "UC1.5"]
     assert skills["header-identification"].rule_kinds == ["field", "cross_field", "uniqueness"]
@@ -35,7 +45,7 @@ def test_builtin_skills_parse():
 
 
 def test_builtin_examples_are_valid_rules():
-    for skill in load_builtin_skills():
+    for skill in _protocol_skills():
         blocks = re.findall(r"```json\n(.*?)```", skill.body, re.DOTALL)
         drafts = [RuleDraft.model_validate(json.loads(b)) for b in blocks]
         assert {d.kind for d in drafts} == set(skill.rule_kinds)
@@ -45,7 +55,7 @@ def test_builtin_examples_are_valid_rules():
 
 
 def test_builtin_methods_stay_on_the_target():
-    for skill in load_builtin_skills():
+    for skill in _protocol_skills():
         assert "Refine until the target requirement is checked, then call `finish`." in skill.body
         assert "Cite the target requirement." in skill.body
         assert "Repeat for each requirement" not in skill.body
@@ -119,3 +129,39 @@ def test_ipv6_skill_teaches_the_derived_fields_and_missing_values():
 def test_skill_cannot_list_platform_tool():
     with pytest.raises(ValidationError, match="platform tool"):
         Skill(**_skill(tools=[*_ALL_TOOLS, "search_requirements"]))
+
+
+STYLE_TEXT = "---\nname: terse\nkind: style\ndescription: Short answers.\n---\n# Style\n\n- Be brief.\n"
+
+
+def test_style_skill_parses_without_covers_or_tools():
+    skill = parse_skill(STYLE_TEXT)
+    assert (skill.kind, skill.covers, skill.tools, skill.rule_kinds) == ("style", [], [], [])
+    assert render_skill(skill) == STYLE_TEXT
+
+
+def test_protocol_skill_text_has_no_kind_key():
+    skill = next(s for s in load_builtin_skills() if s.name == "header-identification")
+    assert "kind:" not in render_skill(skill)
+
+
+def test_style_skill_refuses_covers():
+    with pytest.raises(ValueError, match="no covers, tools, or rule_kinds"):
+        parse_skill(STYLE_TEXT.replace("kind: style\n", "kind: style\ncovers: [UC1.1]\n"))
+
+
+def test_style_skill_body_has_a_limit():
+    with pytest.raises(ValueError, match=f"at most {STYLE_LIMIT} characters"):
+        parse_skill(STYLE_TEXT + "x" * STYLE_LIMIT)
+
+
+def test_protocol_skill_still_needs_covers():
+    text = "---\nname: p\ndescription: d\ntools: [propose_rule, trial_run, finish]\nrule_kinds: [field]\n---\nBody\n"
+    with pytest.raises(ValueError, match="covers must name at least one requirement"):
+        parse_skill(text)
+
+
+def test_builtin_style_skill_fits_its_limit():
+    style = next(s for s in load_builtin_skills() if s.kind == "style")
+    assert style.name == "concise-writing" and len(style.body) <= STYLE_LIMIT
+    assert "simply" in style.body and "Copy quotes exactly" in style.body

@@ -1,10 +1,12 @@
 from janett_ai.core.agent.loop import START_MESSAGE
 from janett_ai.core.agent.preplan import BRIEF_HEADING
 from janett_ai.core.agent.roles import (
+    EXPLANATION_CHARS,
     MAX_ROUNDS,
     NO_DECISION,
     NO_DISPUTE,
     NO_TRIAL,
+    REASON_CHARS,
     ROUND_LIMIT,
     Decision,
     Observation,
@@ -723,6 +725,59 @@ def test_the_warmer_stops_when_the_run_ends(ctx):
     small = Warm([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})], small_lane=True)
     run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=small, observer_budget=1)
     for t in threading.enumerate():
-        if t.name == "critic-warmer":
+        if t.name == "model-warmer":
             t.join(timeout=2)
             assert not t.is_alive()
+
+
+def test_the_observer_model_reviews_packets_instead_of_the_controller(ctx):
+    index_invented_spec(ctx.store)
+    controller = FakeChatProvider([expect(), *happy_turns(), decide()])
+    observer = FakeChatProvider([observe()])
+    steps = []
+    result = run_roles(
+        controller,
+        None,
+        ctx,
+        RunSettings(observer_budget=1),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        observer=observer,
+    )
+    assert result.status == "done"
+    assert observer_calls(observer) and not observer_calls(controller)
+    assert observations(steps)[0].assessment == "agree"
+
+
+def test_a_model_two_roles_share_is_warmed_once(ctx):
+    index_invented_spec(ctx.store)
+    small = Warm([observe(), call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})], True)
+    small.name = "ollama:small"
+    calls = []
+    small.keep_warm = lambda: calls.append(1)
+    controller = FakeChatProvider([expect(), *happy_turns(), decide()])
+    run_roles(controller, small, ctx, RunSettings(observer_budget=1), record=lambda *a: None, observer=small)
+    assert len(calls) == 1  # one warm-up at the start of a short run, not one per role
+
+
+def test_every_role_reads_the_style_skill(ctx):
+    index_invented_spec(ctx.store)
+    ctx.style = "Write short sentences."
+    critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})])
+    controller, _, _ = run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
+    systems = [c[0] for c in controller.calls] + [c[0] for c in critic.calls]
+    assert systems and all(s.endswith("\n\nWrite short sentences.") for s in systems)
+
+
+def test_long_prose_is_cut_at_a_sentence_end(ctx):
+    index_invented_spec(ctx.store)
+    long = "The length is wrong. " + "It counts octets twice. " * 20
+    reason = "Fine. " * 60
+    critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": reason, "citations": []})])
+    turns = [expect(), *happy_turns(), observe(explanation=long), decide(reason=reason)]
+    _, steps, _ = run(ctx, turns, critic=critic, observer_budget=1)
+    (obs,) = observations(steps)
+    assert len(obs.explanation) <= EXPLANATION_CHARS and obs.explanation.endswith(".")
+    assert obs.explanation.startswith("The length is wrong.")
+    assert len(obs.critique.reason) <= REASON_CHARS and obs.critique.reason.endswith(".")
+    assert len(decisions(steps)[0].reason) <= REASON_CHARS
+    assert obs.citations[0].quote == CITATIONS[0]["quote"]  # quotes are never cut

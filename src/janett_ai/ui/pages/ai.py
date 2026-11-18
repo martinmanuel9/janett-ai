@@ -32,6 +32,9 @@ _DROPDOWN = "jn-dropdown"
 _NUMBER = "jn-number w-full rounded-lg border border-line bg-surface text-fg focus-within:outline-2 focus-within:outline-violet-500"
 
 
+THINK_HINT = "Slower; can stall small models."
+
+
 def run_url(run_id: int) -> str:
     """Returns the page URL of an agent run."""
     return f"/runs/{run_id}"
@@ -57,11 +60,18 @@ def _controls(
     # The requirements are the chosen capture's protocol's. A capture that the session remembers narrows them once
     # the page mounts.
     use_cases = use_case_options(options["requirement_rows"], options["protocols"], picked.get("capture_id"))
-    think = dcc.Checklist(
-        id="agent-think",
-        options=[{"label": " Show thinking", "value": "think"}],
-        value=["think"] if run and run.get("think") else [],
-        className="jn-switch text-sm text-fg",
+    # Thinking starts off for every run, even after a run that used it, since it can stall a small model (D84).
+    think = html.Div(
+        [
+            dcc.Checklist(
+                id="agent-think",
+                options=[{"label": " Show thinking", "value": "think"}],
+                value=[],
+                className="jn-switch text-sm text-fg",
+            ),
+            html.Span(THINK_HINT, id="agent-think-hint", className="text-xs text-muted"),
+        ],
+        className="flex flex-col",
     )
     actions = html.Div(
         [

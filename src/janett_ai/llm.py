@@ -333,6 +333,18 @@ def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
     return models
 
 
+OBSERVER_MODEL = "ollama:ornith-1.5:9b"
+
+
+def default_observer(model_id: str) -> str:
+    """Returns the observer model for a run of `model_id` (D84).
+
+    Ornith 9B observes every Ollama run: the GPU gate runs it beside a big model, and its 8K context fits one packet's
+    review. Other runs, such as the scripted demo and Claude, observe with their own model.
+    """
+    return OBSERVER_MODEL if model_id.startswith("ollama:") else model_id
+
+
 def default_critic(model_id: str, env: Mapping[str, str] = os.environ) -> str | None:
     """Returns the critic model for a run of `model_id`, from another model family, or None when it isn't available.
 

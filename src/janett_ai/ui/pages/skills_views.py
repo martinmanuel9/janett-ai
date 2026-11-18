@@ -52,6 +52,9 @@ def cover_chips(covers: list[str], requirements: list[dict]) -> list[html.Span]:
     ]
 
 
+STYLE_NOTE = "Writing style that every role reads"
+
+
 def skill_card(row: dict, requirements: list[dict], selected: bool) -> html.Button:
     covers = covers_of(row)
     return html.Button(
@@ -65,7 +68,9 @@ def skill_card(row: dict, requirements: list[dict], selected: bool) -> html.Butt
                 className="flex flex-wrap items-center gap-2",
             ),
             html.Div(
-                cover_chips(covers, requirements)
+                [html.Span(STYLE_NOTE, className="text-xs text-muted")]
+                if (row.get("skill") or {}).get("kind") == "style"
+                else cover_chips(covers, requirements)
                 or [html.Span("Covers no requirements", className="text-xs text-muted")],
                 className="mt-2 flex flex-wrap gap-1.5",
             ),

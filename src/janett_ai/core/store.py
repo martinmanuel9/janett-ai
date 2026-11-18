@@ -48,7 +48,8 @@ def _ts(column: str) -> str:
 
 _AGENT_RUN_COLUMNS = (
     "id, capture_id, requirement_id, skill_name, skill_version, model, think, status, findings, summary, error, "
-    f"{_ts('created')}, {_ts('finished')}, seconds, observer_budget, rounds, critic_model, tools"
+    f"{_ts('created')}, {_ts('finished')}, seconds, observer_budget, rounds, critic_model, tools, "
+    "observer_model, style_name, style_version"
 )
 
 
@@ -893,6 +894,23 @@ class Store:
                 return skill, row["version"]
         return None
 
+    def approved_style(self) -> tuple[Skill, int] | None:
+        """Returns the approved style skill that every role reads, with its version, or None (D85).
+
+        Each skill name counts at its highest approved version. The first style skill by name wins.
+        """
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT version, body FROM skills s WHERE status = 'approved' "
+                "AND version = (SELECT max(version) FROM skills WHERE name = s.name AND status IN ('approved', 'retired')) "
+                'ORDER BY name COLLATE "C"'
+            ).fetchall()
+        for row in rows:
+            skill = parse_skill(row["body"])
+            if skill.kind == "style":
+                return skill, row["version"]
+        return None
+
     # Agent runs
 
     def add_agent_run(
@@ -907,6 +925,9 @@ class Store:
         rounds: int = 1,
         critic_model: str | None = None,
         tools: list[str] | None = None,
+        observer_model: str | None = None,
+        style_name: str | None = None,
+        style_version: int | None = None,
     ) -> int:
         """Stores a new agent run with status `running` and returns its ID. `tools` is its effective tool list.
 
@@ -916,8 +937,8 @@ class Store:
             with self._tx() as conn:
                 row = conn.execute(
                     "INSERT INTO agent_runs (capture_id, requirement_id, skill_name, skill_version, model, think, "
-                    "status, observer_budget, rounds, critic_model, tools) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, 'running', %s, %s, %s, %s) RETURNING id",
+                    "status, observer_budget, rounds, critic_model, tools, observer_model, style_name, style_version) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, 'running', %s, %s, %s, %s, %s, %s, %s) RETURNING id",
                     (
                         capture_id,
                         requirement_id,
@@ -929,6 +950,9 @@ class Store:
                         rounds,
                         critic_model,
                         Jsonb(tools or []),
+                        observer_model,
+                        style_name,
+                        style_version,
                     ),
                 ).fetchone()
         except psycopg.errors.UniqueViolation as exc:

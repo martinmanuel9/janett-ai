@@ -1,6 +1,6 @@
 import pytest
 
-from janett_ai.core.agent.tools import TOOL_SPECS, UNREPORTED, call_tool, tools_for
+from janett_ai.core.agent.tools import SUMMARY_CHARS, TOOL_SPECS, UNREPORTED, call_tool, fit_prose, tools_for
 from janett_ai.core.ipv6.fields import IPV6_FIELDS
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import load_seed_rules, rule_json_schema
@@ -401,3 +401,31 @@ def test_without_a_checklist_an_unreported_failure_stays_out(ctx):
     _trialed(ctx)
     assert call_tool(ctx, "finish", {"findings": [], "summary": ""}) == {"accepted": 0}
     assert ctx.findings == []
+
+
+def test_fit_prose_keeps_short_text():
+    assert fit_prose("  Two sentences. Both fit.  ", 50) == "Two sentences. Both fit."
+
+
+def test_fit_prose_cuts_at_the_last_sentence_that_fits():
+    assert fit_prose("One fact. Two facts here. Three facts that run long.", 30) == "One fact. Two facts here."
+
+
+def test_fit_prose_without_a_sentence_end_cuts_at_a_word():
+    assert fit_prose("a long run of words without any stop at all", 20) == "a long run of words…"
+    assert len(fit_prose("word " * 50, 20)) <= 20
+
+
+def test_fit_prose_ignores_dots_inside_numbers():
+    assert fit_prose("Version 7.0 is wrong here. More text follows.", 30) == "Version 7.0 is wrong here."
+
+
+def test_finish_cuts_a_long_summary(ctx):
+    call_tool(ctx, "finish", {"findings": [], "summary": "It found nothing. " * 40})
+    assert len(ctx.summary) <= SUMMARY_CHARS and ctx.summary.endswith("nothing.")
+
+
+def test_finish_schema_states_the_prose_limits():
+    params = TOOL_SPECS["finish"].parameters["properties"]
+    assert params["summary"]["maxLength"] == SUMMARY_CHARS
+    assert params["findings"]["items"]["properties"]["explanation"]["maxLength"] == 300

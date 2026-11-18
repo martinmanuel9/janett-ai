@@ -4,6 +4,7 @@ Only `propose_rule` writes to the database, and only drafts. Trial results are
 provisional: they live in the context and are never stored as verdicts.
 """
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +23,11 @@ from janett_ai.core.score import Finding
 from janett_ai.core.search import STANDARD_PROTOCOL, search_passages, search_standard
 from janett_ai.core.skills import AGENT_TOOLS, PLATFORM_TOOLS, Skill
 from janett_ai.core.store import Store
+
+# Prose limits for `finish` (D86). Longer text is cut at a sentence end.
+SUMMARY_CHARS = 400
+FINDING_CHARS = 300
+_SENTENCE_END = re.compile(r"[.!?](?=\s)")
 
 MAX_ROWS = 50
 DEFAULT_ROWS = 20
@@ -44,6 +50,8 @@ class AgentContext:
     `clauses` is BAU's clause checklist for the round (D77). While it is set, `finish` needs an entry for each clause.
 
     `embedder` lets `search_spec` match meaning as well as keywords. Without it, search uses keywords only.
+
+    `style` is the body of the approved style skill, which joins every role's system prompt (D85).
     """
 
     store: Store
@@ -59,6 +67,7 @@ class AgentContext:
     protocol: Protocol = "dis"
     embedder: Embedder | None = None
     clauses: list[str] | None = None
+    style: str = ""
 
     @property
     def corpus(self) -> str:
@@ -170,11 +179,18 @@ TOOL_SPECS: dict[str, ToolSpec] = {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "properties": {"rule_id": {"type": "string"}, "explanation": {"type": "string"}},
+                    "properties": {
+                        "rule_id": {"type": "string"},
+                        "explanation": {"type": "string", "maxLength": FINDING_CHARS},
+                    },
                     "required": ["rule_id", "explanation"],
                 },
             },
-            "summary": {"type": "string", "description": "One or two sentences."},
+            "summary": {
+                "type": "string",
+                "maxLength": SUMMARY_CHARS,
+                "description": f"One or two sentences, at most {SUMMARY_CHARS} characters.",
+            },
             "clauses": {
                 "type": "array",
                 "description": "When the brief has a clause checklist: one entry per clause. Give the rule_id of "
@@ -430,6 +446,28 @@ def _trial_run(ctx: AgentContext, args: dict) -> dict:
     }
 
 
+def styled(system: str, ctx: AgentContext) -> str:
+    """Returns `system` with the run's style skill after it, when the run has one (D85)."""
+    return f"{system}\n\n{ctx.style}" if ctx.style else system
+
+
+def fit_prose(text: str, limit: int) -> str:
+    """Cuts prose to at most `limit` characters, at the last sentence end that fits, else at a word, with "…" (D86).
+
+    Only prose goes through here. Quotes are never cut, because they must match their source exactly.
+    """
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in _SENTENCE_END.finditer(text[: limit + 1])]
+    if ends:
+        return text[: ends[-1]]
+    head = text[: limit - 1]
+    if text[limit - 1] != " ":  # the cut falls inside a word, so drop that word
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:") + "…"
+
+
 def _finish(ctx: AgentContext, args: dict) -> dict:
     items = args.get("findings")
     summary = args.get("summary", "")
@@ -455,13 +493,14 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
             Finding(
                 requirement=ctx.requirement.id,
                 packets=verdict.packets,
-                note=explanation,
+                note=fit_prose(explanation, FINDING_CHARS),
                 rule_id=rule.id,
                 rule_version=rule.version,
                 status=status,
                 reason=reason,
             )
         )
+    summary = fit_prose(summary, SUMMARY_CHARS)
     checked = _check_clauses(ctx, args.get("clauses"))
     if checked is None:
         ctx.findings, ctx.summary = findings, summary

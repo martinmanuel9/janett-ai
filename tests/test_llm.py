@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from janett_ai import llm
 from janett_ai.core.provider import ChatTurn, FakeProvider, Provider, ProviderError, ToolCall, ToolSpec
 from janett_ai.llm import (
     AnthropicChat,
@@ -535,3 +536,10 @@ def test_keep_warm_raises_a_refusal():
     chat = _ollama(lambda r: httpx.Response(503, json={"error": "GPU at 65C: too hot"}), model="ornith-1.5:9b")
     with pytest.raises(ProviderError, match="503"):
         chat.keep_warm()
+
+
+def test_default_observer_is_the_small_ornith_for_ollama_runs():
+    assert llm.default_observer("ollama:ornith-1.5:35b-32k") == "ollama:ornith-1.5:9b"
+    assert llm.default_observer("ollama:qwen3.6:latest") == "ollama:ornith-1.5:9b"
+    assert llm.default_observer("scripted:demo") == "scripted:demo"
+    assert llm.default_observer("anthropic:claude") == "anthropic:claude"

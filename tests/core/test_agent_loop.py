@@ -4,8 +4,10 @@ import httpx
 
 from janett_ai.core.agent.loop import (
     BAD_JSON_MESSAGE,
+    EMPTY_LIMIT,
     HISTORY_CHARS,
     MAX_STEPS,
+    NO_TOOL_CALLS,
     RELATED_LIMIT,
     SEARCH_RESULT_CHARS,
     START_MESSAGE,
@@ -335,3 +337,24 @@ def test_history_budget_follows_the_context_window():
     assert history_budget(Window(32768)) == 60000
     assert OllamaChat("ornith-1.5:35b-32k", "http://x").context_tokens == 32768
     assert OllamaChat("ornith-1.5:35b", "http://x").context_tokens == 8192
+
+
+def test_two_empty_turns_in_a_row_stop_the_run(ctx):
+    empty = ChatTurn(thinking="Long thoughts and no call.")
+    provider, _, result = run(ctx, [empty, empty, finish()])
+    assert result.status == "stopped"
+    assert result.error == NO_TOOL_CALLS == "The model stopped calling tools."
+    assert len(provider.calls) == EMPTY_LIMIT == 2
+    assert provider.calls[1][1][-1] == {"role": "user", "content": "Call a tool, or call finish to end the run."}
+
+
+def test_one_empty_turn_gets_a_reminder_and_the_run_goes_on(ctx):
+    empty = ChatTurn(thinking="Long thoughts and no call.")
+    _, _, result = run(ctx, [empty, call("capture_summary", {}), empty, finish()])
+    assert result.status == "done"
+
+
+def test_system_prompt_ends_with_the_style_skill(ctx):
+    assert not system_prompt(ctx).endswith("Write short sentences.")
+    ctx.style = "Write short sentences."
+    assert system_prompt(ctx).endswith("\n\nWrite short sentences.")

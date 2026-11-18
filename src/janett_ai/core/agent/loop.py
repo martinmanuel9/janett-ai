@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for, unreported_failures
+from janett_ai.core.agent.tools import AgentContext, call_tool, styled, tools_for, unreported_failures
 from janett_ai.core.provider import BAD_TOOL_CALL_TEXT, ChatProvider, ProviderError
 from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
@@ -17,6 +17,9 @@ MAX_STEPS = 25
 TIME_LIMIT_S = 300
 START_MESSAGE = "Start. Check the capture against the target requirement."
 NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
+# A turn with no tool call and no text gets one reminder; this many in a row stop the run (D84).
+EMPTY_LIMIT = 2
+NO_TOOL_CALLS = "The model stopped calling tools."
 BAD_JSON_MESSAGE = (
     "Your last tool call wasn't valid JSON, so it didn't run. Try again with one tool call, short strings, and no "
     "quotation marks inside a string."
@@ -82,10 +85,11 @@ def first_message(ctx: AgentContext) -> str:
 def system_prompt(ctx: AgentContext) -> str:
     req = ctx.requirement
     fields = "\n".join(f"- {name} ({info.type}): {info.description}" for name, info in fields_for(ctx.protocol).items())
-    return (
+    return styled(
         f"{PREAMBLE.format(protocol=PROTOCOL_NAMES[ctx.protocol])}\n\n{ctx.skill.body}\n\n"
         f"Target requirement {req.id}: {req.title}\n{req.text}\n\n"
-        f"Record fields:\n{fields}"
+        f"Record fields:\n{fields}",
+        ctx,
     )
 
 
@@ -199,6 +203,7 @@ def run_agent(
     messages: list[dict] = [{"role": "user", "content": start_message}]
     start = clock()
     budget = history_budget(provider)
+    empty = 0
 
     def stopped(reason: str) -> AgentResult:
         if ctx.findings is None and ctx.clauses:
@@ -224,6 +229,9 @@ def run_agent(
         step = {"text": turn.text, "thinking": turn.thinking, "tool_calls": calls}
         record("model", {**step, "trimmed": trimmed} if trimmed else step)
         messages.append({"role": "assistant", "content": turn.text, "tool_calls": calls})
+        empty = 0 if turn.tool_calls or turn.text.strip() else empty + 1
+        if empty >= EMPTY_LIMIT:
+            return stopped(NO_TOOL_CALLS)
         if not turn.tool_calls:
             nudge = BAD_JSON_MESSAGE if turn.text == BAD_TOOL_CALL_TEXT else NUDGE_MESSAGE
             messages.append({"role": "user", "content": nudge})

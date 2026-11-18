@@ -212,6 +212,7 @@ def test_manual_review_round_trip(store):
 def test_builtin_skills_seeded_approved(store):
     rows = store.skills()
     assert [(r["name"], r["version"], r["status"]) for r in rows] == [
+        ("concise-writing", 1, "approved"),
         ("header-identification", 1, "approved"),
         ("ipv6-header-check", 1, "approved"),
         ("unique-identification", 1, "approved"),
@@ -226,7 +227,12 @@ def test_skill_seed_adds_new_builtin_to_existing_db(make_store, pg_conninfo):
     with _connect(pg_conninfo, s) as conn:
         conn.execute("DELETE FROM skills WHERE name = 'unique-identification'")
     s = make_store(search_path=s.search_path)
-    assert [r["name"] for r in s.skills()] == ["header-identification", "ipv6-header-check", "unique-identification"]
+    assert [r["name"] for r in s.skills()] == [
+        "concise-writing",
+        "header-identification",
+        "ipv6-header-check",
+        "unique-identification",
+    ]
 
 
 def test_skill_seed_refreshes_builtin_version_1_and_keeps_its_status(make_store, pg_conninfo):
@@ -333,6 +339,35 @@ def test_agent_run_keeps_settings_and_step_roles(store):
     store.finish_agent_run(run_id, "done", [], "", None, 1.0)  # one run runs at a time
     default = store.agent_run(_agent_run(store, capture_id))
     assert (default["observer_budget"], default["rounds"], default["critic_model"]) == (8, 1, None)
+    assert (default["observer_model"], default["style_name"], default["style_version"]) == (None, None, None)
+
+
+def test_agent_run_keeps_its_observer_model_and_style(store):
+    capture_id = store.add_capture("c.pcap", b"x", None)
+    run_id = store.add_agent_run(
+        capture_id,
+        "UC1.4",
+        "header-identification",
+        1,
+        "ollama:big",
+        False,
+        observer_model="ollama:small",
+        style_name="concise-writing",
+        style_version=2,
+    )
+    run = store.agent_run(run_id)
+    assert (run["observer_model"], run["style_name"], run["style_version"]) == ("ollama:small", "concise-writing", 2)
+
+
+def test_approved_style_is_the_built_in_style_skill(store):
+    skill, version = store.approved_style()
+    assert (skill.name, skill.kind, version) == ("concise-writing", "style", 1)
+    assert store.approved_skill_for("UC1.4")[0].kind == "protocol"
+
+
+def test_no_approved_style_means_none(store):
+    store.set_skill_status("concise-writing", 1, "retired")
+    assert store.approved_style() is None
 
 
 def test_agent_runs_newest_first(store):

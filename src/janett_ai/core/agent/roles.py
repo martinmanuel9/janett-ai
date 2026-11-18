@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from janett_ai.core.agent.loop import PROTOCOL_NAMES, TIME_LIMIT_S, AgentResult, first_message, run_agent
 from janett_ai.core.agent.loop import _parse_arguments as parse_arguments
 from janett_ai.core.agent.preplan import pre_plan
-from janett_ai.core.agent.tools import AgentContext
+from janett_ai.core.agent.tools import AgentContext, fit_prose, styled
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.citations import ResolvedCitation, cite_chunk
 from janett_ai.core.provider import ChatProvider, ProviderError, ToolSpec
@@ -46,6 +46,9 @@ OBSERVER_FAILED = "The observer couldn't start:"
 DECISION_FAILED = "The controller's decision failed:"
 STOPPED = "stopped by the user"
 TIME_UP = "time limit reached"
+# Prose limits for the observer, critic, and controller (D86). Longer text is cut at a sentence end.
+EXPLANATION_CHARS = 300
+REASON_CHARS = 200
 
 Record = Callable[[str, dict, str, int], None]
 
@@ -112,7 +115,11 @@ OBSERVE = ToolSpec(
         "type": "object",
         "properties": {
             "assessment": {"type": "string", "enum": ["agree", "dispute"]},
-            "explanation": {"type": "string", "description": "One or two sentences."},
+            "explanation": {
+                "type": "string",
+                "maxLength": EXPLANATION_CHARS,
+                "description": f"One or two sentences, at most {EXPLANATION_CHARS} characters.",
+            },
             "citations": _CITATIONS,
             "fields": {
                 "type": "array",
@@ -130,7 +137,11 @@ CRITIQUE = ToolSpec(
         "type": "object",
         "properties": {
             "stance": {"type": "string", "enum": ["uphold", "challenge"]},
-            "reason": {"type": "string", "description": "One or two sentences."},
+            "reason": {
+                "type": "string",
+                "maxLength": REASON_CHARS,
+                "description": f"One or two sentences, at most {REASON_CHARS} characters.",
+            },
             "citations": _CITATIONS,
         },
         "required": ["stance", "reason"],
@@ -143,7 +154,11 @@ DECIDE = ToolSpec(
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["accept", "revise_rule", "rerun_observer", "stop"]},
-            "reason": {"type": "string", "description": "One or two sentences."},
+            "reason": {
+                "type": "string",
+                "maxLength": REASON_CHARS,
+                "description": f"One or two sentences, at most {REASON_CHARS} characters.",
+            },
         },
         "required": ["action", "reason"],
     },
@@ -202,45 +217,55 @@ def run_roles(
     stop_requested: Callable[[], bool] = lambda: False,
     think: bool = False,
     clock: Callable[[], float] = time.monotonic,
+    observer: ChatProvider | None = None,
 ) -> AgentResult:
     """Runs controller rounds, each followed by the observer, the critic, and the controller's decision.
 
     A round that runs the agent loop (the first, and each `revise_rule` round) starts with the pre-planning phase,
     whose brief joins the loop's start message. A round after the first starts with a `round` step that says why it
     runs. `record(kind, content, role, round)` stores each step. The findings come from the last controller loop that
-    called `finish`; observations never edit them.
+    called `finish`; observations never edit them. `observer` reviews packets; without it, the controller does (D84).
     """
     start = clock()
-    warmer = _Warmer(critic)
+    observer = observer or controller
+    warmer = _Warmer(critic, observer)
     try:
-        return _rounds(controller, critic, ctx, settings, record, stop_requested, think, clock, start)
+        return _rounds(controller, observer, critic, ctx, settings, record, stop_requested, think, clock, start)
     finally:
         warmer.stop()
 
 
 class _Warmer:
-    """Keeps a critic loaded for the whole run (D83).
+    """Keeps the critic and the observer loaded for the whole run (D83, D84).
 
-    A GPU gate won't load a model while the GPU is hot, and the controller heats it, so the critic loads at the start,
-    while the GPU is cooler, and gets a request that generates nothing every `KEEP_WARM_S` seconds, so the gate never
-    unloads it. Only a small-lane critic (`small_lane`) is kept loaded, since keeping a big one loaded would make the
-    gate swap big models. A failure is only logged: the critique then fails and says why.
+    A GPU gate won't load a model while the GPU is hot, and the controller heats it, so these models load at the start,
+    while the GPU is cooler, and get a request that generates nothing every `KEEP_WARM_S` seconds, so the gate never
+    unloads them. Only small-lane models (`small_lane`) are kept loaded, since keeping a big one loaded would make the
+    gate swap big models. Each model is warmed once, even when two roles share it. A failure is only logged: the
+    role's call then fails and says why.
     """
 
-    def __init__(self, critic: ChatProvider | None):
+    def __init__(self, *providers: ChatProvider | None):
         self._stopped = threading.Event()
-        warm = getattr(critic, "keep_warm", None)
+        warms: dict[str, Callable[[], None]] = {}
+        for provider in providers:
+            warm = getattr(provider, "keep_warm", None)
+            if callable(warm) and getattr(provider, "small_lane", False) is True:
+                warms.setdefault(getattr(provider, "name", str(id(provider))), warm)
         self._thread = None
-        if callable(warm) and getattr(critic, "small_lane", False) is True:
-            self._thread = threading.Thread(target=self._run, args=(warm,), name="critic-warmer", daemon=True)
+        if warms:
+            self._thread = threading.Thread(
+                target=self._run, args=(list(warms.values()),), name="model-warmer", daemon=True
+            )
             self._thread.start()
 
-    def _run(self, warm: Callable[[], None]) -> None:
+    def _run(self, warms: list[Callable[[], None]]) -> None:
         while True:
-            try:
-                warm()
-            except Exception as exc:  # noqa: BLE001 - a missed warm-up must never end the run
-                _log.warning("couldn't keep the critic loaded: %s", _describe(exc))
+            for warm in warms:
+                try:
+                    warm()
+                except Exception as exc:  # noqa: BLE001 - a missed warm-up must never end the run
+                    _log.warning("couldn't keep a model loaded: %s", _describe(exc))
             if self._stopped.wait(KEEP_WARM_S):
                 return
 
@@ -250,6 +275,7 @@ class _Warmer:
 
 def _rounds(
     controller: ChatProvider,
+    observer: ChatProvider,
     critic: ChatProvider | None,
     ctx: AgentContext,
     settings: RunSettings,
@@ -315,7 +341,7 @@ def _rounds(
             record("component_start", {"component": "bau"}, "observer", round_)
         try:
             observations, halt = _run_observer(
-                controller, critic, ctx, findings, packets, flagged, round_, record, halted, think
+                observer, critic, ctx, findings, packets, flagged, round_, record, halted, think
             )
         except Exception as exc:  # noqa: BLE001 - observations never cost the run its findings (D48)
             message = f"{OBSERVER_FAILED} {_describe(exc)}"
@@ -511,7 +537,7 @@ def _packet_prompt(ctx: AgentContext, target: _Target, rec: dict) -> str:
 def _observe(
     provider: ChatProvider, ctx: AgentContext, target: _Target, rec: dict, round_: int, think: bool, extra: str = ""
 ) -> Observation:
-    system = OBSERVER_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+    system = styled(OBSERVER_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol]), ctx)
     answer = _ask(provider, system, _packet_prompt(ctx, target, rec) + extra, OBSERVE, _observe_problem, think)
     base = {
         "round": round_,
@@ -525,7 +551,7 @@ def _observe(
     raw = answer.get("citations") or []
     citations = [cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw]
     fields = answer.get("fields") or []
-    assessment, explanation = answer["assessment"], answer.get("explanation", "")
+    assessment, explanation = answer["assessment"], fit_prose(answer.get("explanation", ""), EXPLANATION_CHARS)
     problem = _support_problem(target, rec, [c["chunk_id"] for c in raw], citations, fields)
     if problem is not None:
         assessment = "unsupported"
@@ -556,7 +582,7 @@ def _critique(
 ) -> Critique | str:
     """Asks the critic about `obs`. Returns why there's no critique when the critic gives no usable answer or fails."""
     try:
-        system = CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+        system = styled(CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol]), ctx)
         prompt = f"{_packet_prompt(ctx, target, rec)}\n\nThe observer's answer:\n{_summary(obs)}"
         reply = _ask(critic, system, prompt, CRITIQUE, _critique_problem, think)
         if isinstance(reply, str):
@@ -565,7 +591,7 @@ def _critique(
         raw = reply.get("citations") or []
         return Critique(
             stance=reply["stance"],
-            reason=reply["reason"],
+            reason=fit_prose(reply["reason"], REASON_CHARS),
             citations=[cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw],
         )
     except Exception as exc:  # noqa: BLE001 - a broken critique leaves the observation as it is
@@ -618,13 +644,13 @@ def _decide(
     observations: list[Observation],
     think: bool,
 ) -> Decision:
-    system = DECIDE_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
+    system = styled(DECIDE_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol]), ctx)
     reply = _ask(provider, system, _decision_prompt(round_, findings, observations), DECIDE, _decide_problem, think)
     if isinstance(reply, str):
         return Decision(round=round_, action="stop", reason=NO_DECISION, final=True)
     action = reply["action"]
     final = action in ("accept", "stop") or round_ >= MAX_ROUNDS
-    return Decision(round=round_, action=action, reason=reply["reason"], final=final)
+    return Decision(round=round_, action=action, reason=fit_prose(reply["reason"], REASON_CHARS), final=final)
 
 
 def _decision_prompt(round_: int, findings: list[Finding], observations: list[Observation]) -> str:

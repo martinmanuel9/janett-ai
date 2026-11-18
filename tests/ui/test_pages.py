@@ -1771,3 +1771,16 @@ def test_selecting_a_component_shows_its_details_card():
     # Clearing the selection takes the card away and brings back the hint.
     cleared = text_of(show(None))
     assert ai_views.PICK_COMPONENT in cleared and detail["what"] not in cleared
+
+
+def test_thinking_starts_off_even_after_a_run_that_used_it():
+    client = FakeClient(
+        captures=[], requirements=[REQUIREMENT], models=[{"id": "m", "label": "M", "default": True}], agent_runs=[]
+    )
+    options, _ = ai._options(client)
+    run = {"id": 9, "capture_id": 1, "requirement_id": "UC1.4", "model": "m", "think": True, "observer_budget": 8}
+    controls = ai._controls(options, run, [], running=False)
+    (think,) = [c for c in _find(controls, "Checklist") if c.id == "agent-think"]
+    assert think.value == []
+    assert ai.THINK_HINT == "Slower; can stall small models."
+    assert ai.THINK_HINT in text_of(controls)

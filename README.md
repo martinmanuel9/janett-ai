@@ -349,7 +349,8 @@ and score. No role changes them.
   verdict with a verified citation, and it takes at most 3 rounds.
 - The **observer** reviews the rules' verdicts packet by packet. For each
   packet, it agrees, disputes, or says it can't support an answer, and it
-  cites the spec. It never overrides a verdict.
+  cites the spec. It never overrides a verdict. An Ollama run's observer is
+  `ornith-1.5:9b`, which the GPU gate runs beside a big model.
 - The **Policy check** is optional. It is the critic. It upholds or challenges an observation, and
   cites the spec.
 
@@ -364,7 +365,16 @@ Set **Observer packets** to 0 to skip the observer. **Automatic** picks
 `ornith-1.5:9b` when the run's model is an Ornith 35B model, `qwen3.6:latest`
 for `ornith-1.5:9b`, and `ornith-1.5:35b-32k` for any other model. A GPU gate
 runs the 9B model beside a 35B model, so a run never waits for the gate to swap
-big models. A run stops after 900 seconds.
+big models. A run stops after 900 seconds. Planning stops after 300 seconds,
+or when the model returns two turns in a row with no text and no tool call.
+
+**Show thinking** starts off for every run. Thinking is slower, and a small
+model can spend whole turns on it without calling a tool.
+
+Every role writes in the style of the approved style skill, `concise-writing`
+by default. Prose has limits: 400 characters for a summary, 300 for an
+explanation, and 200 for a reason. Longer text is cut at a sentence end.
+Quotes are never cut.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
 decision. **Observer** shows one card for each reviewed packet, with the
@@ -570,7 +580,16 @@ model list.
 
 ## Skills
 
-The agent follows skills, which ship in `src/janett_ai/skills/`. The API seeds
+The agent follows skills, which ship in `src/janett_ai/skills/`. A skill has a
+`kind`:
+
+- A `protocol` skill, the default, briefs Planning on the requirements in its
+  `covers` list.
+- A `style` skill says how every role writes. It has no `covers`, `tools`, or
+  `rule_kinds`, and its body is at most 800 characters. Every role reads the
+  newest approved one. The built-in `concise-writing` skill distills the
+  [Google developer documentation style guide](https://developers.google.com/style).
+ The API seeds
 a built-in skill only when no version of that skill exists, so an existing
 database keeps its versions. To pick up updated built-in skills, do one of
 the following:

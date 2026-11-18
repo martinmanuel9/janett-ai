@@ -610,6 +610,33 @@ manual verdicts, naming, and the architecture view.
   critic can't check an observation, the observation keeps the reason, and its
   card shows **Policy check unavailable** with it, such as the gate's "too hot
   to load a model".
+- **D84. Small models, and runs that stop stalling (Q1–Q3, Q7).** A run with
+  thinking on stopped at the 300-second Planning limit after its model spent
+  10 turns in a row thinking, with no text and no tool call. A turn like that
+  now gets one reminder, and 2 in a row stop the run with "The model stopped
+  calling tools." **Show thinking** starts off for every run, even after a run
+  that used it, and says that it's slower and can stall small models.
+  `ornith-1.5:9b` observes every Ollama run, whatever model runs Planning: the
+  GPU gate runs it beside a big model, and its 8K window fits one packet's
+  review. It is kept loaded like the critic (D83), and warmed once when it is
+  the critic too. Planning stays on the chosen model, since it needs the 32K
+  window. Each run stores its `observer_model`. The time limits stay at 300
+  seconds for Planning and 900 for the run.
+- **D85. A style skill for every role (Q4, Q5).** A skill has a `kind`:
+  `protocol`, the default, briefs Planning on the requirements it covers;
+  `style` says how every role writes, and covers no requirements and offers no
+  tools. Its body is at most 800 characters, since every system prompt carries
+  it within the 9B model's 8K window. The built-in `concise-writing` skill
+  distills the Google developer documentation style guide. BAU, Planning, the
+  observer, the critic, and the controller all read the newest approved style
+  skill. It is versioned and approved on **Policies**, like any skill, and each
+  run stores its `style_name` and `style_version`.
+- **D86. Prose limits (Q6).** The tool schemas set a `maxLength` on prose: 400
+  characters for the `finish` summary, 300 for a finding's explanation and an
+  observation's explanation, and 200 for a critique's or a decision's reason.
+  Longer text is cut at the last sentence end that fits, or at a word with "…"
+  when no sentence fits. Quotes are never cut, because a citation must match its
+  passage exactly.
 
 ## Out of scope for v1
 

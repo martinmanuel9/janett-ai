@@ -41,6 +41,7 @@ def test_migrations_apply_once(db_schema):
         "0002_standard_requirements.sql",
         "0003_manual_verdicts.sql",
         "0004_step_components.sql",
+        "0005_run_observer_style.sql",
     ]
     assert apply_migrations(conninfo, search_path=path) == []
     with psycopg.connect(conninfo, options=f"-c search_path={path}") as conn:
@@ -50,6 +51,7 @@ def test_migrations_apply_once(db_schema):
         "0002_standard_requirements.sql",
         "0003_manual_verdicts.sql",
         "0004_step_components.sql",
+        "0005_run_observer_style.sql",
     ]
     assert len(rows[0][1]) == 64
 
@@ -92,6 +94,7 @@ def test_concurrent_migrations_apply_once(db_schema):
             "0002_standard_requirements.sql",
             "0003_manual_verdicts.sql",
             "0004_step_components.sql",
+            "0005_run_observer_style.sql",
         ],
     ]
 

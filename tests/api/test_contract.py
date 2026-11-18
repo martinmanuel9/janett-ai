@@ -60,7 +60,7 @@ def test_manual_review_payload_renders_in_the_ui(make):  # noqa: F811
 def test_skill_payloads_render_in_the_ui(make):  # noqa: F811
     client = make()
     rows = client.get("/skills").json()
-    assert rows and all(skills_views.covers_of(r) for r in rows)
+    assert rows and all(skills_views.covers_of(r) for r in rows if r["skill"].get("kind", "protocol") == "protocol")
     detail = client.get(f"/skills/{rows[0]['name']}/{rows[0]['version']}").json()
     assert detail["text"] and skills.action_buttons_disabled(detail["status"])
 

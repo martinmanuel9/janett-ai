@@ -756,6 +756,7 @@ def create_app(
         ctx: AgentContext,
         settings: RunSettings,
         think: bool,
+        observer: ChatProvider | None = None,
     ) -> None:
         stop = stop_events[run_id]
         start = time.monotonic()
@@ -769,6 +770,7 @@ def create_app(
                 record=lambda kind, content, role, round: store.add_agent_step(run_id, kind, content, role, round),
                 stop_requested=stop.is_set,
                 think=think,
+                observer=observer,
             )
         except Exception as exc:  # noqa: BLE001 - any crash must end the run, not leave it running
             _log.exception("agent run %s crashed", run_id)
@@ -807,6 +809,8 @@ def create_app(
         if found is None:
             raise HTTPException(422, f"No approved skill covers {req.id}.")
         skill, skill_version = found
+        styled = store.approved_style()
+        style, style_version = styled if styled else (None, None)
         offered = {m["id"] for m in models()}
         if body.model not in offered:
             raise HTTPException(422, f"Unknown model {body.model}.")
@@ -819,9 +823,12 @@ def create_app(
             critic_model = body.critic
         else:
             raise HTTPException(422, f"Unknown critic model {body.critic}.")
+        observer_model = llm.default_observer(body.model)
+        observer_model = observer_model if observer_model in offered else body.model
         try:
             provider = chat_provider(body.model)
             critic = None if critic_model is None else chat_provider(critic_model)
+            observer = provider if observer_model == body.model else chat_provider(observer_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         settings = RunSettings(observer_budget=body.observer_budget)
@@ -835,6 +842,7 @@ def create_app(
             skill=skill,
             protocol=capture["protocol"],
             embedder=embedder,
+            style=style.body if style else "",
         )
         with agent_lock:
             running = store.running_agent_run()
@@ -852,6 +860,9 @@ def create_app(
                     rounds=MAX_ROUNDS,
                     critic_model=critic_model,
                     tools=effective_tools(skill, ctx.protocol),
+                    observer_model=observer_model,
+                    style_name=style.name if style else None,
+                    style_version=style_version,
                 )
             except Conflict as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -859,7 +870,7 @@ def create_app(
         try:
             threading.Thread(
                 target=finish_agent,
-                args=(run_id, provider, critic, ctx, settings, body.think),
+                args=(run_id, provider, critic, ctx, settings, body.think, observer),
                 name=f"agent-run-{run_id}",
                 daemon=True,
             ).start()

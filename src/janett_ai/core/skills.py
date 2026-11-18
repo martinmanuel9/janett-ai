@@ -1,6 +1,7 @@
 """Skills: guidance that an agent reads before it analyzes a capture.
 
-A skill is a `SKILL.md` file: YAML frontmatter, then a Markdown body.
+A skill is a `SKILL.md` file: YAML frontmatter, then a Markdown body. A `protocol` skill briefs Planning on the
+requirements it covers. A `style` skill says how every role writes, and every role reads it (D85).
 """
 
 import re
@@ -25,17 +26,21 @@ AGENT_TOOLS: tuple[str, ...] = (
 # Tools that every run is offered, whatever its skill lists. They are read-only and never appear in a skill's `tools`.
 PLATFORM_TOOLS: tuple[str, ...] = ("search_requirements",)
 
+# A style skill joins every role's system prompt, so it stays short enough for an 8K context window (D85).
+STYLE_LIMIT = 800
+
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
 
 
 class Skill(BaseModel):
-    """A named set of guidance for the requirements it covers."""
+    """A named set of guidance. A `protocol` skill covers requirements; a `style` skill covers none."""
 
     name: str = Field(pattern=r"^[a-z0-9-]+$")
+    kind: Literal["protocol", "style"] = "protocol"
     description: str
-    covers: list[str] = Field(min_length=1)
-    tools: list[str]
-    rule_kinds: list[Literal["field", "cross_field", "uniqueness"]]
+    covers: list[str] = []
+    tools: list[str] = []
+    rule_kinds: list[Literal["field", "cross_field", "uniqueness"]] = []
     body: str
 
     @field_validator("covers")
@@ -59,6 +64,14 @@ class Skill(BaseModel):
 
     @model_validator(mode="after")
     def _has_finish(self) -> "Skill":
+        if self.kind == "style":
+            if self.covers or self.tools or self.rule_kinds:
+                raise ValueError("a style skill has no covers, tools, or rule_kinds")
+            if len(self.body) > STYLE_LIMIT:
+                raise ValueError(f"a style skill's body is at most {STYLE_LIMIT} characters, not {len(self.body)}")
+            return self
+        if not self.covers:
+            raise ValueError("covers must name at least one requirement")
         if "finish" not in self.tools:
             raise ValueError("tools must include 'finish'")
         if not {"propose_rule", "trial_run"} <= set(self.tools):
@@ -95,7 +108,13 @@ def _readable(exc: ValueError) -> str:
 def render_skill(skill: Skill) -> str:
     """Returns the `SKILL.md` text for `skill`; the inverse of `parse_skill`."""
     meta = skill.model_dump(exclude={"body"})
-    front = yaml.safe_dump(meta, sort_keys=False, default_flow_style=None, width=10_000).rstrip("\n")
+    if skill.kind == "protocol":
+        del meta["kind"]  # the default, so older skill texts stay unchanged
+    else:
+        meta = {k: v for k, v in meta.items() if v != []}
+    # Block style for the keys, flow style for the lists. A style skill has no lists, so it needs block style forced.
+    flow = None if skill.kind == "protocol" else False
+    front = yaml.safe_dump(meta, sort_keys=False, default_flow_style=flow, width=10_000).rstrip("\n")
     return f"---\n{front}\n---\n{skill.body}\n"
 
 

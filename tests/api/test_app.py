@@ -900,6 +900,7 @@ def test_list_and_read_skills(make):
     client = make()
     rows = client.get("/skills").json()
     assert [(r["name"], r["version"], r["status"]) for r in rows] == [
+        ("concise-writing", 1, "approved"),
         ("header-identification", 1, "approved"),
         ("ipv6-header-check", 1, "approved"),
         ("unique-identification", 1, "approved"),
@@ -981,6 +982,8 @@ def test_agent_run_done_and_scored(make):
     assert [(p["id"], p["status"]) for p in run["proposed"]] == [("AI-uc14-len", "draft")]
     assert run["seconds"] >= 0
     assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")
+    # A non-Ollama run observes with its own model, and every role reads the built-in style skill (D84, D85).
+    assert (run["observer_model"], run["style_name"], run["style_version"]) == ("fake:m", "concise-writing", 1)
     assert [x["id"] for x in client.get(f"/captures/{capture_id}/agent-runs").json()] == [run["id"]]
     (listed,) = client.get("/agent-runs").json()
     assert listed["id"] == run["id"] and listed["status"] == "done" and "steps" not in listed
