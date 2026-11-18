@@ -6,6 +6,7 @@ from janett_ai.core.agent.loop import (
     HISTORY_CHARS,
     MAX_STEPS,
     RELATED_LIMIT,
+    SEARCH_RESULT_CHARS,
     START_MESSAGE,
     TEXT_CHARS,
     TIME_LIMIT_S,
@@ -254,6 +255,14 @@ def test_tool_content_cuts_long_results_with_a_note():
     cut = json.loads(tool_content({"matched": 90, "rows": [{"index": i, "text": "x" * 900} for i in range(50)]}))
     assert len(json.dumps(cut)) <= TOOL_RESULT_CHARS
     assert cut["matched"] == 90 and cut["rows"][0]["index"] == 0 and "cut" in cut
+
+
+def test_search_results_lose_whole_passages_not_text():
+    passages = [{"chunk_id": f"p{i}#1", "text": "word " * 150} for i in range(5)]
+    cut = json.loads(tool_content({"passages": passages}, "search_spec"))
+    assert len(json.dumps(cut)) <= SEARCH_RESULT_CHARS == 3000
+    assert 1 <= len(cut["passages"]) < 5
+    assert all(p["text"] == "word " * 150 for p in cut["passages"])
 
 
 def test_fit_history_under_budget_changes_nothing():

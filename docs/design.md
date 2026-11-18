@@ -553,14 +553,16 @@ manual verdicts, naming, and the architecture view.
 - **D79. The context budget (Q39).** Ornith 35B's window is 8,192 tokens,
   and Ollama silently drops the oldest messages when a run outgrows it, which
   lost the brief and its clause checklist. The loop now keeps the start
-  message whole and holds the rest of the history to 8,000 characters: each
-  tool result is cut to 1,500 characters as valid JSON with a `cut` note (its
-  texts end at a word boundary, so a quote stays exact), and when the history is
-  over budget the oldest large results become a one-line stub, then the
-  oldest assistant texts are cut to 300 characters. The latest two results,
-  and the short ones that hold rule IDs and trial outcomes, stay whole. A
-  model step records how many messages it trimmed. Calibrating a 32K model
-  through the GPU gate comes later and needs a maintenance window.
+  message whole and holds the rest of the history to 8,000 characters. Each
+  tool result stays valid JSON within 1,500 characters, or 3,000 for the
+  search tools, with a `cut` note: lists lose whole items first, so every
+  passage shown stays whole and quotable, and only then are texts cut at a
+  word boundary. When the history is over budget, the oldest large results
+  become a one-line stub, then the oldest assistant texts are cut to 300
+  characters. The latest two results, and the short ones that hold rule IDs
+  and trial outcomes, stay whole. A model step records how many messages it
+  trimmed. Calibrating a 32K model through the GPU gate comes later and needs
+  a maintenance window.
 
 ## Out of scope for v1
 

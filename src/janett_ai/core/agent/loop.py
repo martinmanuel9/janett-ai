@@ -25,6 +25,9 @@ BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
 # which leaves about 1,000 tokens for the reply.
 HISTORY_CHARS = 8000
 TOOL_RESULT_CHARS = 1500
+# Search results hold passages to quote, so they get more room and lose whole passages rather than text.
+SEARCH_RESULT_CHARS = 3000
+SEARCH_TOOLS = ("search_spec", "search_requirements")
 KEEP_RECENT = 2  # the latest tool results always stay whole
 SMALL_RESULT = 300  # results this short (rule IDs, trial outcomes) carry the run's state and are never trimmed
 TEXT_CHARS = 300
@@ -81,8 +84,8 @@ def _size(message: dict) -> int:
     return len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
 
 
-def _shrink(value: object, strings: int, items: int) -> object:
-    if isinstance(value, str):
+def _shrink(value: object, strings: int | None, items: int) -> object:
+    if isinstance(value, str) and strings is not None:
         # Cut at a word boundary without an ellipsis, so any quote taken from the cut text is still exact.
         return value if len(value) <= strings else value[:strings].rsplit(" ", 1)[0]
     if isinstance(value, list):
@@ -92,19 +95,25 @@ def _shrink(value: object, strings: int, items: int) -> object:
     return value
 
 
-def tool_content(result: dict) -> str:
-    """Returns a tool result as the JSON the model sees, within `TOOL_RESULT_CHARS` when it can be shortened.
+# Lists lose items first, with every text whole; only then are texts cut.
+_STEPS = ((None, 20), (None, 10), (None, 5), (None, 3), (None, 2), (None, 1), (600, 1), (300, 1), (120, 1))
 
-    A longer result keeps its keys: its strings and lists are cut, each step shorter, until it fits, and a `cut`
-    key says so. The JSON stays valid, and a cut string ends at a word boundary, so a quote from it stays exact.
+
+def tool_content(result: dict, name: str = "") -> str:
+    """Returns a tool result as the JSON the model sees, within its limit when it can be shortened.
+
+    The limit is `SEARCH_RESULT_CHARS` for the search tools and `TOOL_RESULT_CHARS` for the others. A longer result
+    keeps its keys and loses list items, then text, until it fits, and a `cut` key says so. Cutting whole items
+    first keeps each passage quotable. The JSON stays valid, and a cut text ends at a word boundary.
     """
+    limit = SEARCH_RESULT_CHARS if name in SEARCH_TOOLS else TOOL_RESULT_CHARS
     text = json.dumps(result)
-    if len(text) <= TOOL_RESULT_CHARS:
+    if len(text) <= limit:
         return text
-    note = {"cut": f"Shortened to fit {TOOL_RESULT_CHARS} characters; long texts and lists are cut."}
-    for strings, items in ((600, 20), (400, 10), (300, 5), (200, 3), (120, 2), (80, 1)):
+    note = {"cut": f"Shortened to fit {limit} characters: later items, or the ends of long texts, are left out."}
+    for strings, items in _STEPS:
         shorter = json.dumps({**_shrink(result, strings, items), **note})
-        if len(shorter) <= TOOL_RESULT_CHARS:
+        if len(shorter) <= limit:
             return shorter
     return shorter
 
@@ -203,7 +212,9 @@ def run_agent(
                 record("component_end", {"component": "execution"})
             if c.name == "propose_rule":
                 record("policy_check", _policy_check(result))
-            messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": tool_content(result)})
+            messages.append(
+                {"role": "tool", "tool_call_id": c.id, "name": c.name, "content": tool_content(result, c.name)}
+            )
         if ctx.findings is not None:
             return AgentResult(status="done", findings=ctx.findings, summary=ctx.summary)
     return stopped(f"step limit reached ({max_steps} steps)")
