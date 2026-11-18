@@ -1,6 +1,7 @@
 """The observer and controller roles and citations in the browser: the lanes, the citation panel, and the Rules page."""
 
 import re
+import time
 
 import httpx
 from playwright.sync_api import expect
@@ -26,7 +27,13 @@ def test_ipv6_run_shows_both_lanes_and_citations(page, api_url):
     expect(timeline.get_by_text("Round 1", exact=True)).to_be_visible()
     expect(timeline.get_by_text("Decision: Accept", exact=True)).to_be_visible()
 
-    cards = page.locator("#ai-observer .rounded-lg")
+    # The observer's brief comes first, above the controller lane, as the architecture draws it (D87).
+    brief = page.locator("#ai-observer .observer-brief")
+    expect(brief.get_by_text("BAU stated what it expects to see")).to_be_visible()
+    expect(timeline.get_by_text("BAU stated what it expects to see")).to_have_count(0)
+    assert page.locator("#ai-observer").bounding_box()["y"] < timeline.bounding_box()["y"]
+
+    cards = page.locator("#ai-observer .observer-card")
     expect(cards.first).to_be_visible(timeout=10_000)
     assert cards.count() >= 1
 
@@ -65,7 +72,12 @@ def test_dis_run_without_real_spec_still_finishes(page, api_url):
     _run_scripted_agent(page, api_url, "UC1.4")
     expect(page.locator("#ai-timeline").get_by_text("Round 1", exact=True)).to_be_visible()
     run_id = page.url.rstrip("/").rsplit("/", 1)[-1]
+    # "Finished" is Planning's last step; the observer and the decision still follow, so wait for the run to end.
+    deadline = time.monotonic() + 30
     run = httpx.get(f"{api_url}/agent-runs/{run_id}", headers={"X-API-Key": API_KEY}).json()
+    while run["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        run = httpx.get(f"{api_url}/agent-runs/{run_id}", headers={"X-API-Key": API_KEY}).json()
     assert run["status"] == "done"
 
 
@@ -94,7 +106,10 @@ def test_run_draws_on_the_architecture_and_filters_the_timeline(page, api_url):
     expect(rag).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#ai-component .component-card")).to_contain_text("RAG Knowledge")
     expect(timeline.get_by_text("Finished with 1 finding")).to_have_count(0)
-    expect(timeline.get_by_text(re.compile("^RAG Knowledge retrieved"))).to_be_visible()
+    # The controller lane keeps Planning's own searches; RAG Knowledge's brief is in the observer lane (D87).
+    expect(page.locator("#ai-timeline-empty")).to_contain_text("Its brief is in the Observer lane.")
+    expect(timeline.get_by_text(re.compile("^RAG Knowledge retrieved"))).to_have_count(0)
+    expect(page.locator("#ai-observer").get_by_text(re.compile("^RAG Knowledge retrieved"))).to_be_visible()
     rag.click()
     expect(rag).to_have_attribute("aria-pressed", "false")
     expect(page.locator("#ai-component .component-card")).to_have_count(0)

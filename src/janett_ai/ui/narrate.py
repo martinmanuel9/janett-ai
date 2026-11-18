@@ -405,13 +405,44 @@ def narrate_step(step: dict) -> dict:
 _CONTROLLER_KINDS = ("model", "tool", "error", "evidence", "expectation", "component_error")
 
 
+_BRIEF_COMPONENTS = ("monitoring", "rag", "bau")
+
+
+def _split_steps(run: dict) -> tuple[list[dict], list[dict]]:
+    """Splits the controller-role steps into the observer's brief and the controller's own steps (D87).
+
+    The brief is what Monitoring, RAG Knowledge, and BAU write before a round's plan: each step of theirs that comes
+    before the round's first model turn. The lane comes from the step itself, not its stored role, so runs recorded
+    before D87 split the same way. Planning's own searches come after its first turn, so they stay with the controller.
+    """
+    brief: list[dict] = []
+    own: list[dict] = []
+    planning: set[int] = set()
+    for s in run.get("steps") or []:
+        if s.get("role", "controller") != "controller" or s["kind"] not in _CONTROLLER_KINDS:
+            continue
+        round_ = s.get("round", 1)
+        if s["kind"] == "model":
+            planning.add(round_)
+        if round_ not in planning and step_component(s) in _BRIEF_COMPONENTS:
+            brief.append(s)
+        else:
+            own.append(s)
+    return brief, own
+
+
 def _controller_steps(run: dict) -> list[dict]:
-    """The steps of the controller's tool loop. Observer steps and decisions have their own lanes."""
-    return [
-        s
-        for s in run.get("steps") or []
-        if s.get("role", "controller") == "controller" and s["kind"] in _CONTROLLER_KINDS
-    ]
+    """The steps of the controller's tool loop. The observer's brief, observations, and decisions are elsewhere."""
+    return _split_steps(run)[1]
+
+
+def narrate_brief(run: dict) -> dict[int, list[dict]]:
+    """Narrates the observer's brief for each round: Monitoring's summary, RAG Knowledge's evidence, and BAU's
+    expectation, in order (D87)."""
+    rounds: dict[int, list[dict]] = {}
+    for s in _split_steps(run)[0]:
+        rounds.setdefault(s.get("round", 1), []).append(narrate_step(s))
+    return rounds
 
 
 def narrate_run(run: dict) -> list[dict]:

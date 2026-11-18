@@ -376,10 +376,18 @@ by default. Prose has limits: 400 characters for a summary, 300 for an
 explanation, and 200 for a reason. Longer text is cut at a sentence end.
 Quotes are never cut.
 
-The page shows two lanes. **Controller** shows each round, its steps, and its
-decision. **Observer** shows one card for each reviewed packet, with the
-rule's verdict, the observer's words, and the Policy check's reply. The model's own
-words are labeled.
+The page shows two lanes, in the order the run works:
+
+- **Observer** comes first. For each round, **Before the plan** shows the
+  brief: Monitoring's capture summary, RAG Knowledge's passages, and BAU's
+  clauses and expectation. **Packet reviews** then shows one card for each
+  reviewed packet, with the rule's verdict, the observer's words, and the Policy
+  check's reply.
+- **Controller** shows each round's Planning, Policies, and Execution steps,
+  and its decision. Searches that Planning makes itself stay here, labeled
+  Monitoring or RAG Knowledge.
+
+The model's own words are labeled.
 
 ### Citations
 

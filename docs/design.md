@@ -637,6 +637,16 @@ manual verdicts, naming, and the architecture view.
   Longer text is cut at the last sentence end that fits, or at a word with "…"
   when no sentence fits. Quotes are never cut, because a citation must match its
   passage exactly.
+- **D87. The lanes follow the architecture.** The canvas groups Monitoring,
+  RAG Knowledge, and BAU as the observer, and Planning, Policies, and Execution
+  as the controller, but the page showed the pre-planning brief in the
+  controller lane, so the observer's first analysis read as the controller's.
+  The **Observer** lane now comes first. For each round, it shows the brief
+  (each Monitoring, RAG Knowledge, or BAU step before the round's first model
+  turn), then the packet reviews. The **Controller** lane keeps Planning's own
+  turns and searches, Policies, Execution, and the decisions. The lane comes
+  from the step, not its stored role, so earlier runs split the same way. The
+  stored roles don't change.
 
 ## Out of scope for v1
 

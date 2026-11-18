@@ -31,6 +31,9 @@ PICK_COMPONENT = "Select a component on the canvas to see what it does and show 
 PICK_FINDING = "Select a finding to see why the agent reported it."
 NO_OBSERVATIONS_YET = "No observations yet. Each appears as the observer reviews a packet."
 NO_OBSERVATIONS = "The observer reviewed no packets in this run."
+NO_ROUND_OBSERVATIONS = "The observer reviewed no packets in this round."
+BRIEF_HEADING = "Before the plan"
+REVIEW_HEADING = "Packet reviews"
 WAITING = "Findings appear when the run finishes."
 NOT_SCORED = "Scores appear when the run finishes."
 
@@ -186,9 +189,14 @@ def _timeline_note(run: dict | None, steps: list[dict], component: str | None) -
     if component in COMPONENT_LABELS and run is not None:
         label = COMPONENT_LABELS[component]
         if not steps:
-            where = " Its reviews are in the Observer lane." if component == "bau" else ""
+            where = " Its brief is in the Observer lane." if component in ("monitoring", "rag", "bau") else ""
             return empty_note(
                 f"The controller lane has no {label} steps.{where} Select {label} again to show every step."
+            )
+        if component in ("monitoring", "rag", "bau"):
+            return empty_note(
+                f"Showing only Planning's own {label} steps. Its brief is in the Observer lane."
+                f" Select {label} again to show every step."
             )
         return empty_note(f"Showing only the {label} steps. Select {label} again to show every step.")
     if steps:
@@ -624,20 +632,35 @@ def _observer_card(obs: dict, capture_id: int) -> html.Div:
                 else []
             ),
         ],
-        className="flex flex-col gap-2 rounded-lg border border-line bg-raised/40 px-3.5 py-3",
+        className="observer-card flex flex-col gap-2 rounded-lg border border-line bg-raised/40 px-3.5 py-3",
     )
 
 
 def observer_lane(run: dict | None, capture_id: int) -> html.Div:
-    """Shows one card for each observation: the packet, what the rule said, the observer's assessment, and its words."""
+    """Shows the observer's work round by round (D87): the brief that Monitoring, RAG Knowledge, and BAU write before
+    the plan, then one card for each packet the observer reviewed after Execution."""
     observations = (run or {}).get("observations") or []
-    if not observations:
+    brief = narrate.narrate_brief(run) if run else {}
+    if not observations and not brief:
         done = run is not None and run["status"] != "running"
         return empty_note(NO_OBSERVATIONS if done else NO_OBSERVATIONS_YET)
-    return html.Div(
-        [_observer_card(o, capture_id) for o in observations],
-        className="flex max-h-[40rem] flex-col gap-2 overflow-y-auto",
-    )
+    done = run is not None and run["status"] != "running"
+    rounds = sorted(set(brief) | {o.get("round", 1) for o in observations})
+    parts: list = []
+    for number in rounds:
+        reviewed = [o for o in observations if o.get("round", 1) == number]
+        parts.append(html.H3(f"Round {number}", className="text-sm font-semibold text-fg"))
+        if brief.get(number):
+            parts.append(html.Span(BRIEF_HEADING, className="text-xs font-semibold text-muted"))
+            cards = [{**c, "key": f"{run['id']}:brief:{c['key']}"} for c in brief[number]]
+            parts.append(StepTimeline(steps=cards, open_keys=[], className="observer-brief"))
+        parts.append(html.Span(REVIEW_HEADING, className="text-xs font-semibold text-muted"))
+        if reviewed:
+            parts += [_observer_card(o, capture_id) for o in reviewed]
+        else:
+            last = number == rounds[-1]
+            parts.append(empty_note(NO_OBSERVATIONS_YET if last and not done else NO_ROUND_OBSERVATIONS))
+    return html.Div(parts, className="flex max-h-[48rem] flex-col gap-2 overflow-y-auto")
 
 
 def controller_lane(run: dict | None, component: str | None = None) -> list[dict]:
@@ -681,6 +704,15 @@ def run_state(
     }
 
 
+OBSERVER_DESCRIPTION = (
+    "Monitoring, RAG Knowledge, and BAU. Before each round's plan, it summarizes the capture, retrieves passages,"
+    " and states what it expects. After Execution, it reviews packets against the rules' verdicts."
+)
+CONTROLLER_DESCRIPTION = (
+    "Planning, Policies, and Execution. It proposes rules, trial-runs them, and decides after each round."
+)
+
+
 def run_view(state: dict) -> html.Div:
     """Lays out the canvas, the timeline, and the findings column for a `run_state`."""
     canvas = _section(
@@ -701,8 +733,7 @@ def run_view(state: dict) -> html.Div:
     )
     timeline = _section(
         "Controller",
-        "Planning, Policies, and Execution. The controller proposes rules in rounds, and decides after each one."
-        " Each card is one step, in order."
+        CONTROLLER_DESCRIPTION + " Each card is one step, in order."
         " Headlines come from fixed templates; the model's own words are labeled.",
         [
             html.Div(component_card(None), id="ai-component", className="mb-3"),
@@ -712,8 +743,7 @@ def run_view(state: dict) -> html.Div:
     )
     observer = _section(
         "Observer",
-        "Monitoring, RAG Knowledge, and Behavioral Analysis Unit (BAU). The observer reviews the rules' verdicts,"
-        " packet by packet. It never changes a verdict, a finding, or a score.",
+        OBSERVER_DESCRIPTION + " It never changes a verdict, a finding, or a score.",
         state["observer"],
         "ai-observer",
     )
@@ -740,7 +770,7 @@ def run_view(state: dict) -> html.Div:
         [
             canvas,
             html.Div(
-                [html.Div([timeline, observer], className="flex min-w-0 flex-col gap-6"), side],
+                [html.Div([observer, timeline], className="flex min-w-0 flex-col gap-6"), side],
                 className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]",
             ),
         ],

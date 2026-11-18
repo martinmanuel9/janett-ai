@@ -103,7 +103,7 @@ def test_no_ui_copy_says_ai_analysis():
 def test_run_page_uses_the_diagram_names():
     text = text_of(ai_views.run_view(ai_views.run_state(_run(), [REQUIREMENT])))
     assert "Planning, Policies, and Execution" in text
-    assert "Monitoring, RAG Knowledge, and Behavioral Analysis Unit (BAU)" in text
+    assert "Monitoring, RAG Knowledge, and BAU. Before each round's plan" in text
     assert "AI analysis" not in text
 
 
@@ -211,9 +211,9 @@ FILTER_STEPS = [
 def test_selecting_a_component_filters_the_timeline():
     run = _run(steps=FILTER_STEPS)
     every = ai_views.run_state(run, [REQUIREMENT])
-    assert len(every["steps"]) == 4
+    assert len(every["steps"]) == 3  # the round header, and steps 2 and 3; step 1 is the observer's brief
     rag = ai_views.run_state(run, [REQUIREMENT], component="rag")
-    assert [s["key"] for s in rag["steps"]] == ["4:round-1", "4:1", "4:3"]
+    assert [s["key"] for s in rag["steps"]] == ["4:round-1", "4:3"]
     assert "RAG Knowledge" in text_of(rag["timeline_empty"])
     none = ai_views.run_state(run, [REQUIREMENT], component="execution")
     assert none["steps"] == [] and "Execution" in text_of(none["timeline_empty"])
@@ -225,10 +225,10 @@ def test_show_run_filters_by_the_selected_component():
     assert {"id": "ai-canvas", "property": "selected"} in app.callback_map[key]["inputs"]
     show_run = app.callback_map[key]["callback"].__wrapped__
     out = show_run(4, 0, 0, None, 0, "rag", [REQUIREMENT], None)
-    assert [s["key"] for s in out[0]] == ["4:round-1", "4:1", "4:3"]
+    assert [s["key"] for s in out[0]] == ["4:round-1", "4:3"]
     # Selecting the component again clears `selected`, which shows every step.
     out = show_run(4, 0, 0, None, 0, None, [REQUIREMENT], None)
-    assert len(out[0]) == 4
+    assert len(out[0]) == 3
 
 
 def test_ai_page_renders_real_payload(make):  # noqa: F811
@@ -238,7 +238,7 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
     assert run["status"] == "done", run
     requirements = client.get("/requirements").json()
     body = ai_views.run_view(ai_views.run_state(run, requirements))
-    (timeline,) = _find(body, "StepTimeline")
+    (timeline,) = [t for t in _find(body, "StepTimeline") if getattr(t, "id", None) == "ai-timeline"]
     controller = [s for s in run["steps"] if s["kind"] in ("model", "tool", "error")]
     # Each round adds a header and, when the controller decided, a decision card.
     assert len(timeline.steps) > len(controller)
@@ -1784,3 +1784,42 @@ def test_thinking_starts_off_even_after_a_run_that_used_it():
     assert think.value == []
     assert ai.THINK_HINT == "Slower; can stall small models."
     assert ai.THINK_HINT in text_of(controls)
+
+
+def test_the_observer_lane_comes_first_with_the_brief_then_the_reviews(make):  # noqa: F811
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
+    capture_id = _generate(client, faults=["bad_length"])["id"]
+    run = _wait_agent(client, _start_agent(client, capture_id, observer_budget=0).json()["id"])
+    body = ai_views.run_view(ai_views.run_state(run, client.get("/requirements").json()))
+    text = text_of(body)
+    assert text.index('"Observer"') < text.index('"Controller"')
+    (brief,) = [t for t in _find(body, "StepTimeline") if getattr(t, "className", None) == "observer-brief"]
+    headlines = [c["headline"] for c in brief.steps]
+    assert headlines[-1] == "BAU stated what it expects to see"
+    assert all(c["key"].startswith(f"{run['id']}:brief:") for c in brief.steps)
+    lane = text_of(ai_views.observer_lane(run, capture_id))
+    for words in ("Round 1", ai_views.BRIEF_HEADING, ai_views.REVIEW_HEADING, ai_views.NO_ROUND_OBSERVATIONS):
+        assert words in lane
+    assert ai_views.OBSERVER_DESCRIPTION.startswith("Monitoring, RAG Knowledge, and BAU.")
+    assert ai_views.CONTROLLER_DESCRIPTION.startswith("Planning, Policies, and Execution.")
+
+
+def test_a_run_recorded_before_the_split_moves_its_brief_too():
+    steps = [
+        _component_step(1, "evidence", "rag", {"items": []}),
+        _component_step(2, "expectation", "bau", {"text": "x", "clauses": []}),
+        _component_step(3, "model", "planning", {"tool_calls": []}),
+        {**_component_step(4, "evidence", "rag", {"items": []}), "round": 2},
+        {**_component_step(5, "model", "planning", {"tool_calls": []}), "round": 2},
+        {
+            **_component_step(6, "tool", "monitoring", {"name": "query_packets", "arguments": {}, "result": {}}),
+            "round": 2,
+        },
+    ]
+    run = _run(steps=steps)
+    assert {n: [c["key"] for c in cards] for n, cards in narrate.narrate_brief(run).items()} == {
+        1: ["1", "2"],
+        2: ["4"],
+    }
+    keys = [s["key"] for s in ai_views.run_state(run, [REQUIREMENT])["steps"]]
+    assert keys == ["4:round-1", "4:3", "4:round-2", "4:5", "4:6"]

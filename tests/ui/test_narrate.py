@@ -214,10 +214,14 @@ def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
     run = _real_run(make(chat=FakeChatProvider([expect(), *happy_turns()])))
     steps = narrate.narrate_run(run)
     lane = ("model", "tool", "error", "evidence", "expectation", "component_error")
-    controller = [s for s in run["steps"] if s["kind"] in lane]
+    first_model = min(s["step"] for s in run["steps"] if s["kind"] == "model")
+    controller = [s for s in run["steps"] if s["kind"] in lane and s["step"] >= first_model]
     assert [s["key"] for s in steps] == [str(s["step"]) for s in controller]
     headlines = [s["headline"] for s in steps]
-    assert "BAU stated what it expects to see" in headlines
+    # BAU's expectation is part of the observer's brief, not the controller lane (D87).
+    assert "BAU stated what it expects to see" not in headlines
+    (brief,) = narrate.narrate_brief(run).values()
+    assert "BAU stated what it expects to see" in [c["headline"] for c in brief]
     assert "Proposed rule AI-uc14-len: Length matches" in headlines
     assert any(h.startswith("Tested AI-uc14-len: it failed on") for h in headlines)
     assert "Finished with 1 finding" in headlines
@@ -321,8 +325,9 @@ def test_narrate_controller_filters_by_component():
             _step(3, "tool", "rag", {"name": "search_spec", "arguments": {"query": "x"}, "result": {}}),
         ]
     }
+    # Step 1 comes before the round's first model turn, so it's the observer's brief (D87).
     cards = narrate.narrate_controller(run, component="rag")
-    assert [c["key"] for c in cards] == ["round-1", "1", "3"]
+    assert [c["key"] for c in cards] == ["round-1", "3"]
     assert narrate.narrate_controller(run, component="execution") == []
 
 
