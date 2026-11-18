@@ -8,7 +8,14 @@ import psycopg
 import psycopg_pool
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-__all__ = ["DatabaseConfigError", "connect_with_retry", "conninfo_from_env", "open_pool", "redact"]
+__all__ = [
+    "DatabaseConfigError",
+    "connect_with_retry",
+    "conninfo_from_env",
+    "open_pool",
+    "redact",
+    "session_options",
+]
 
 
 class DatabaseConfigError(Exception):
@@ -43,14 +50,29 @@ def redact(conninfo: str) -> str:
     return make_conninfo(**{**parts, "password": "***"})
 
 
+def session_options(conninfo: str, search_path: str | None = None) -> str:
+    """Returns the `options` a janett-ai connection to `conninfo` sets: exact float output, then the options that
+    `conninfo` already names, then `search_path` when given.
+
+    The Supabase image sets `extra_float_digits = 0`, which rounds float output to 15 significant digits. Any value
+    above 0 gives the shortest text that reads back as the same float.
+    """
+    parts = ["-c extra_float_digits=1"]
+    if existing := conninfo_to_dict(conninfo).get("options"):
+        parts.append(existing)
+    if search_path:
+        parts.append(f"-c search_path={search_path}")
+    return " ".join(parts)
+
+
 def open_pool(
     conninfo: str, *, search_path: str | None = None, min_size: int = 1, max_size: int = 8
 ) -> psycopg_pool.ConnectionPool:
     """Opens a connection pool, waiting until it holds `min_size` connections.
 
-    With `search_path`, every connection sets it at connect time.
+    Every connection sets `session_options(conninfo, search_path)` at connect time.
     """
-    kwargs = {"options": f"-c search_path={search_path}"} if search_path else {}
+    kwargs = {"options": session_options(conninfo, search_path)}
     pool = psycopg_pool.ConnectionPool(conninfo, kwargs=kwargs, min_size=min_size, max_size=max_size, open=False)
     pool.open(wait=True)
     return pool

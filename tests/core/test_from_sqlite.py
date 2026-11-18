@@ -99,7 +99,7 @@ def _fill(conn: sqlite3.Connection) -> None:
         "INSERT INTO agent_runs (id, capture_id, requirement_id, skill_name, skill_version, model, think, status, "
         "findings, summary, error, created, finished, seconds, observer_budget, rounds, critic_model) "
         "VALUES (11, 3, 'UC1.4', 'header-identification', 1, 'm1', 1, 'done', ?, 'Found one.', NULL, "
-        "'2026-05-01 13:00:00', '2026-05-01 13:01:30', 90.5, 12, 2, 'critic-m')",
+        "'2026-05-01 13:00:00', '2026-05-01 13:01:30', 104.81253620702773, 12, 2, 'critic-m')",
         (json.dumps([{"requirement": "UC1.4", "packets": [2], "note": "n"}]),),
     )
     conn.executemany(
@@ -169,7 +169,7 @@ def test_copies_every_table_and_keeps_ids(make_store, tmp_path, pg_conninfo):
     agent = store.agent_run(11)
     assert (agent["think"], agent["seconds"], agent["finished"], agent["rounds"], agent["critic_model"]) == (
         True,
-        90.5,
+        104.81253620702773,  # 17 significant digits: the Supabase image rounds float output to 15 by default
         "2026-05-01 13:01:30",
         2,
         "critic-m",

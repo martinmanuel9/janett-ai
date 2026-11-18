@@ -133,3 +133,12 @@ def test_connect_with_retry_does_not_hide_other_errors():
 
     with pytest.raises(MigrationError):
         connect_with_retry(connect, timeout=60, interval=2, sleep=lambda _s: None)
+
+
+def test_session_options_ask_for_exact_floats_and_keep_the_conninfos_options():
+    from janett_ai.core.db import session_options
+
+    assert session_options("host=db") == "-c extra_float_digits=1"
+    assert session_options("host=db options='-c work_mem=8MB'", "s1,extensions") == (
+        "-c extra_float_digits=1 -c work_mem=8MB -c search_path=s1,extensions"
+    )

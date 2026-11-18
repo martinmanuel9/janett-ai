@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from janett_ai.core.agent.components import component_for
 from janett_ai.core.chunks import Chunk
-from janett_ai.core.db import open_pool
+from janett_ai.core.db import open_pool, session_options
 from janett_ai.core.db.backfill import backfill_manual_verdicts, backfill_step_components
 from janett_ai.core.db.migrate import apply_migrations
 from janett_ai.core.generate import PlantedFault
@@ -106,7 +106,7 @@ class Store:
     def migrate(self) -> list[str]:
         """Applies the unapplied migrations, runs the backfills, and returns the names of the migrations it applied."""
         applied = apply_migrations(self._conninfo, search_path=self._search_path)
-        options = f"-c search_path={self._search_path}" if self._search_path else None
+        options = session_options(self._conninfo, self._search_path)
         # The connection's context commits on a clean exit and rolls back on an error.
         with psycopg.connect(self._conninfo, options=options) as conn:
             backfill_manual_verdicts(conn)
