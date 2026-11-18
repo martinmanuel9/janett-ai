@@ -36,7 +36,7 @@ def test_ipv6_run_shows_both_lanes_and_citations(page, api_url):
     panel = page.locator("#ai-cite-panel")
     expect(panel).to_be_visible()
     expect(panel.locator("mark")).to_be_visible()
-    page.locator("#ai-cite-close").click()
+    page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     assert_no_dash_errors(page)
 

@@ -204,3 +204,13 @@ def assert_no_dash_errors(page) -> None:
     """Fails when the dev tools show a callback or front-end error."""
     errors = page.locator(DASH_ERRORS)
     assert errors.count() == 0, errors.all_inner_texts()
+
+
+def select_row(page, packet: int, grid: str = "manual-grid") -> None:
+    """Selects a grid row by its checkbox. A click elsewhere on a Manual review row opens the packet popup (D81)."""
+    page.locator(f'#{grid} .ag-row[row-id="{packet}"] [col-id="ag-Grid-SelectionColumn"] input').first.click()
+
+
+def open_row(page, packet: int, column: str = "src", grid: str = "manual-grid") -> None:
+    """Opens a Manual review row's packet popup with a click on one of its cells."""
+    page.locator(f'#{grid} .ag-center-cols-container .ag-row[row-id="{packet}"] [col-id="{column}"]').click()

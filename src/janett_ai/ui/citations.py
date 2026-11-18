@@ -1,8 +1,8 @@
 """Citation chips and the citation panel: how a rule's quotes from the spec show on a page.
 
 A chip names one cited place, such as "RFC 8200 §3" or "DIS p. 42". A verified chip carries a check, an unverified
-chip says why it can't be checked, and an invalid chip warns. A click opens a side panel with the whole page or
-section and the quote marked. Rules, Compare, and AI Enabler each lay out a panel with `citation_panel(prefix)` and
+chip says why it can't be checked, and an invalid chip warns. A click opens a popup with the whole page or section
+and the quote marked (D81). Rules, Compare, and AI Enabler each lay out a panel with `citation_panel(prefix)` and
 wire it with `register_citations`, so every ID belongs to one page. Code, not the AI, decides each chip's status.
 """
 
@@ -11,7 +11,8 @@ import json
 from dash import ALL, Input, Output, ctx, dcc, html, no_update
 
 from janett_ai.ui.client import ApiClient, ApiError
-from janett_ai.ui.common import BUTTON, icon
+from janett_ai.ui.common import icon
+from janett_ui import Dialog
 
 PICK_CITATION = "Select a citation to read it in the spec."
 CHIPS_CLASS = "citation-chips flex flex-wrap items-center gap-1.5"
@@ -30,10 +31,6 @@ _STATUS_LINE = {
     "unverified": "Unverified: code couldn't check the quote against this page.",
     "invalid": "Invalid: the quote doesn't match this page.",
 }
-_PANEL = (
-    "citation-panel fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-line bg-surface"
-    " shadow-2xl shadow-black/20"
-)
 _MARK = "citation-mark rounded bg-amber-300/60 px-0.5 text-fg dark:bg-amber-400/30"
 # Scrolls the quote to the middle of the panel once the page text has rendered.
 _SCROLL = (
@@ -41,14 +38,14 @@ _SCROLL = (
     " setTimeout(function () {"
     " var mark = document.querySelector('#%s .citation-mark');"
     " if (mark) { mark.scrollIntoView({block: 'center'}); }"
-    " }, 0);"
+    " }, 50);"
     " return null; }"
 )
 
 
 def citation_ids(prefix: str) -> dict[str, str]:
     """Returns the IDs of a page's citation panel parts, each starting with the page's `prefix`."""
-    return {part: f"{prefix}-{part}" for part in ("panel", "title", "body", "close", "scrolled")}
+    return {part: f"{prefix}-{part}" for part in ("panel", "body", "scrolled")}
 
 
 def chip_type(prefix: str) -> str:
@@ -56,26 +53,20 @@ def chip_type(prefix: str) -> str:
     return f"{prefix}-chip"
 
 
-def citation_panel(prefix: str) -> html.Aside:
-    """Lays out a page's citation panel: closed, with a title, a close button, and the page text."""
+def citation_panel(prefix: str) -> html.Div:
+    """Lays out a page's citation popup, closed, for a spec page's text."""
     ids = citation_ids(prefix)
-    header = html.Div(
+    return html.Div(
         [
-            html.Div(PICK_CITATION, id=ids["title"], className="min-w-0"),
-            html.Button("Close", id=ids["close"], n_clicks=0, className=BUTTON),
-        ],
-        className="flex items-start justify-between gap-3 border-b border-line px-5 py-4",
-    )
-    return html.Aside(
-        [
-            header,
-            html.Div(id=ids["body"], className="flex-1 overflow-y-auto px-5 py-4"),
+            Dialog(
+                id=ids["panel"],
+                open=False,
+                title=PICK_CITATION,
+                children=html.Div(id=ids["body"]),
+                className="citation-panel",
+            ),
             dcc.Store(id=ids["scrolled"]),  # Only gives the scroll callback an output.
-        ],
-        id=ids["panel"],
-        hidden=True,
-        className=_PANEL,
-        **{"aria-label": "Spec citation"},
+        ]
     )
 
 
@@ -131,25 +122,25 @@ def highlighted(text: str, start: int | None, end: int | None) -> list:
     return [text[:start], html.Mark(text[start:end], className=_MARK), text[end:]]
 
 
-def _title(label: str, corpus: str) -> html.Div:
-    return html.Div(
-        [
-            html.H2(label, className="text-base font-semibold text-fg"),
-            html.P("DIS standard" if corpus == "dis" else "IPv6 RFC", className="text-xs text-muted"),
-        ]
-    )
+def _description(corpus: str) -> str:
+    return "DIS standard" if corpus == "dis" else "IPv6 RFC"
 
 
 def open_citation(
     client: ApiClient, corpus: str, page: str, start: int, end: int, status: str
-) -> tuple[bool, html.Div, html.Div]:
-    """Fetches a spec page; returns `(hidden, title, body)` for the panel. An API error shows in the panel."""
+) -> tuple[bool, str, str, html.Div]:
+    """Fetches a spec page; returns `(open, title, description, body)` for the popup. An API error shows in it."""
     key: int | str = int(page) if corpus == "dis" and page.isdigit() else page
     try:
         spec = client.spec_page(corpus, key)
     except ApiError as exc:
         label = f"DIS p. {page}" if corpus == "dis" else f"RFC {page}"
-        return False, _title(label, corpus), html.Div(html.P(exc.message, className="text-sm text-fg"), role="alert")
+        return (
+            True,
+            label,
+            _description(corpus),
+            html.Div(html.P(exc.message, className="text-sm text-fg"), role="alert"),
+        )
     body = html.Div(
         [
             html.P(
@@ -162,11 +153,11 @@ def open_citation(
             ),
         ]
     )
-    return False, _title(spec["label"], corpus), body
+    return True, spec["label"], _description(corpus), body
 
 
 def register_citations(app, client: ApiClient, prefix: str) -> None:
-    """Wires a page's citation panel: its chips open it, and **Close** closes it."""
+    """Wires a page's citation popup: its chips open it. The popup closes itself."""
     ids = citation_ids(prefix)
     chip = {
         "type": chip_type(prefix),
@@ -180,17 +171,15 @@ def register_citations(app, client: ApiClient, prefix: str) -> None:
     }
 
     @app.callback(
-        Output(ids["panel"], "hidden"),
-        Output(ids["title"], "children"),
+        Output(ids["panel"], "open"),
+        Output(ids["panel"], "title"),
+        Output(ids["panel"], "description"),
         Output(ids["body"], "children"),
         Input(chip, "n_clicks"),
-        Input(ids["close"], "n_clicks"),
         prevent_initial_call=True,
     )
-    def cite(_chips, _close):
+    def cite(_chips):
         trigger = ctx.triggered_id
-        if trigger == ids["close"]:
-            return True, no_update, no_update
         # A chip that was only rendered, not clicked, reports no clicks. The clicks come from the chips' own values,
         # not from `ctx.triggered`, whose value comes back empty for an ID with a non-ASCII character, such as "§".
         clicks = {json.dumps(i["id"], sort_keys=True): n for i, n in zip(ctx.inputs_list[0], _chips, strict=True)}
@@ -198,7 +187,7 @@ def register_citations(app, client: ApiClient, prefix: str) -> None:
             return open_citation(
                 client, trigger["corpus"], trigger["page"], trigger["start"], trigger["end"], trigger["status"]
             )
-        return (no_update,) * 3
+        return (no_update,) * 4
 
     app.clientside_callback(
         _SCROLL % ids["panel"],

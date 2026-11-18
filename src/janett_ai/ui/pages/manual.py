@@ -28,7 +28,13 @@ from janett_ai.ui.common import (
     query_int,
     use_case_options,
 )
-from janett_ai.ui.inspector import PACKET_COLUMN, inspector_panel, packet_column, register_inspector
+from janett_ai.ui.inspector import (
+    PACKET_COLUMN,
+    field_pick_type,
+    inspector_panel,
+    packet_column,
+    register_inspector,
+)
 from janett_ai.ui.pages.ai_views import empty_note, score_blocks
 from janett_ai.ui.wizard import HIDDEN, record_review, review_mismatch
 
@@ -176,6 +182,78 @@ def add_verdict(
         "field": field or None,
     }
     return [*verdicts, entry], None
+
+
+def set_verdict(
+    verdicts: list[dict],
+    requirement: str | None,
+    packet: int | None,
+    verdict: str,
+    reason: str | None,
+    field: str | None = None,
+) -> tuple[list[dict], str | None]:
+    """Returns the verdicts with `packet`'s verdict for `requirement` replaced, and a message when nothing changed.
+
+    The popup's **Pass** and **Fail** use it (D81): the packet leaves any verdict it had for the requirement, and a
+    verdict left with no packets goes. A fail needs a reason.
+    """
+    if packet is None:
+        return verdicts, NO_SELECTION
+    if not requirement:
+        return verdicts, NO_REQUIREMENT
+    reason = (reason or "").strip()
+    if verdict == "fail" and not reason:
+        return verdicts, NO_FAIL_REASON
+    kept = clear_verdict(verdicts, requirement, packet)
+    entry = {
+        "requirement": requirement,
+        "packets": [packet],
+        "verdict": verdict,
+        "reason": reason,
+        "field": field or None,
+    }
+    return [*kept, entry], None
+
+
+def clear_verdict(verdicts: list[dict], requirement: str | None, packet: int | None) -> list[dict]:
+    """Returns the verdicts with `packet` taken out of each verdict for `requirement`; a verdict left empty goes."""
+    kept = []
+    for v in verdicts:
+        if v.get("requirement") == requirement and packet in v["packets"]:
+            rest = [p for p in v["packets"] if p != packet]
+            if rest:
+                kept.append({**v, "packets": rest})
+            continue
+        kept.append(v)
+    return kept
+
+
+def packet_verdict(verdicts: list[dict] | None, requirement: str | None, packet: int | None) -> dict | None:
+    """Returns the verdict `packet` has for `requirement`, or None when it has none."""
+    for v in normalize_verdicts(verdicts):
+        if v["requirement"] == requirement and packet in v["packets"]:
+            return v
+    return None
+
+
+def current_view(verdict: dict | None, requirement: str | None) -> tuple[html.P, str]:
+    """Returns the popup's line for the open packet's verdict for the requirement, and the **Remove** button's class.
+
+    **Remove** shows only when the packet has a verdict.
+    """
+    if not requirement:
+        return html.P(NO_REQUIREMENT, className="text-sm text-muted"), HIDDEN
+    if verdict is None:
+        return html.P(f"Not reviewed for {requirement}.", className="manual-pop-none text-sm text-muted"), HIDDEN
+    parts = [
+        html.Span(VERDICT_LABELS[verdict["verdict"]], className="font-semibold text-fg"),
+        html.Span(f" for {requirement}", className="text-muted"),
+    ]
+    if verdict.get("field"):
+        parts.append(html.Span(f", field {verdict['field']}", className="text-muted"))
+    if verdict.get("reason"):
+        parts.append(html.Span(f": {verdict['reason']}", className="text-fg"))
+    return html.P(parts, className="manual-pop-verdict min-w-0 text-sm"), BUTTON + " shrink-0"
 
 
 def verdict_requirement(chosen: str | None, flag_as: str | None) -> str | None:
@@ -422,8 +500,8 @@ def _grid() -> dag.AgGrid:
                 "mode": "multiRow",
                 "checkboxes": True,
                 "headerCheckbox": True,
-                "enableClickSelection": True,
-                "enableSelectionWithoutKeys": True,
+                # A row click opens the packet popup; only the checkbox selects (D81).
+                "enableClickSelection": False,
                 "selectAll": "filtered",
             },
             "domLayout": "autoHeight",
@@ -515,8 +593,8 @@ def layout(
     )
     packets = _section(
         "Packets",
-        "Select packets: click a row, or use its checkbox. Then mark them Pass or Fail."
-        " Select a packet number to inspect the packet section by section.",
+        "Select a row to review its packet in a popup, with Pass and Fail beside it."
+        " To mark several packets at once, select their checkboxes, then select Pass or Fail below the table.",
         [
             html.P(id="manual-truncated", className="mb-2 text-xs text-muted"),
             _grid(),
@@ -615,9 +693,86 @@ def layout(
             dcc.Store(id="manual-requirements", data=requirements),
             dcc.Store(id="manual-capture-protocols", data=protocols),
             dcc.Store(id="manual-labeled-captures", data=labeled or []),
-            inspector_panel("manual"),
+            inspector_panel("manual", footer=popup_footer(requirements), navigable=True),
         ],
         className="flex flex-col gap-6",
+    )
+
+
+def popup_footer(requirements: list[dict]) -> html.Div:
+    """Lays out the verdict inputs pinned under the packet in the popup (D81)."""
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Div(id="manual-pop-current", className="min-w-0"),
+                    html.Button("Remove", id="manual-pop-remove", n_clicks=0, className=HIDDEN),
+                ],
+                className="flex items-center justify-between gap-3",
+            ),
+            html.Div(
+                [
+                    html.Label("Mark as", htmlFor="manual-pop-flag-as", className=LABEL + " mb-0"),
+                    html.Div(
+                        dcc.Dropdown(
+                            id="manual-pop-flag-as",
+                            options=[
+                                {"label": f"{r['id']}  {r['title']}", "value": r["id"]}
+                                for r in requirements
+                                if r.get("protocol") == "ipv6"
+                            ],
+                            value=None,
+                            placeholder="The requirement you chose",
+                            className=_DROPDOWN,
+                        ),
+                        className="w-72 max-w-full",
+                    ),
+                ],
+                id="manual-pop-flag-as-box",
+                className=HIDDEN,
+            ),
+            html.Div(
+                [
+                    dcc.Input(
+                        id="manual-pop-reason",
+                        type="text",
+                        value="",
+                        placeholder="Reason (required for a fail)",
+                        className=_INPUT,
+                    ),
+                    html.Div(
+                        dcc.Dropdown(
+                            id="manual-pop-field",
+                            options=[],
+                            value=None,
+                            placeholder="Field (optional)",
+                            className=_DROPDOWN,
+                        ),
+                        className="w-full sm:w-48 sm:shrink-0",
+                    ),
+                    html.Div(
+                        [
+                            html.Button("Pass", id="manual-pop-pass", n_clicks=0, className=BUTTON),
+                            html.Button(
+                                "Fail",
+                                id="manual-pop-fail",
+                                n_clicks=0,
+                                disabled=True,
+                                className=BUTTON_PRIMARY + " disabled:opacity-50",
+                            ),
+                        ],
+                        className="flex shrink-0 gap-2",
+                    ),
+                ],
+                className="flex flex-col gap-2 sm:flex-row sm:items-center",
+            ),
+            html.P(
+                "Select a field name above to use it as the field.",
+                className="text-xs text-muted",
+            ),
+            html.P(id="manual-pop-message", className="text-sm text-amber-700 dark:text-amber-300"),
+        ],
+        className="manual-pop flex flex-col gap-3",
     )
 
 
@@ -631,7 +786,8 @@ def page_layout(client: ApiClient, capture: str | None = None, usecase: str | No
 
 
 def register(app, client: ApiClient) -> None:
-    register_inspector(app, client, "manual", session_store="manual-start-time")
+    register_inspector(app, client, "manual", session_store="manual-start-time", grid="manual-grid")
+    register_popup(app)
 
     @app.callback(
         Output("manual-start-time", "data"),
@@ -804,3 +960,98 @@ def register(app, client: ApiClient) -> None:
         # The review is over: empty the table, so the page no longer looks mid-review. A guided check moves on.
         body, guided = guided_submit(body, wizard, session["capture_id"], review_id)
         return body, None, new_session, new_verdicts, [], [], "", guided
+
+
+def register_popup(app) -> None:
+    """Wires the verdict inputs in the packet popup (D81)."""
+
+    @app.callback(
+        Output("manual-pop-current", "children"),
+        Output("manual-pop-remove", "className"),
+        Input("manual-inspector-current", "data"),
+        Input("manual-flags", "data"),
+        Input("manual-requirement", "value"),
+        Input("manual-flag-as", "value"),
+    )
+    def show_current(current, verdicts, requirement, flag_as):
+        target = verdict_requirement(requirement, flag_as)
+        return current_view(packet_verdict(verdicts, target, (current or {}).get("index")), target)
+
+    @app.callback(
+        Output("manual-pop-reason", "value"),
+        Output("manual-pop-field", "options"),
+        Output("manual-pop-field", "value"),
+        Output("manual-pop-flag-as", "value"),
+        Output("manual-pop-flag-as-box", "className"),
+        Output("manual-pop-message", "children"),
+        Input("manual-inspector-current", "data"),
+        State("manual-requirement", "value"),
+        State("manual-flag-as", "value"),
+        State("manual-flag-as-box", "className"),
+        State("manual-requirements", "data"),
+        prevent_initial_call=True,
+    )
+    def reset_inputs(_current, requirement, flag_as, flag_as_box, requirements):
+        # Each packet starts with a clear reason and field; the requirement and Mark as carry over (D81).
+        options = field_options(requirements or [], verdict_requirement(requirement, flag_as))
+        box = _FLAG_AS_BOX if flag_as_box != HIDDEN else HIDDEN
+        return "", options, None, flag_as, box, ""
+
+    @app.callback(
+        Output("manual-flag-as", "value", allow_duplicate=True),
+        Input("manual-pop-flag-as", "value"),
+        State("manual-flag-as", "value"),
+        prevent_initial_call=True,
+    )
+    def sync_flag_as(value, page_value):
+        return no_update if value == page_value else value
+
+    @app.callback(
+        Output("manual-pop-field", "options", allow_duplicate=True),
+        Output("manual-pop-field", "value", allow_duplicate=True),
+        Input({"type": field_pick_type("manual"), "name": ALL}, "n_clicks"),
+        State("manual-pop-field", "options"),
+        prevent_initial_call=True,
+    )
+    def pick_field(_clicks, options):
+        trigger = ctx.triggered_id
+        # A field label that was only rendered, not clicked, reports no clicks.
+        if not isinstance(trigger, dict) or not ctx.triggered[0]["value"]:
+            return no_update, no_update
+        name = trigger["name"]
+        options = list(options or [])
+        return (options if name in options else [*options, name]), name
+
+    @app.callback(Output("manual-pop-fail", "disabled"), Input("manual-pop-reason", "value"))
+    def pop_fail_button(reason):
+        return fail_disabled(reason)
+
+    @app.callback(
+        Output("manual-flags", "data", allow_duplicate=True),
+        Output("manual-pop-message", "children", allow_duplicate=True),
+        Output("manual-inspector-advance", "data"),
+        Input("manual-pop-pass", "n_clicks"),
+        Input("manual-pop-fail", "n_clicks"),
+        Input("manual-pop-remove", "n_clicks"),
+        State("manual-flags", "data"),
+        State("manual-inspector-current", "data"),
+        State("manual-requirement", "value"),
+        State("manual-flag-as", "value"),
+        State("manual-pop-field", "value"),
+        State("manual-pop-reason", "value"),
+        prevent_initial_call=True,
+    )
+    def pop_verdict(_pass, _fail, _remove, verdicts, current, requirement, flag_as, field, reason):
+        if not _clicked():
+            return no_update, no_update, no_update
+        verdicts = normalize_verdicts(verdicts)
+        target = verdict_requirement(requirement, flag_as)
+        packet = (current or {}).get("index")
+        if ctx.triggered_id == "manual-pop-remove":
+            return clear_verdict(verdicts, target, packet), "", no_update
+        verdict = "pass" if ctx.triggered_id == "manual-pop-pass" else "fail"
+        new, message = set_verdict(verdicts, target, packet, verdict, reason, field)
+        if message:
+            return no_update, message, no_update
+        # A verdict moves the popup on to the next packet (D81).
+        return new, "", {"packet": packet, "n": time.time()}

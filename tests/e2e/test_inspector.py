@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from janett_ai.ui.pages import manual
-from tests.e2e.conftest import API_KEY
+from tests.e2e.conftest import API_KEY, assert_no_dash_errors, open_row, select_row
 
 HEX = re.compile(r"^\s*([0-9a-f]{2}[ \n]*)+$")
 
@@ -27,16 +27,74 @@ def test_inspecting_a_packet_doesnt_select_it_for_a_flag(page, api_url):
     expect(page.locator("#manual-selection")).to_have_text("No packets selected.")
     expect(row).not_to_have_class("ag-row-selected")
 
-    page.locator("#manual-inspector-close").click()
+    page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     page.locator("#manual-pass").click()
     expect(page.locator("#manual-message")).to_have_text(manual.NO_SELECTION)
     expect(page.locator("#manual-flags-list")).to_have_text(manual.NO_VERDICTS)
 
-    # Any other cell still selects the row, and leaves the inspector closed.
-    row.locator('[col-id="src"]').click()
+    # A click on any other cell opens the popup too, and still selects nothing; only the checkbox selects.
+    open_row(page, 3)
+    expect(panel).to_contain_text("Packet 3")
+    expect(page.locator("#manual-selection")).to_have_text("No packets selected.")
+    page.keyboard.press("Escape")
+    select_row(page, 3)
     expect(page.locator("#manual-selection")).to_have_text("1 packet selected.")
     expect(panel).to_be_hidden()
+    assert_no_dash_errors(page)
+
+
+def test_the_popup_marks_verdicts_and_moves_through_the_rows(page, api_url):
+    r = httpx.post(f"{api_url}/captures/hello-world/UC1.4", headers={"X-API-Key": API_KEY})
+    capture_id = r.json()["id"]
+    page.goto(f"/manual?capture={capture_id}&usecase=UC1.4")
+    page.locator("#manual-start").click()
+    row = '#manual-grid .ag-center-cols-container .ag-row[row-id="{}"]'
+    expect(page.locator(row.format(0))).to_be_visible()
+
+    open_row(page, 0)
+    panel = page.locator("#manual-inspector-panel")
+    expect(panel).to_contain_text("Packet 0")
+    expect(panel).to_contain_text("Not reviewed for UC1.4.")
+    # The verdict inputs are in the popup, and a fail waits for a reason.
+    expect(panel.locator("#manual-pop-fail")).to_be_disabled()
+    # A field label picks the field.
+    panel.locator(".inspector-field-pick", has_text="PDU type").first.click()
+    expect(panel.locator("#manual-pop-field")).to_contain_text("pdu_type")
+    panel.locator("#manual-pop-reason").fill("Length is wrong")
+    panel.locator("#manual-pop-fail").click()
+
+    # The verdict shows in the table at once, and the popup moves on, with the reason and field cleared.
+    expect(page.locator(row.format(0)).locator('[col-id="verdict"]')).to_have_text("Fail")
+    expect(page.locator("#manual-flags-list")).to_contain_text("Length is wrong")
+    expect(panel).to_contain_text("Packet 1")
+    expect(panel.locator("#manual-pop-reason")).to_have_value("")
+    panel.locator("#manual-pop-pass").click()
+    expect(page.locator(row.format(1)).locator('[col-id="verdict"]')).to_have_text("Pass")
+    expect(panel).to_contain_text("Packet 2")
+
+    # The arrow keys move through the rows; Previous shows a verdict, which Pass replaces.
+    page.keyboard.press("ArrowLeft")
+    expect(panel).to_contain_text("Packet 1")
+    expect(panel.locator("#manual-pop-current")).to_contain_text("Pass for UC1.4")
+    page.keyboard.press("ArrowLeft")
+    expect(panel).to_contain_text("Packet 0")
+    expect(panel.locator("#manual-pop-current")).to_contain_text("Fail for UC1.4")
+    panel.locator("#manual-pop-pass").click()
+    expect(page.locator(row.format(0)).locator('[col-id="verdict"]')).to_have_text("Pass")
+    page.locator("#manual-inspector-previous").click()
+    expect(panel).to_contain_text("Packet 0")
+    panel.locator("#manual-pop-remove").click()
+    expect(panel.locator("#manual-pop-current")).to_contain_text("Not reviewed for UC1.4.")
+    expect(page.locator(row.format(0)).locator('[col-id="verdict"]')).to_have_text("")
+
+    # Typing in the reason never moves the popup.
+    panel.locator("#manual-pop-reason").fill("abc")
+    panel.locator("#manual-pop-reason").press("ArrowLeft")
+    expect(panel).to_contain_text("Packet 0")
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    assert_no_dash_errors(page)
 
 
 DIS_SECTIONS = ["Capture", "PDU header", "PDU body"]

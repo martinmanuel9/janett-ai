@@ -3,6 +3,7 @@ import ArchitectureCanvas from "./components/ArchitectureCanvas";
 import BentoCard from "./components/BentoCard";
 import BentoGrid from "./components/BentoGrid";
 import BorderBeam from "./components/BorderBeam";
+import Dialog from "./components/Dialog";
 import NumberTicker from "./components/NumberTicker";
 import ShimmerButton from "./components/ShimmerButton";
 import Stepper from "./components/Stepper";
@@ -14,6 +15,7 @@ export {
   BentoCard,
   BentoGrid,
   BorderBeam,
+  Dialog,
   NumberTicker,
   ShimmerButton,
   Stepper,

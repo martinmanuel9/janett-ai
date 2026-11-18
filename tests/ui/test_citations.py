@@ -108,21 +108,20 @@ def test_two_citations_of_one_page_get_distinct_ids_and_each_opens(monkeypatch):
     (key,) = [k for k in app.callback_map if f"{body}.children" in k]
     cite = app.callback_map[key]["callback"].__wrapped__
     opened = []
-    monkeypatch.setattr(citations, "open_citation", lambda *args: opened.append(args) or (False, "t", "b"))
+    monkeypatch.setattr(citations, "open_citation", lambda *args: opened.append(args) or (True, "t", "d", "b"))
     for n, clicked in enumerate(ids):
         clicks = [1 if i == n else 0 for i in range(len(ids))]
         inputs = [{"id": i, "property": "n_clicks", "value": c} for i, c in zip(ids, clicks, strict=True)]
         monkeypatch.setattr(citations, "ctx", type("Ctx", (), {"triggered_id": clicked, "inputs_list": [inputs]}))
-        assert cite(clicks, 0) == (False, "t", "b")
+        assert cite(clicks) == (True, "t", "d", "b")
     assert [a[1:] for a in opened] == [("dis", "42", -1, -1, "invalid")] * 2
 
 
 def test_panel_opens_with_page_text():
     client = FakeClient(spec_page=PAGE)
-    hidden, title, body = citations.open_citation(client, "ipv6", "8200 §3", START, END, "verified")
+    opened, title, description, body = citations.open_citation(client, "ipv6", "8200 §3", START, END, "verified")
     assert client.calls == [("spec_page", ("ipv6", "8200 §3"))]
-    assert hidden is False
-    assert [h.children for h in _find(title, lambda c: type(c).__name__ == "H2")] == ["RFC 8200 §3"]
+    assert opened is True and (title, description) == ("RFC 8200 §3", "IPv6 RFC")
     marks = _find(body, lambda c: type(c).__name__ == "Mark")
     assert [m.children for m in marks] == [QUOTE]
     assert "Invented preamble." in text_of(body) and "Verified" in text_of(body)
@@ -136,9 +135,9 @@ def test_dis_page_is_fetched_as_a_number():
 
 def test_panel_shows_a_fetch_error_in_its_body():
     client = FakeClient(spec_page=ApiError(404, "no DIS page 42"))
-    hidden, title, body = citations.open_citation(client, "dis", "42", -1, -1, "unverified")
-    assert hidden is False and "no DIS page 42" in text_of(body)
-    assert "DIS" in text_of(title)
+    opened, title, description, body = citations.open_citation(client, "dis", "42", -1, -1, "unverified")
+    assert opened is True and "no DIS page 42" in text_of(body)
+    assert (title, description) == ("DIS p. 42", "DIS standard")
 
 
 def test_client_fetches_a_spec_page_with_an_encoded_label():
@@ -225,7 +224,8 @@ def test_each_page_has_its_own_citation_panel_and_callback(page, prefix):
     assert not any(i.startswith(other) for other in others for i in ids)
     body = citations.citation_ids(prefix)["body"]
     (key,) = [k for k in app.callback_map if f"{body}.children" in k]
-    assert citations.citation_ids(prefix)["close"] in [i["id"] for i in app.callback_map[key]["inputs"]]
+    outputs = [str(o) for o in app.callback_map[key]["output"]]
+    assert f"{citations.citation_ids(prefix)['panel']}.open" in outputs
 
 
 @pytest.mark.parametrize("outcome", ["pass", "not_applicable", "not_evaluated", "error"])

@@ -199,10 +199,12 @@ def _layout_ids(component, found: set) -> set:
     ident = getattr(component, "id", None)
     if isinstance(ident, str):
         found.add(ident)
-    children = getattr(component, "children", None)
-    for child in children if isinstance(children, list | tuple) else [children]:
-        if hasattr(child, "to_plotly_json"):
-            _layout_ids(child, found)
+    # Components can sit in props other than `children`, such as a `Dialog`'s `footer`.
+    for prop in ["children", *getattr(component, "_children_props", [])]:
+        nodes = getattr(component, prop, None)
+        for child in nodes if isinstance(nodes, list | tuple) else [nodes]:
+            if hasattr(child, "to_plotly_json"):
+                _layout_ids(child, found)
     return found
 
 

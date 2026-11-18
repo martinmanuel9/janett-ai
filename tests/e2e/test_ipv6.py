@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from janett_ai.core.ipv6.generate import ipv6_hello_world, notebook_example
-from tests.e2e.conftest import assert_no_dash_errors
+from tests.e2e.conftest import assert_no_dash_errors, select_row
 
 IPV6_CARDS = ["IP6.1", "IP6.2", "IP6.3", "IP6.4", "IP6.5", "notebook-example"]
 
@@ -76,7 +76,7 @@ def test_ipv6_hello_world(page, theme):
     page.wait_for_url("**/manual?*")
     page.locator("#manual-start").click()
     for packet in planted.packets:
-        page.locator(f'#manual-grid .ag-center-cols-container .ag-row[row-id="{packet}"]').click()
+        select_row(page, packet)
     page.locator("#manual-note").fill("Multicast source")
     page.locator("#manual-fail").click()
     page.locator("#manual-submit").click()
@@ -160,7 +160,7 @@ def test_notebook_guided_check_explains_its_score(page, theme):
     page.wait_for_url("**/manual?*")
     expect(page.locator("#manual-flag-as-box")).to_be_visible()
     page.locator("#manual-start").click()
-    page.locator('#manual-grid .ag-center-cols-container .ag-row[row-id="1"]').click()
+    select_row(page, 1)
     page.locator("#manual-note").fill("Looks wrong")
     page.locator("#manual-fail").click()
     page.locator("#manual-submit").click()

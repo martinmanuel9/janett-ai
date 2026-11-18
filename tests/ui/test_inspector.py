@@ -41,10 +41,11 @@ def _find(component, predicate, found=None):
     found = [] if found is None else found
     if predicate(component):
         found.append(component)
-    children = getattr(component, "children", None)
-    for child in children if isinstance(children, list | tuple) else [children]:
-        if hasattr(child, "to_plotly_json"):
-            _find(child, predicate, found)
+    for prop in ["children", *getattr(component, "_children_props", [])]:
+        nodes = getattr(component, prop, None)
+        for child in nodes if isinstance(nodes, list | tuple) else [nodes]:
+            if hasattr(child, "to_plotly_json"):
+                _find(child, predicate, found)
     return found
 
 
@@ -68,9 +69,10 @@ def test_each_inspector_has_its_own_callback(prefix):
     body = inspector.inspector_ids(prefix)["body"]
     (key,) = [k for k in app.callback_map if f"{body}.children" in k]
     inputs = [i["id"] for i in app.callback_map[key]["inputs"]]
-    assert inspector.inspector_ids(prefix)["close"] in inputs
-    # Only Manual review has a grid, whose packet numbers write to the pick store.
+    assert f"{inspector.inspector_ids(prefix)['panel']}.open" in [str(o) for o in app.callback_map[key]["output"]]
+    # Only Manual review has a grid: its packet numbers write to the pick store, and its rows open the popup.
     assert (inspector.inspector_ids(prefix)["pick"] in inputs) == (prefix == "manual")
+    assert ("manual-grid" in inputs) == (prefix == "manual")
 
 
 def test_packet_view_opens_the_header_and_hides_bytes_behind_a_toggle():
@@ -97,15 +99,17 @@ def test_packet_view_never_marks_a_value_as_wrong():
 
 def test_open_packet_fetches_the_sections():
     client = FakeClient(packet=PACKET)
-    hidden, title, body = inspector.open_packet(client, 9, 4)
+    opened, title, description, body, current = inspector.open_packet(client, 9, 4)
     assert client.calls == [("packet", (9, 4))]
-    assert hidden is False and "Packet 4" in text_of(title)
-    assert "PDU header" in text_of(body)
+    assert (opened, title, description) == (True, "Packet 4", "DIS packet, by section")
+    assert "PDU header" in text_of(body) and current == {"capture_id": 9, "index": 4}
 
 
 def test_open_packet_shows_an_api_error_in_the_panel():
-    hidden, _title, body = inspector.open_packet(FakeClient(packet=ApiError(404, "no packet 999")), 9, 999)
-    assert hidden is False and "no packet 999" in text_of(body)
+    opened, title, _description, body, _ = inspector.open_packet(
+        FakeClient(packet=ApiError(404, "no packet 999")), 9, 999
+    )
+    assert (opened, title) == (True, "Packet 999") and "no packet 999" in text_of(body)
 
 
 def test_only_a_packet_number_opens_the_inspector():
@@ -129,13 +133,54 @@ def test_packet_numbers_in_the_grid_render_as_links_that_dont_select_the_row():
     assert "stopPropagation()" in script and "dash_clientside.set_props(pickId" in script
 
 
-def test_manual_inspector_listens_to_the_pick_store_not_to_grid_clicks():
+def test_manual_inspector_opens_from_rows_and_moves_through_them():
     app = _app()
-    body = inspector.inspector_ids("manual")["body"]
-    (key,) = [k for k in app.callback_map if f"{body}.children" in k]
+    ids = inspector.inspector_ids("manual")
+    (key,) = [k for k in app.callback_map if f"{ids['body']}.children" in k]
     props = {(i["id"], i["property"]) for i in app.callback_map[key]["inputs"]}
-    assert (inspector.inspector_ids("manual")["pick"], "data") in props
-    assert not any(ident == "manual-grid" for ident, _ in props)
+    assert {
+        (ids["pick"], "data"),
+        ("manual-grid", "cellClicked"),
+        (ids["panel"], "n_previous"),
+        (ids["panel"], "n_next"),
+        ("manual-inspector-previous", "n_clicks"),
+        ("manual-inspector-next", "n_clicks"),
+        (ids["advance"], "data"),
+    } <= props
+    assert ("manual-grid", "virtualRowData") in {(s["id"], s["property"]) for s in app.callback_map[key]["state"]}
+
+
+def test_a_row_click_opens_its_packet_but_not_the_checkbox_column():
+    assert inspector.clicked_row({"rowId": "7", "colId": "src"}) == 7
+    assert inspector.clicked_row({"rowId": "7", "colId": inspector.SELECTION_COLUMN}) is None
+    assert inspector.clicked_row({"colId": "src"}) is None
+    assert inspector.clicked_row(None) is None
+
+
+def test_neighbor_follows_the_grid_order():
+    rows = [{"index": 5}, {"index": 2}, {"index": 9}]
+    assert inspector.neighbor(rows, 2, 1) == 9
+    assert inspector.neighbor(rows, 2, -1) == 5
+    assert inspector.neighbor(rows, 9, 1) is None
+    assert inspector.neighbor(rows, 5, -1) is None
+    assert inspector.neighbor(rows, 4, 1) is None
+    assert inspector.neighbor(None, 2, 1) is None
+
+
+def test_field_labels_pick_a_field_only_when_asked():
+    plain = _find(inspector.packet_view(PACKET), lambda c: isinstance(getattr(c, "id", None), dict))
+    assert plain == []
+    picks = _find(
+        inspector.packet_view(PACKET, "manual-field-pick"), lambda c: isinstance(getattr(c, "id", None), dict)
+    )
+    assert [p.id for p in picks] == [{"type": "manual-field-pick", "name": n} for n in ("src", "pdu_type", "marking")]
+
+
+def test_only_manual_review_has_previous_and_next():
+    nav = inspector.inspector_panel("ai")
+    assert not _find(nav, lambda c: getattr(c, "id", None) == "ai-inspector-next")
+    manual_nav = inspector.inspector_panel("manual", navigable=True)
+    assert _find(manual_nav, lambda c: getattr(c, "id", None) == "manual-inspector-next")
 
 
 def test_packet_chips_carry_the_capture_and_the_packet():

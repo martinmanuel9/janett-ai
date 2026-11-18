@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 
 from janett_ai.core.generate import hello_world
 from janett_ai.ui.shell import NAV
-from tests.e2e.conftest import API_KEY, assert_no_dash_errors
+from tests.e2e.conftest import API_KEY, assert_no_dash_errors, select_row
 
 PERCENT_100 = re.compile(r"100\s*%")
 RUN_DONE = re.compile(r"Done")
@@ -61,7 +61,7 @@ def test_wizard_end_to_end(page, theme):
     page.wait_for_url("**/manual?*")
     page.locator("#manual-start").click()
     for packet in planted.packets:
-        page.locator(f'#manual-grid .ag-center-cols-container .ag-row[row-id="{packet}"]').click()
+        select_row(page, packet)
     expect(page.locator("#manual-selection")).not_to_have_text("No packets selected.")
     page.locator("#manual-note").fill("Length is wrong")
     page.locator("#manual-fail").click()
@@ -283,7 +283,7 @@ def test_manual_review_marks_pass_and_fail_with_a_reason(page, api_url):
     row = '#manual-grid .ag-center-cols-container .ag-row[row-id="{}"]'
 
     # A fail waits for a reason.
-    page.locator(row.format(2)).click()
+    select_row(page, 2)
     expect(page.locator("#manual-fail")).to_be_disabled()
     page.locator("#manual-note").fill("   ")
     expect(page.locator("#manual-fail")).to_be_disabled()
@@ -292,7 +292,7 @@ def test_manual_review_marks_pass_and_fail_with_a_reason(page, api_url):
     expect(page.locator("#manual-flags-list")).to_contain_text("Length is wrong")
     expect(page.locator(row.format(2)).locator('[col-id="verdict"]')).to_have_text("Fail")
 
-    page.locator(row.format(3)).click()
+    select_row(page, 3)
     page.locator("#manual-pass").click()
     expect(page.locator(row.format(3)).locator('[col-id="verdict"]')).to_have_text("Pass")
 

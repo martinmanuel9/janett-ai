@@ -262,8 +262,8 @@ sidebar, or **Try it** on a hello world.
 3. **Mode**: choose **Manual**, **AI**, or **Both**, and then click
    **Start**.
 4. **Run**: a banner guides you through the pages that the mode needs.
-   - On **Manual review**, click **Start review**, click the rows that break
-     the requirement, click **Flag selected**, and then click
+   - On **Manual review**, click **Start review**, click a row to open its
+     packet, mark it **Pass** or **Fail** in the popup, and then click
      **Submit review**.
    - On **AI Enabler**, click **Run agent**.
 
@@ -277,14 +277,32 @@ works on its own from the sidebar.
 
 ### Inspect a packet
 
-On **Manual review**, click a packet number in the grid to open the packet
-inspector. It shows the packet one protocol section at a time, such as
+On **Manual review**, click a row in the grid to open the packet in a popup.
+On **Compare** and **AI Enabler**, click a packet number. The popup shows the
+packet one protocol section at a time, such as
 **PDU header** and **PDU body** for DIS, or **IPv6 header** and **Upper layer**
 for IPv6. Click a section's title to open or close it. Click **Show bytes**
 in a section to see its hex. A CSV row has no bytes, so it has no
-**Show bytes**. The inspector shows values as they are. It never marks the
-planted fault. Clicking a packet number doesn't select the row, so inspecting
-a packet never adds it to a flag.
+**Show bytes**. The popup shows values as they are. It never marks the
+planted fault. Opening a packet doesn't select its row. Press Esc to close the
+popup.
+
+### Review packets one at a time
+
+On **Manual review**, the popup holds the verdict inputs under the packet:
+
+- Click **Pass**, or type a reason and click **Fail**. **Fail** stays
+  disabled until the reason has text.
+- To name the failing field, click its name in the packet, or choose it in
+  **Field**.
+- A verdict replaces the packet's earlier one for the requirement, and the
+  popup moves on to the next row. **Remove** clears the packet's verdict.
+- **Previous** and **Next**, or the Left and Right arrow keys, move through the
+  rows in the table's order, after any sorting and filtering. The arrow keys do
+  nothing while you type in a box.
+
+To mark several packets at once, select their checkboxes in the table, and
+then click **Pass** or **Fail** under it.
 
 ### Find your way around
 
@@ -366,8 +384,8 @@ A finding whose rule has no verified citation is **inconclusive**. It stays
 visible, but it counts toward neither recall nor false alarms.
 
 Click a citation chip on **Rules**, **Compare**, or **AI Enabler** to open a
-side panel with the whole page or section and the quote highlighted. Click
-**Close** to dismiss it.
+popup with the whole page or section and the quote highlighted. Press Esc, or
+click the close button, to dismiss it.
 
 The seed rules carry RFC quotes in the repository. For DIS, they carry only
 a page and passage location, never the standard's text. The agent finds

@@ -319,8 +319,8 @@ both modes, with a hello world for each.
   browser walkthrough before merging.
 - **D46. Sectioned packet views.** Packets read as protocol sections, never
   as one flat row. The grid groups its columns under collapsible section
-  headers. Clicking a packet opens an inspector: a side panel of collapsible
-  sections, each with its decoded fields and its own bytes in hex. DIS
+  headers. Clicking a packet opens an inspector, a popup since D81, of
+  collapsible sections, each with its decoded fields and its own bytes in hex. DIS
   sections are Capture, PDU header, and PDU body. The body fully decodes the
   Entity State PDU (entity ID, force, entity type, marking, location,
   orientation, and velocity) for display only. IPv6 sections are Capture,
@@ -399,7 +399,7 @@ app, and adds local vector search over the specifications.
   **Controller** lane, with each round's steps and its decision and reason,
   and an **Observer** lane, with one card per packet: the verdict, the
   observer's assessment, its citations, and the critic's exchange. Each
-  citation is a chip. Clicking it opens a side panel with the whole RFC
+  citation is a chip. Clicking it opens a popup (D81) with the whole RFC
   section or DIS page and the quote highlighted. The chips appear on **AI
   analysis**, **Rules**, and **Compare**.
 - **D57. Delivery.** Slice 5 runs like slice 4: a plan, subagents in a
@@ -577,6 +577,20 @@ manual verdicts, naming, and the architecture view.
   every observation it checks, and the observer revises the challenged ones.
   With a critic, the observations are recorded together, in packet order, when
   the review ends or halts; without one, each is recorded as it's made.
+- **D81. Popups instead of side panels.** The packet inspector, on Manual
+  review, Compare, and AI Enabler, and the citation panel, on Rules, Compare,
+  and AI Enabler, open as popups: a `Dialog` component in `janett_ui`, built on
+  the Radix dialog, which traps the focus, closes on Esc, and fills the screen
+  on a phone. On Manual review, a click on a row opens the popup, and only the
+  checkbox selects a row. The popup holds the verdict inputs pinned under the
+  packet: the packet's current verdict with **Remove**, **Mark as** on a labeled
+  capture, the reason, **Field**, **Pass**, and **Fail**. A click on a field
+  name picks the field. A verdict replaces the packet's earlier one for the
+  requirement, shows in the table at once, and moves the popup to the next row,
+  with the reason and field cleared. **Previous**, **Next**, and the arrow keys
+  follow the table's order after sorting and filtering, and the arrow keys do
+  nothing while the focus is in a text box or a dropdown. Bulk marking under the
+  table stays. On Compare and AI Enabler the popup is read-only.
 
 ## Out of scope for v1
 
