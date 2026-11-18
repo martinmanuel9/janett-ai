@@ -28,7 +28,7 @@ def _draft(rule_id="AI-test-length", **over):
 def test_every_tool_has_a_spec_with_required():
     assert set(TOOL_SPECS) == set(AGENT_TOOLS) | set(PLATFORM_TOOLS)
     assert all("required" in s.parameters for s in TOOL_SPECS.values())
-    assert [s.name for s in tools_for(SKILL)] == [*SKILL.tools, *PLATFORM_TOOLS]
+    assert [s.name for s in tools_for(SKILL, "dis")] == [*SKILL.tools, *PLATFORM_TOOLS]
 
 
 def test_capture_summary_counts(ctx):
@@ -287,6 +287,15 @@ def test_search_requirements_tool_reports_problems(ctx):
 
 def test_platform_tool_always_offered(ctx):
     assert "search_requirements" not in SKILL.tools
-    assert "search_requirements" in [s.name for s in tools_for(SKILL)]
+    assert "search_requirements" in [s.name for s in tools_for(SKILL, "dis")]
     _import_standard(ctx.store, 1)
     assert "error" not in call_tool(ctx, "search_requirements", {"query": "amber"})
+
+
+def test_platform_tool_is_for_dis_runs_only(ctx6):
+    names = [s.name for s in tools_for(ctx6.skill, "ipv6")]
+    assert names == list(ctx6.skill.tools) and "search_requirements" not in names
+    _import_standard(ctx6.store, 1)
+    assert call_tool(ctx6, "search_requirements", {"query": "amber"}) == {
+        "error": "tool search_requirements is for DIS runs only"
+    }

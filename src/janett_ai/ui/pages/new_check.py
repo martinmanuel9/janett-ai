@@ -340,6 +340,9 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
                 )
             ]
         )
+        # Filled after the page renders, so a slow or failing API leaves the card as it was. The standard
+        # requirements are DIS requirements, so an IPv6 card has no related section.
+        related = [html.Span(id={"type": "new-related", "req": r["id"]})] if protocol_of(r) == "dis" else []
         cards.append(
             html.Button(
                 [
@@ -350,8 +353,7 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
                     html.Span(r["text"], className="text-sm text-muted"),
                     skill_line,
                     *badge,
-                    # Filled after the page renders, so a slow or failing API leaves the card as it was.
-                    html.Span(id={"type": "new-related", "req": r["id"]}),
+                    *related,
                 ],
                 id={"type": "new-usecase", "req": r["id"]},
                 n_clicks=0,

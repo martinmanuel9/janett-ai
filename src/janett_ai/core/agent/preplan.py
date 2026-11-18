@@ -11,7 +11,7 @@ from collections.abc import Callable
 from janett_ai.core.agent.loop import PROTOCOL_NAMES
 from janett_ai.core.agent.tools import AgentContext, call_tool
 from janett_ai.core.provider import ChatProvider
-from janett_ai.core.search import search_passages, search_standard
+from janett_ai.core.search import STANDARD_PROTOCOL, search_passages, search_standard
 
 PASSAGES = 5
 STANDARD_ROWS = 5
@@ -51,7 +51,8 @@ def _cut(text: str, limit: int) -> str:
 def _evidence(ctx: AgentContext) -> list[dict]:
     """Retrieves passages and standard requirements for the requirement, deduplicated and cut to `EVIDENCE_CHARS`.
 
-    Each item has `id`, `source` (`spec` or `standard`), and `text`. The total length of the texts stays within
+    Only a DIS run gets standard requirements, since they are DIS requirements. Each item has `id`, `source` (`spec`
+    or `standard`), and `text`. The total length of the texts stays within
     `EVIDENCE_CHARS`; the item that crosses the limit is shortened, and later items are left out.
     """
     req = ctx.requirement
@@ -60,10 +61,11 @@ def _evidence(ctx: AgentContext) -> list[dict]:
         {"id": c.chunk_id, "source": "spec", "text": " ".join(c.text.split())}
         for c in search_passages(ctx.store, ctx.embedder, query, ctx.corpus, PASSAGES)
     ]
-    found += [
-        {"id": r["requirement_id"], "source": "standard", "text": " ".join(str(r["text"]).split())}
-        for r in search_standard(ctx.store, ctx.embedder, query, k=STANDARD_ROWS)
-    ]
+    if ctx.protocol == STANDARD_PROTOCOL:
+        found += [
+            {"id": r["requirement_id"], "source": "standard", "text": " ".join(str(r["text"]).split())}
+            for r in search_standard(ctx.store, ctx.embedder, query, k=STANDARD_ROWS)
+        ]
     items: list[dict] = []
     ids: set[str] = set()
     texts: set[str] = set()

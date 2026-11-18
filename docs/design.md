@@ -457,12 +457,14 @@ manual verdicts, naming, and the architecture view.
 - **D65. What they're for.** The imported requirements are reference
   material, called **standard requirements**. They appear on the **RAG
   Knowledge** page beside the spec passages, searchable and filterable by
-  level and status. The agent gets a `search_requirements` tool. A standard
-  requirement can't be checked on its own. Promoting one into a checkable
+  level and status. The agent gets a `search_requirements` tool. They come
+  from the DIS standard, so only DIS runs get the tool and the BAU evidence
+  from them. A standard requirement can't be checked on its own. Promoting one into a checkable
   requirement, by mapping its fields to janett-ai's, is a later slice.
 - **D66. Related standard requirements.** Each requirement (use case) shows
   its five closest standard requirements by vector similarity, on its card
-  and in the agent's brief. They're computed on request, not stored.
+  and in the agent's brief. They're computed on request, not stored. IPv6
+  requirements have none, so their cards and briefs show no such section.
 
 #### Manual verdicts
 

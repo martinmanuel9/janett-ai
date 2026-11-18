@@ -317,3 +317,19 @@ def test_related_returns_five(standard_store):
     assert len({r["requirement_id"] for r in related}) == 5  # one row per requirement
     assert related_standard(standard_store, None, req) == []
     assert related_standard(standard_store, FailingEmbedder(), req) == []
+
+
+def test_related_is_empty_for_an_ipv6_requirement(standard_store):
+    embedder = HashEmbedder()
+    embed_pending(standard_store, embedder, "standard")
+    req = Requirement(
+        id="IP9.9",
+        group=9,
+        title="Amber gauge",
+        text="Reports quartz drift.",
+        drafting="now",
+        fields=[],
+        hello_world=None,
+        protocol="ipv6",
+    )
+    assert related_standard(standard_store, embedder, req) == []

@@ -79,6 +79,24 @@ def test_preplan_includes_standard_requirements(ctx):
     assert "REQ-9" in brief
 
 
+def test_preplan_of_an_ipv6_run_has_no_standard_requirements(ctx6):
+    ctx6.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id="REQ-9",
+                revision=1,
+                text="The invented system shall declare the next header.",
+                level="shall",
+                status="approved",
+            )
+        ]
+    )
+    _, steps, brief = run(ctx6, [expect()])
+    (evidence,) = [c for k, c in steps if k == "evidence"]
+    assert all(i["source"] != "standard" for i in evidence["items"])
+    assert "REQ-9" not in brief
+
+
 def test_preplan_survives_embedder_down(ctx):
     index_invented_spec(ctx.store)
     embed_pending(ctx.store, FakeEmbedder(), "dis")

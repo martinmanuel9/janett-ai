@@ -178,6 +178,16 @@ def test_run_records_effective_tools(make):
     assert isinstance(listed["tools"], list) and listed["tools"] == run["tools"]
 
 
+def test_ipv6_run_records_tools_without_the_dis_platform_tool(make):
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
+    capture_id = client.post("/captures/hello-world/IP6.2").json()["id"]
+    r = _start(client, capture_id, requirement_id="IP6.2")
+    assert r.status_code == 202, r.text
+    run = _wait(client, r.json()["id"])
+    assert run["tools"] == client.store.approved_skill_for("IP6.2")[0].tools
+    assert "search_requirements" not in run["tools"]
+
+
 def test_api_steps_have_component(make):
     client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     capture_id = _capture(client)

@@ -11,7 +11,7 @@ from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for
 from janett_ai.core.provider import ChatProvider, ProviderError
 from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
-from janett_ai.core.search import related_standard
+from janett_ai.core.search import STANDARD_PROTOCOL, related_standard
 
 MAX_STEPS = 15
 TIME_LIMIT_S = 300
@@ -40,8 +40,11 @@ class AgentResult(BaseModel):
 def first_message(ctx: AgentContext) -> str:
     """Returns the start message, with up to five related standard requirements when the store has vectors for them.
 
-    The section holds at most `RELATED_LIMIT` characters.
+    Only a DIS run gets the section, since the standard requirements are DIS requirements. The section holds at most
+    `RELATED_LIMIT` characters.
     """
+    if ctx.protocol != STANDARD_PROTOCOL:
+        return START_MESSAGE
     rows = related_standard(ctx.store, ctx.embedder, ctx.requirement, 5)
     if not rows:
         return START_MESSAGE
@@ -90,7 +93,7 @@ def run_agent(
     start_message: str = START_MESSAGE,
 ) -> AgentResult:
     system = system_prompt(ctx)
-    tools = tools_for(ctx.skill)
+    tools = tools_for(ctx.skill, ctx.protocol)
     messages: list[dict] = [{"role": "user", "content": start_message}]
     start = clock()
 

@@ -216,6 +216,15 @@ def test_brief_lists_five_related_when_short(ctx):
     assert section.count("(revision 1), may:") == 5
 
 
+def test_brief_of_an_ipv6_run_has_no_related_section(ctx6):
+    ctx6.embedder = HashEmbedder()
+    ctx6.store.upsert_standard_requirements(
+        [StandardRequirement(requirement_id="S-1", revision=1, text="Short.", level="may", status="approved")]
+    )
+    embed_pending(ctx6.store, ctx6.embedder, "standard")
+    assert first_message(ctx6) == START_MESSAGE
+
+
 def test_policy_check_recorded_after_propose_rule(ctx):
     bad = {**DRAFT, "cites": ["UC1.2"]}
     _, steps, _ = run(ctx, [call("propose_rule", {"rule": bad}), *happy_turns()])

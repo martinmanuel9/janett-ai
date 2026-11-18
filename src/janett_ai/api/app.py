@@ -832,7 +832,7 @@ def create_app(
                     observer_budget=body.observer_budget,
                     rounds=MAX_ROUNDS,
                     critic_model=critic_model,
-                    tools=effective_tools(skill),
+                    tools=effective_tools(skill, ctx.protocol),
                 )
             except Conflict as exc:
                 raise HTTPException(409, str(exc)) from exc

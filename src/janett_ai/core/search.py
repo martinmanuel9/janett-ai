@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 RRF_K = 60
 CANDIDATES = 20
+# The imported standard requirements come from the DIS standard (IEEE 1278.1); no other protocol has any.
+STANDARD_PROTOCOL = "dis"
 
 
 def search_passages(store: "Store", embedder: Embedder | None, query: str, corpus: str, k: int = 5) -> list[Chunk]:
@@ -88,9 +90,10 @@ def search_standard(
 def related_standard(store: "Store", embedder: Embedder | None, requirement: "Requirement", k: int = 5) -> list[dict]:
     """Returns the `k` current standard requirements nearest to the requirement's title and text, closest first.
 
-    Returns `[]` when there is no embedder, no vectors from its model, a database error, or a text that can't be embedded.
+    The standard requirements are DIS requirements, so an IPv6 requirement has none. Returns `[]` also when there is
+    no embedder, no vectors from its model, a database error, or a text that can't be embedded.
     """
-    if embedder is None or not _standard_vectors(store, embedder):
+    if requirement.protocol != STANDARD_PROTOCOL or embedder is None or not _standard_vectors(store, embedder):
         return []
     try:
         vector = embedder.embed([f"{requirement.title} {requirement.text}"])[0]

@@ -19,7 +19,7 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft, Verdict, rule_json_schema
 from janett_ai.core.score import Finding
-from janett_ai.core.search import search_passages, search_standard
+from janett_ai.core.search import STANDARD_PROTOCOL, search_passages, search_standard
 from janett_ai.core.skills import AGENT_TOOLS, PLATFORM_TOOLS, Skill
 from janett_ai.core.store import Store
 
@@ -178,20 +178,27 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 assert set(TOOL_SPECS) == set(AGENT_TOOLS) | set(PLATFORM_TOOLS)
 
 
-def tools_for(skill: Skill) -> list[ToolSpec]:
-    """Returns the specs of the tools that `skill` allows, then the platform tools."""
-    return [TOOL_SPECS[name] for name in effective_tools(skill)]
+def tools_for(skill: Skill, protocol: Protocol) -> list[ToolSpec]:
+    """Returns the specs of the tools a `protocol` run with `skill` is offered. See `effective_tools`."""
+    return [TOOL_SPECS[name] for name in effective_tools(skill, protocol)]
 
 
-def effective_tools(skill: Skill) -> list[str]:
-    """Returns the names of the tools a run with `skill` is offered: the skill's tools, then the platform tools."""
-    return [*skill.tools, *PLATFORM_TOOLS]
+def effective_tools(skill: Skill, protocol: Protocol) -> list[str]:
+    """Returns the names of the tools a `protocol` run with `skill` is offered: the skill's tools, then the platform
+    tools.
+
+    The platform tool `search_requirements` searches the DIS standard requirements, so only a DIS run gets it.
+    """
+    platform = [*PLATFORM_TOOLS] if protocol == STANDARD_PROTOCOL else []
+    return [*skill.tools, *platform]
 
 
 def call_tool(ctx: AgentContext, name: str, arguments: dict) -> dict:
     """Runs one tool. Returns `{"error": ...}` for any problem; never raises."""
     try:
-        if name not in effective_tools(ctx.skill):
+        if name in PLATFORM_TOOLS and name not in effective_tools(ctx.skill, ctx.protocol):
+            return {"error": f"tool {name} is for DIS runs only"}
+        if name not in effective_tools(ctx.skill, ctx.protocol):
             return {"error": f"tool {name} isn't allowed by skill {ctx.skill.name}"}
         if not isinstance(arguments, dict):
             return {"error": "arguments must be a JSON object"}

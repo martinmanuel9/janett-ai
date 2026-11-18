@@ -1691,6 +1691,25 @@ def test_new_check_cards_render_five_related_ids_with_hover_text():
     assert client.calls == [("related_requirements", ("UC1.1", 5))]
 
 
+def test_new_check_ipv6_cards_have_no_related_section():
+    ipv6 = {
+        "id": "IP6.2",
+        "title": "Hop limit",
+        "text": "Invented text.",
+        "protocol": "ipv6",
+        "hello_world": "x",
+        "drafting": "now",
+    }
+    page = nc.layout(_new_client(requirements=[*WIZARD_REQUIREMENTS, ipv6]), step="usecase")
+    cards = [b.id["req"] for b in _find(page, "Button") if isinstance(b.id, dict) and b.id.get("type") == "new-usecase"]
+    placeholders = [
+        s.id["req"]
+        for s in _find(page, "Span")
+        if isinstance(getattr(s, "id", None), dict) and s.id["type"] == "new-related"
+    ]
+    assert "IP6.2" in cards and placeholders == ["UC1.1", "UC1.4", "UC2.3"]
+
+
 def test_new_check_related_failure_leaves_only_that_card_empty():
     def handler(request):
         if "UC1.4" in request.url.path:

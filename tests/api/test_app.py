@@ -1573,7 +1573,7 @@ def test_related_and_passages_endpoints(make):
     _import_standard(client)
     assert client.get("/requirements/UC1.4/related").json() == []  # no vectors yet
     assert client.get("/requirements/NOPE/related").status_code == 404
-    assert client.get("/requirements/IP6.2/related").status_code == 200
+    assert client.get("/requirements/IP6.2/related").json() == []  # the standard requirements are DIS only
     index_rfcs(client.store)
     found = client.get("/passages?corpus=ipv6&q=hop limit&k=3").json()
     assert 0 < len(found) <= 3
