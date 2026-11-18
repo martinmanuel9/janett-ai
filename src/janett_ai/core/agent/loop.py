@@ -11,11 +11,14 @@ from janett_ai.core.agent.tools import AgentContext, call_tool, tools_for
 from janett_ai.core.provider import ChatProvider, ProviderError
 from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
+from janett_ai.core.search import related_standard
 
 MAX_STEPS = 15
 TIME_LIMIT_S = 300
 START_MESSAGE = "Start. Check the capture against the target requirement."
 NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
+RELATED_HEADING = "Related standard requirements (reference only; search_requirements finds more):"
+RELATED_LIMIT = 2000
 BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
 
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
@@ -32,6 +35,21 @@ class AgentResult(BaseModel):
     findings: list[Finding] = []
     summary: str = ""
     error: str | None = None
+
+
+def first_message(ctx: AgentContext) -> str:
+    """Returns the start message, with up to five related standard requirements when the store has vectors for them.
+
+    The section holds at most `RELATED_LIMIT` characters.
+    """
+    rows = related_standard(ctx.store, ctx.embedder, ctx.requirement, 5)
+    if not rows:
+        return START_MESSAGE
+    lines = [f"- {r['requirement_id']} (revision {r['revision']}), {r['level']}: {r['text']}" for r in rows]
+    section = "\n".join([RELATED_HEADING, *lines])
+    if len(section) > RELATED_LIMIT:
+        section = section[: RELATED_LIMIT - 1].rstrip() + "…"
+    return f"{START_MESSAGE}\n\n{section}"
 
 
 def system_prompt(ctx: AgentContext) -> str:

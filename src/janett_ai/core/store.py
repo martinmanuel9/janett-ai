@@ -46,8 +46,23 @@ def _ts(column: str) -> str:
 
 _AGENT_RUN_COLUMNS = (
     "id, capture_id, requirement_id, skill_name, skill_version, model, think, status, findings, summary, error, "
-    f"{_ts('created')}, {_ts('finished')}, seconds, observer_budget, rounds, critic_model"
+    f"{_ts('created')}, {_ts('finished')}, seconds, observer_budget, rounds, critic_model, tools"
 )
+
+
+_STANDARD_COLUMNS = (
+    "c.requirement_id, c.revision, c.level, c.status, c.context, c.text, c.pdu_types, c.fields, c.not_checkable"
+)
+
+
+def _standard_filter(level: str | None, status: str | None) -> tuple[str, tuple]:
+    """Returns a WHERE clause over alias `c` and its arguments."""
+    clauses, args = [], []
+    for column, value in (("level", level), ("status", status)):
+        if value is not None:
+            clauses.append(f"c.{column} = %s")
+            args.append(value)
+    return ("WHERE " + " AND ".join(clauses) if clauses else ""), tuple(args)
 
 
 # Corpora whose passages get vectors. "standard" is the imported requirements, keyed `{requirement_id}@{revision}`.
@@ -459,6 +474,12 @@ class Store:
     def vector_count(self, corpus: str, model: str | None = None) -> int:
         """Returns how many passages of `corpus` have a vector, from `model` when it is set."""
         with self._tx() as conn:
+            if corpus == "standard":
+                row = conn.execute(
+                    "SELECT count(*) AS n FROM standard_requirement_embeddings WHERE (%s::text IS NULL OR model = %s)",
+                    (model, model),
+                ).fetchone()
+                return int(row["n"])
             row = conn.execute(
                 "SELECT count(*) AS n FROM chunk_embeddings WHERE corpus = %s AND (%s::text IS NULL OR model = %s)",
                 (corpus, model, model),
@@ -479,6 +500,69 @@ class Store:
                 (_vector_text(vector), corpus, model, k),
             ).fetchall()
         return [_to_chunk(r) for r in rows]
+
+    # Standard requirements
+
+    def standard_requirements(
+        self, *, level: str | None = None, status: str | None = None, limit: int = 50, offset: int = 0
+    ) -> tuple[int, list[dict]]:
+        """Returns the number of current standard requirements that match the filters, and one page of them by ID."""
+        where, args = _standard_filter(level, status)
+        with self._tx() as conn:
+            total = conn.execute(f"SELECT count(*) AS n FROM standard_requirements_current c {where}", args).fetchone()
+            rows = conn.execute(
+                f"SELECT {_STANDARD_COLUMNS} FROM standard_requirements_current c {where} "
+                'ORDER BY c.requirement_id COLLATE "C" LIMIT %s OFFSET %s',
+                (*args, limit, offset),
+            ).fetchall()
+        return int(total["n"]), rows
+
+    def search_standard_fts(
+        self, query: str, words: list[str], k: int, level: str | None, status: str | None
+    ) -> list[dict]:
+        """Returns up to `k` current standard requirements by keyword, best first.
+
+        Rows that contain `query` verbatim, such as an exact ID, come first. Then come rows that match any of `words`.
+        """
+        where, args = _standard_filter(level, status)
+        joiner = "AND" if where else "WHERE"
+        match = " OR ".join(f'"{w}"' for w in words)
+        with self._tx() as conn:
+            exact = conn.execute(
+                f"SELECT {_STANDARD_COLUMNS} FROM standard_requirements_current c {where} {joiner} "
+                "position(lower(%s) in lower(c.requirement_id || ' ' || c.text)) > 0 "
+                'ORDER BY c.requirement_id COLLATE "C" LIMIT %s',
+                (*args, query, k),
+            ).fetchall()
+            fuzzy = conn.execute(
+                f"SELECT {_STANDARD_COLUMNS} FROM standard_requirements_current c, "
+                f"websearch_to_tsquery('english', %s) q {where} {joiner} c.tsv @@ q "
+                'ORDER BY ts_rank_cd(c.tsv, q) DESC, c.requirement_id COLLATE "C" LIMIT %s',
+                (match, *args, k),
+            ).fetchall()
+        seen = {r["requirement_id"] for r in exact}
+        return [*exact, *(r for r in fuzzy if r["requirement_id"] not in seen)][:k]
+
+    def nearest_standard(
+        self, vector: list[float], k: int, *, model: str, level: str | None = None, status: str | None = None
+    ) -> list[dict]:
+        """Returns the `k` current standard requirements whose `model` vectors are nearest, closest first."""
+        where, args = _standard_filter(level, status)
+        with self._tx() as conn:
+            conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+            return conn.execute(
+                "WITH near AS MATERIALIZED ("
+                "  SELECT c.requirement_id, c.revision, "
+                "    e.embedding OPERATOR(extensions.<=>) %s::extensions.vector AS dist "
+                "  FROM standard_requirement_embeddings e "
+                "  JOIN standard_requirements_current c ON c.requirement_id = e.requirement_id "
+                f"    AND c.revision = e.revision {where.replace('WHERE', 'AND', 1) if where else ''} "
+                "  WHERE e.model = %s ORDER BY dist LIMIT %s) "
+                f"SELECT {_STANDARD_COLUMNS} FROM near n "
+                "JOIN standard_requirements_current c ON c.requirement_id = n.requirement_id "
+                'ORDER BY n.dist, c.requirement_id COLLATE "C"',
+                (_vector_text(vector), *args, model, k),
+            ).fetchall()
 
     # Captures
 
@@ -798,8 +882,9 @@ class Store:
         observer_budget: int = 8,
         rounds: int = 1,
         critic_model: str | None = None,
+        tools: list[str] | None = None,
     ) -> int:
-        """Stores a new agent run with status `running` and returns its ID.
+        """Stores a new agent run with status `running` and returns its ID. `tools` is its effective tool list.
 
         Raises `Conflict` when another run is already running.
         """
@@ -807,8 +892,8 @@ class Store:
             with self._tx() as conn:
                 row = conn.execute(
                     "INSERT INTO agent_runs (capture_id, requirement_id, skill_name, skill_version, model, think, "
-                    "status, observer_budget, rounds, critic_model) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, 'running', %s, %s, %s) RETURNING id",
+                    "status, observer_budget, rounds, critic_model, tools) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, 'running', %s, %s, %s, %s) RETURNING id",
                     (
                         capture_id,
                         requirement_id,
@@ -819,6 +904,7 @@ class Store:
                         observer_budget,
                         rounds,
                         critic_model,
+                        Jsonb(tools or []),
                     ),
                 ).fetchone()
         except psycopg.errors.UniqueViolation as exc:

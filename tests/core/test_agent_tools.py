@@ -4,8 +4,9 @@ from janett_ai.core.agent.tools import TOOL_SPECS, call_tool, tools_for
 from janett_ai.core.ipv6.fields import IPV6_FIELDS
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import load_seed_rules, rule_json_schema
-from janett_ai.core.skills import AGENT_TOOLS, load_builtin_skills
+from janett_ai.core.skills import AGENT_TOOLS, PLATFORM_TOOLS, load_builtin_skills
 from janett_ai.core.spec import index_rfcs
+from janett_ai.core.standard import StandardRequirement
 
 SKILL = next(s for s in load_builtin_skills() if s.name == "header-identification")
 REQ = next(r for r in load_requirements() if r.id == "UC1.4")
@@ -25,9 +26,9 @@ def _draft(rule_id="AI-test-length", **over):
 
 
 def test_every_tool_has_a_spec_with_required():
-    assert set(TOOL_SPECS) == set(AGENT_TOOLS)
+    assert set(TOOL_SPECS) == set(AGENT_TOOLS) | set(PLATFORM_TOOLS)
     assert all("required" in s.parameters for s in TOOL_SPECS.values())
-    assert [s.name for s in tools_for(SKILL)] == SKILL.tools
+    assert [s.name for s in tools_for(SKILL)] == [*SKILL.tools, *PLATFORM_TOOLS]
 
 
 def test_capture_summary_counts(ctx):
@@ -252,3 +253,40 @@ def test_search_spec_uses_the_context_embedder(ctx6):
 def test_rule_schema_says_cites_holds_requirement_ids():
     description = rule_json_schema()["properties"]["cites"]["description"]
     assert "requirement IDs" in description and "citations" in description
+
+
+def _import_standard(store, n):
+    store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i:02d}",
+                revision=1,
+                text=f"Invented amber gauge sentence {i}.",
+                level="shall",
+                status="approved",
+            )
+            for i in range(n)
+        ]
+    )
+
+
+def test_search_requirements_tool_caps_k(ctx):
+    _import_standard(ctx.store, 14)
+    out = call_tool(ctx, "search_requirements", {"query": "amber gauge", "k": 50})
+    assert len(out["requirements"]) == 10
+    assert {"requirement_id", "revision", "level", "status", "context", "text"} <= set(out["requirements"][0])
+    assert len(call_tool(ctx, "search_requirements", {"query": "amber gauge"})["requirements"]) == 5
+
+
+def test_search_requirements_tool_reports_problems(ctx):
+    assert "query" in call_tool(ctx, "search_requirements", {"query": " "})["error"]
+    assert "k must" in call_tool(ctx, "search_requirements", {"query": "x", "k": 0})["error"]
+    out = call_tool(ctx, "search_requirements", {"query": "amber"})
+    assert out["requirements"] == [] and "nothing to search" in out["note"]
+
+
+def test_platform_tool_always_offered(ctx):
+    assert "search_requirements" not in SKILL.tools
+    assert "search_requirements" in [s.name for s in tools_for(SKILL)]
+    _import_standard(ctx.store, 1)
+    assert "error" not in call_tool(ctx, "search_requirements", {"query": "amber"})

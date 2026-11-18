@@ -157,3 +157,12 @@ def test_start_maps_a_conflict_from_the_store_to_409(make, monkeypatch):
     r = _start(client, capture_id)
     assert r.status_code == 409, r.text
     assert "already running" in r.json()["detail"]
+
+
+def test_run_records_effective_tools(make):
+    client = make(lambda _id: FakeChatProvider([finish()]))
+    run = _wait(client, _start(client, _capture(client)).json()["id"])
+    assert run["tools"][-1] == "search_requirements"
+    assert run["tools"][:-1] == client.store.approved_skill_for("UC1.4")[0].tools
+    (listed,) = client.get("/agent-runs").json()
+    assert listed["tools"] == run["tools"]

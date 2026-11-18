@@ -19,8 +19,8 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft, Verdict, rule_json_schema
 from janett_ai.core.score import Finding
-from janett_ai.core.search import search_passages
-from janett_ai.core.skills import AGENT_TOOLS, Skill
+from janett_ai.core.search import search_passages, search_standard
+from janett_ai.core.skills import AGENT_TOOLS, PLATFORM_TOOLS, Skill
 from janett_ai.core.store import Store
 
 MAX_ROWS = 50
@@ -31,6 +31,8 @@ NO_SPEC_NOTE = "The DIS standard isn't mounted, so there's nothing to search."
 NO_RFC_NOTE = "The IPv6 RFCs aren't indexed yet, so there's nothing to search."
 NO_SOURCE = "The rule cites no source."
 SEARCH_RESULTS = 5
+MAX_REQUIREMENT_RESULTS = 10
+NO_STANDARD_NOTE = "No standard requirements are imported, so there is nothing to search."
 _OPS = ("eq", "ne", "lt", "gt", "in")
 
 
@@ -116,6 +118,17 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         {"query": {"type": "string", "description": "Search words."}},
         ["query"],
     ),
+    "search_requirements": _spec(
+        "search_requirements",
+        "Search the standard requirements imported for reference, by words or by meaning. "
+        "Each result has a requirement_id, revision, level, status, context, and text. "
+        "They are reference material: you can't check one on its own.",
+        {
+            "query": {"type": "string", "description": "Search words."},
+            "k": {"type": "integer", "description": f"Results to return, 1 to {MAX_REQUIREMENT_RESULTS}. Default 5."},
+        },
+        ["query"],
+    ),
     "propose_rule": _spec(
         "propose_rule",
         "Save a draft rule. The rule cites the requirement you are checking. "
@@ -162,18 +175,23 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         ["findings", "summary"],
     ),
 }
-assert set(TOOL_SPECS) == set(AGENT_TOOLS)
+assert set(TOOL_SPECS) == set(AGENT_TOOLS) | set(PLATFORM_TOOLS)
 
 
 def tools_for(skill: Skill) -> list[ToolSpec]:
-    """Returns the specs of the tools that `skill` allows."""
-    return [TOOL_SPECS[name] for name in skill.tools]
+    """Returns the specs of the tools that `skill` allows, then the platform tools."""
+    return [TOOL_SPECS[name] for name in effective_tools(skill)]
+
+
+def effective_tools(skill: Skill) -> list[str]:
+    """Returns the names of the tools a run with `skill` is offered: the skill's tools, then the platform tools."""
+    return [*skill.tools, *PLATFORM_TOOLS]
 
 
 def call_tool(ctx: AgentContext, name: str, arguments: dict) -> dict:
     """Runs one tool. Returns `{"error": ...}` for any problem; never raises."""
     try:
-        if name not in ctx.skill.tools:
+        if name not in effective_tools(ctx.skill):
             return {"error": f"tool {name} isn't allowed by skill {ctx.skill.name}"}
         if not isinstance(arguments, dict):
             return {"error": "arguments must be a JSON object"}
@@ -295,6 +313,19 @@ def _search_spec(ctx: AgentContext, args: dict) -> dict:
     return {
         "passages": [{"chunk_id": p.chunk_id, "source": page_label(corpus, p.page), "text": p.text} for p in passages]
     }
+
+
+def _search_requirements(ctx: AgentContext, args: dict) -> dict:
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ToolError("query must be a non-empty string")
+    k = args.get("k", SEARCH_RESULTS)
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ToolError(f"k must be an integer from 1 to {MAX_REQUIREMENT_RESULTS}")
+    rows = search_standard(ctx.store, ctx.embedder, query, k=min(k, MAX_REQUIREMENT_RESULTS))
+    if not rows and not ctx.store.chunk_count("standard"):
+        return {"requirements": [], "note": NO_STANDARD_NOTE}
+    return {"requirements": rows}
 
 
 def _parse_citations(raw: Any) -> list[dict]:
@@ -422,6 +453,7 @@ _HANDLERS = {
     "capture_summary": _capture_summary,
     "query_packets": _query_packets,
     "search_spec": _search_spec,
+    "search_requirements": _search_requirements,
     "propose_rule": _propose_rule,
     "trial_run": _trial_run,
     "finish": _finish,

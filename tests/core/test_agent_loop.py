@@ -2,9 +2,20 @@ import json
 
 import httpx
 
-from janett_ai.core.agent.loop import MAX_STEPS, TIME_LIMIT_S, AgentResult, run_agent, system_prompt
+from janett_ai.core.agent.loop import (
+    MAX_STEPS,
+    RELATED_LIMIT,
+    START_MESSAGE,
+    TIME_LIMIT_S,
+    AgentResult,
+    first_message,
+    run_agent,
+    system_prompt,
+)
+from janett_ai.core.embeddings import HashEmbedder, embed_pending
 from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
 from janett_ai.core.records import FIELDS
+from janett_ai.core.standard import StandardRequirement
 from janett_ai.llm import OllamaChat
 from tests.agent_turns import call, finish, happy_turns
 
@@ -154,3 +165,41 @@ def test_unparsable_ollama_tool_call_is_retried(ctx):
 
 def _ollama_finish():
     return {"function": {"name": "finish", "arguments": {"findings": [], "summary": "clean"}}}
+
+
+def test_brief_without_vectors_is_the_plain_start_message(ctx):
+    assert first_message(ctx) == START_MESSAGE
+
+
+def test_brief_lists_related_capped(ctx):
+    ctx.embedder = HashEmbedder()
+    filler = " ".join(["invented length header words"] * 30)
+    ctx.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i}", revision=1, text=f"{filler} sentence {i}.", level="shall", status="approved"
+            )
+            for i in range(8)
+        ]
+    )
+    embed_pending(ctx.store, ctx.embedder, "standard")
+    message = first_message(ctx)
+    head, section = message.split("\n\n", 1)
+    assert head == START_MESSAGE
+    assert section.startswith("Related standard requirements")
+    assert len(section) <= RELATED_LIMIT
+    assert section.count("(revision 1), shall:") <= 5
+    assert "S-" in section
+
+
+def test_brief_lists_five_related_when_short(ctx):
+    ctx.embedder = HashEmbedder()
+    ctx.store.upsert_standard_requirements(
+        [
+            StandardRequirement(requirement_id=f"S-{i}", revision=1, text=f"Short {i}.", level="may", status="approved")
+            for i in range(8)
+        ]
+    )
+    embed_pending(ctx.store, ctx.embedder, "standard")
+    section = first_message(ctx).split("\n\n", 1)[1]
+    assert section.count("(revision 1), may:") == 5

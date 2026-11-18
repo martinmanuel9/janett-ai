@@ -114,3 +114,8 @@ def test_ipv6_skill_teaches_the_derived_fields_and_missing_values():
     skill = next(s for s in load_builtin_skills() if s.name == "ipv6-header-check")
     for term in ("src_is_multicast", "final_next_header", "upper_protocol", "never a pass"):
         assert term in skill.body
+
+
+def test_skill_cannot_list_platform_tool():
+    with pytest.raises(ValidationError, match="platform tool"):
+        Skill(**_skill(tools=[*_ALL_TOOLS, "search_requirements"]))

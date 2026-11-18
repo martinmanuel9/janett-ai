@@ -1425,3 +1425,46 @@ def test_refresh_wakes_the_worker_and_health_reports_ready(make_store):
             time.sleep(0.05)
         assert client.get("/health").json()["corpora"]["ipv6"] == "ready"
     assert store.vector_count("ipv6", "hash") == store.chunk_count("ipv6") > 0
+
+
+def _import_standard(client, n=7):
+    from janett_ai.core.standard import StandardRequirement
+
+    client.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i}",
+                revision=1,
+                text=f"Invented amber gauge sentence {i}.",
+                level="may" if i % 2 else "shall",
+                status="approved",
+            )
+            for i in range(n)
+        ]
+    )
+
+
+def test_standard_requirements_endpoint_paginates(make):
+    client = make()
+    _import_standard(client)
+    page = client.get("/standard-requirements?limit=3&offset=2").json()
+    assert page["total"] == 7
+    assert [r["requirement_id"] for r in page["rows"]] == ["S-2", "S-3", "S-4"]
+    assert client.get("/standard-requirements?level=may").json()["total"] == 3
+    found = client.get("/standard-requirements?q=sentence 4&limit=2").json()
+    assert found["rows"][0]["requirement_id"] == "S-4"
+    assert client.get("/standard-requirements?limit=0").status_code == 422
+    assert client.get("/standard-requirements?level=must").status_code == 422
+
+
+def test_related_and_passages_endpoints(make):
+    client = make()
+    _import_standard(client)
+    assert client.get("/requirements/UC1.4/related").json() == []  # no vectors yet
+    assert client.get("/requirements/NOPE/related").status_code == 404
+    assert client.get("/requirements/IP6.2/related").status_code == 200
+    index_rfcs(client.store)
+    found = client.get("/passages?corpus=ipv6&q=hop limit&k=3").json()
+    assert 0 < len(found) <= 3
+    assert set(found[0]) == {"chunk_id", "page", "text"}
+    assert client.get("/passages?corpus=other&q=x").status_code == 422

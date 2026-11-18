@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from janett_ai.core.agent.loop import PROTOCOL_NAMES, START_MESSAGE, TIME_LIMIT_S, AgentResult, run_agent
+from janett_ai.core.agent.loop import PROTOCOL_NAMES, TIME_LIMIT_S, AgentResult, first_message, run_agent
 from janett_ai.core.agent.loop import _parse_arguments as parse_arguments
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.chunks import Chunk
@@ -219,7 +219,7 @@ def run_roles(
                 time_limit_s=min(TIME_LIMIT_S, settings.time_limit_s - (clock() - start)),
                 think=think,
                 clock=clock,
-                start_message=START_MESSAGE if decision is None else _revise_message(round_, disputed, decision),
+                start_message=first_message(ctx) if decision is None else _revise_message(round_, disputed, decision),
             )
             if ctx.findings is not None:
                 findings, summary = ctx.findings, ctx.summary

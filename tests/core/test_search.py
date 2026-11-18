@@ -10,7 +10,9 @@ from janett_ai.api.app import create_app
 from janett_ai.core.chunks import Chunk, keyword_chunks
 from janett_ai.core.embeddings import EmbeddingError, EmbeddingWorker, HashEmbedder, OllamaEmbedder, embed_pending
 from janett_ai.core.provider import FakeProvider
-from janett_ai.core.search import search_passages
+from janett_ai.core.requirements import Requirement
+from janett_ai.core.search import related_standard, search_passages, search_standard
+from janett_ai.core.standard import StandardRequirement
 from janett_ai.core.store import EMBED_DIM, _vector_text
 
 TARGET = "The quartz lattice resists drift under load."
@@ -222,3 +224,96 @@ def test_worker_marks_a_failing_embedder_failed(store):
         assert worker.status()["ipv6"] == "failed"
     finally:
         worker.stop()
+
+
+STANDARD_KEYS = {
+    "requirement_id", "revision", "level", "status", "context", "text", "pdu_types", "fields", "not_checkable"
+}  # fmt: skip
+
+
+def _standard(rid, text, level="shall", status="approved", revision=1):
+    return StandardRequirement(requirement_id=rid, revision=revision, text=text, level=level, status=status)
+
+
+@pytest.fixture
+def standard_store(store):
+    store.upsert_standard_requirements(
+        [
+            _standard("S-1", "The amber gauge reports quartz drift."),
+            _standard("S-2", "The amber gauge may report quartz drift twice.", level="may", status="draft"),
+            _standard("S-3", "A copper valve closes under quartz load.", level="should"),
+            _standard("S-3", "A copper valve closes under heavy quartz load.", level="should", revision=2),
+            _standard("S-4", "Unrelated invented sentence about marble."),
+            _standard("S-5", "Another invented sentence about granite."),
+            _standard("S-6", "A third invented sentence about basalt."),
+        ]
+    )
+    return store
+
+
+def test_search_standard_filters_level_and_status(standard_store):
+    embedder = HashEmbedder()
+    embed_pending(standard_store, embedder, "standard")
+    for emb in (None, embedder):
+        everything = search_standard(standard_store, emb, "amber quartz")
+        assert {r["requirement_id"] for r in everything} >= {"S-1", "S-2"}
+        assert set(everything[0]) == STANDARD_KEYS
+        assert {r["requirement_id"] for r in search_standard(standard_store, emb, "amber quartz", level="may")} == {
+            "S-2"
+        }
+        shall = search_standard(standard_store, emb, "amber quartz", level="shall", status="approved")
+        assert {r["requirement_id"] for r in shall} <= {"S-1", "S-4", "S-5", "S-6"}
+        assert "S-2" not in {r["requirement_id"] for r in shall}
+        drafts = search_standard(standard_store, emb, "amber quartz", status="draft")
+        assert [r["requirement_id"] for r in drafts] == ["S-2"]
+
+
+def test_search_standard_uses_only_the_current_revision(standard_store):
+    rows = search_standard(standard_store, None, "copper valve")
+    assert [(r["requirement_id"], r["revision"]) for r in rows] == [("S-3", 2)]
+
+
+def test_search_standard_keyword_only_without_vectors(standard_store):
+    expected = ["S-1", "S-2"]
+    assert [r["requirement_id"] for r in search_standard(standard_store, None, "amber gauge")][:2] == expected
+    # An embedder with nothing embedded yet behaves the same, and an exact ID ranks first.
+    assert [r["requirement_id"] for r in search_standard(standard_store, HashEmbedder(), "amber gauge")][:2] == expected
+    assert search_standard(standard_store, HashEmbedder(), "S-4")[0]["requirement_id"] == "S-4"
+    assert search_standard(standard_store, None, "   ") == []
+
+
+def test_search_standard_falls_back_when_embedding_fails(standard_store):
+    embed_pending(standard_store, HashEmbedder(), "standard")
+    expected = search_standard(standard_store, None, "amber gauge")
+    failing = FailingEmbedder()
+    failing.name = "hash"  # has vectors for this model name, so the query embedding is what fails
+    assert search_standard(standard_store, failing, "amber gauge") == expected
+
+
+def test_search_standard_hybrid_ranks_by_meaning_too(standard_store):
+    embedder = HashEmbedder()
+    embed_pending(standard_store, embedder, "standard")
+    found = search_standard(standard_store, embedder, "granite sentence", k=3)
+    assert found[0]["requirement_id"] == "S-5"
+    assert len(found) <= 3
+
+
+def test_related_returns_five(standard_store):
+    embedder = HashEmbedder()
+    embed_pending(standard_store, embedder, "standard")
+    req = Requirement(
+        id="UC9.9",
+        group=9,
+        title="Amber gauge",
+        text="Reports quartz drift.",
+        drafting="now",
+        fields=[],
+        hello_world=None,
+    )
+    related = related_standard(standard_store, embedder, req)
+    assert len(related) == 5
+    assert related[0]["requirement_id"] in {"S-1", "S-2"}
+    assert set(related[0]) == STANDARD_KEYS
+    assert len({r["requirement_id"] for r in related}) == 5  # one row per requirement
+    assert related_standard(standard_store, None, req) == []
+    assert related_standard(standard_store, FailingEmbedder(), req) == []

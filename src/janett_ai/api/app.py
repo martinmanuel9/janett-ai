@@ -19,7 +19,7 @@ from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult
 from janett_ai.core.agent.roles import RunSettings, run_roles
-from janett_ai.core.agent.tools import AgentContext
+from janett_ai.core.agent.tools import AgentContext, effective_tools
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
@@ -35,6 +35,7 @@ from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
 from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
+from janett_ai.core.search import related_standard, search_passages, search_standard
 from janett_ai.core.sections import packet_sections
 from janett_ai.core.skills import parse_skill
 from janett_ai.core.spec import index_pdf, index_rfcs, search, spec_indexed
@@ -389,6 +390,41 @@ def create_app(
             if protocol is None or r.protocol == protocol
         ]
 
+    @app.get("/standard-requirements")
+    def list_standard_requirements(
+        q: str = "",
+        level: Literal["shall", "should", "may"] | None = None,
+        status: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
+        """Lists the imported standard requirements as `{total, rows}`.
+
+        Without `q`, rows come ordered by `requirement_id`. With it, the best matches come first, by words and meaning.
+        `level` and `status` filter either way. `limit` and `offset` page the result.
+        """
+        if not q.strip():
+            total, rows = store.standard_requirements(level=level, status=status, limit=limit, offset=offset)
+            return {"total": total, "rows": rows}
+        found = search_standard(store, embedder, q, level=level, status=status, k=limit + offset)
+        return {"total": len(found), "rows": found[offset:]}
+
+    @app.get("/requirements/{req_id}/related")
+    def related_requirements(req_id: str, k: Annotated[int, Query(ge=1, le=20)] = 5) -> list[dict]:
+        """Returns the `k` standard requirements nearest to the requirement, closest first. Empty without vectors."""
+        req = next((r for r in load_requirements("ipv6") if r.id == req_id), None) or requirement(req_id)
+        return related_standard(store, embedder, req, k)
+
+    @app.get("/passages")
+    def search_corpus(
+        corpus: Literal["dis", "ipv6"], q: str = "", k: Annotated[int, Query(ge=1, le=50)] = 10
+    ) -> list[dict]:
+        """Returns up to `k` passages of the corpus that match `q`, each with `chunk_id`, `page`, and `text`."""
+        return [
+            {"chunk_id": c.chunk_id, "page": c.page, "text": c.text}
+            for c in search_passages(store, embedder, q, corpus, k)
+        ]
+
     @app.post("/captures")
     def upload_capture(file: UploadFile, protocol: Annotated[Protocol, Form()] = "dis") -> dict:
         """Stores an uploaded capture and returns its summary.
@@ -739,6 +775,7 @@ def create_app(
                     observer_budget=body.observer_budget,
                     rounds=body.rounds,
                     critic_model=critic_model,
+                    tools=effective_tools(skill),
                 )
             except Conflict as exc:
                 raise HTTPException(409, str(exc)) from exc
