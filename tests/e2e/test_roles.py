@@ -40,7 +40,13 @@ def test_ipv6_run_shows_both_lanes_and_citations(page, api_url):
 
 
 def test_rules_page_seed_citation_opens_rfc_section(page):
-    page.goto("/rules?protocol=ipv6")
+    # Dash renders the rule cards again right after the page opens, which replaces the chips. A click that lands
+    # before that render is lost, because Dash drops the callback result of a chip that no longer exists. So wait
+    # for the render to finish before clicking.
+    with page.expect_response(
+        lambda r: "_dash-update-component" in r.url and "..rules-body.children.." in (r.request.post_data or "")
+    ):
+        page.goto("/rules?protocol=ipv6")
     card = page.locator(".rule-card", has_text="SEED6-SRC-NOT-MULTICAST").first
     chip = card.locator(".citation-chips button").first
     expect(chip).to_contain_text("RFC 4291 §2.7")
