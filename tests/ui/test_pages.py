@@ -820,11 +820,11 @@ def test_guided_pages_preselect_the_capture_and_use_case():
     client = FakeClient(captures=[{"id": 9, "name": "hello"}], requirements=[UC14])
     page = manual.page_layout(client, capture="9", usecase="UC1.4")
     values = {d.id: d.value for d in _find(page, "Dropdown")}
-    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9, "manual-flag-as": None}
+    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9, "manual-flag-as": None, "manual-field": None}
     assert UC14["text"] in text_of(page)
     # An unknown choice is ignored rather than shown as a bad value.
     values = {d.id: d.value for d in _find(manual.page_layout(client, capture="77", usecase="UC9"), "Dropdown")}
-    assert values == {"manual-requirement": None, "manual-capture": None, "manual-flag-as": None}
+    assert values == {"manual-requirement": None, "manual-capture": None, "manual-flag-as": None, "manual-field": None}
     (picker,) = [
         d
         for d in _find(compare.layout([{"label": "9: hello", "value": 9}], 9), "Dropdown")

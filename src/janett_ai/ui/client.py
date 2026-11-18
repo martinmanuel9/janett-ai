@@ -114,8 +114,8 @@ class ApiClient:
         """Returns one spec page or RFC section as `{corpus, page, label, text}`, for the citation panel."""
         return self._request("GET", f"/spec/{corpus}/pages/{quote(str(page), safe='')}").json()
 
-    def submit_review(self, capture_id: int, seconds: int, flags: list[dict]) -> dict:
-        body = {"seconds": seconds, "flags": flags}
+    def submit_review(self, capture_id: int, seconds: int, verdicts: list[dict]) -> dict:
+        body = {"seconds": seconds, "verdicts": verdicts}
         return self._request("POST", f"/captures/{capture_id}/manual-reviews", json=body).json()
 
     def manual_review(self, review_id: int) -> dict:

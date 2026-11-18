@@ -397,3 +397,12 @@ def test_compare_cells_mention_inconclusive_only_above_zero():
     assert any("2 packets" in t and "inconclusive" in t for t in _titles(table))
     titled = [c for c in _walk(table) if getattr(c, "title", None)]
     assert all(getattr(c, "tabIndex", None) == 0 for c in titled)
+
+
+def test_manual_cell_shows_your_reason_for_each_failed_packet():
+    manual = {**SIDE, "seconds": 140, "review_id": 3, "manual_reason": {"12": "wrong length", "3": "bad PDU"}}
+    table = compare_views.comparison_table(_data(_row(manual=manual)))
+    text = text_of(table)
+    assert text.count("Your reason:") == 2
+    assert text.index("bad PDU") < text.index("wrong length")
+    assert "Your reason:" not in text_of(compare_views.comparison_table(_data()))

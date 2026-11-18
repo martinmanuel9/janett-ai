@@ -83,7 +83,9 @@ def test_manual_review_client_paths():
 
     client = make_client(handler)
     client.packets(3)
-    client.submit_review(3, 42, [{"requirement": "UC1.1", "packets": [1], "note": ""}])
+    client.submit_review(
+        3, 42, [{"requirement": "UC1.1", "packets": [1], "verdict": "pass", "reason": "", "field": None}]
+    )
     client.manual_review(9)
     client.manual_reviews(3)
     assert [(m, p) for m, p, _ in seen] == [
@@ -92,7 +94,10 @@ def test_manual_review_client_paths():
         ("GET", "/manual-reviews/9"),
         ("GET", "/captures/3/manual-reviews"),
     ]
-    assert json.loads(seen[1][2]) == {"seconds": 42, "flags": [{"requirement": "UC1.1", "packets": [1], "note": ""}]}
+    assert json.loads(seen[1][2]) == {
+        "seconds": 42,
+        "verdicts": [{"requirement": "UC1.1", "packets": [1], "verdict": "pass", "reason": "", "field": None}],
+    }
 
 
 def test_agent_client_paths():

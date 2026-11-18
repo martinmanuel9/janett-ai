@@ -450,6 +450,29 @@ def score_blocks(rows: list[dict], who: str, usecase: str | None = None) -> html
                         className="grid gap-3 sm:grid-cols-2 "
                         + ("xl:grid-cols-4" if who == "the agent" else "sm:grid-cols-3"),
                     ),
+                    *(
+                        [
+                            html.Div(
+                                [
+                                    _tile(
+                                        "Passes on clean packets",
+                                        row["passed_clean"],
+                                        "",
+                                        "Packets you passed that hold no planted fault. These are correct.",
+                                    ),
+                                    _tile(
+                                        "Passes on faulty packets",
+                                        row["passed_faulty"],
+                                        "",
+                                        "Packets you passed that hold a planted fault. These are misses.",
+                                    ),
+                                ],
+                                className="manual-passes mt-3 grid gap-3 sm:grid-cols-2",
+                            )
+                        ]
+                        if who == "you" and "passed_clean" in row
+                        else []
+                    ),
                 ]
             )
         )

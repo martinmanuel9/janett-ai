@@ -180,6 +180,28 @@ def _why(sentences: list[str]) -> html.Details:
     )
 
 
+def _your_reasons(reasons: dict[str, str] | None) -> list:
+    """Lists the reasons you gave for each packet you failed, in packet order."""
+    if not reasons:
+        return []
+    return [
+        html.Ul(
+            [
+                html.Li(
+                    [
+                        html.Span(f"Packet {packet}. ", className="font-mono"),
+                        html.Span("Your reason:", className="font-medium"),
+                        f" {reason}",
+                    ],
+                    className="your-reason",
+                )
+                for packet, reason in sorted(reasons.items(), key=lambda item: int(item[0]))
+            ],
+            className="mt-2 flex flex-col gap-1 text-xs text-fg",
+        )
+    ]
+
+
 def side_cell(row: dict, key: str, who: str) -> html.Td:
     """Shows one side of a row: recall, precision, and time, or why there's nothing to show."""
     side = row[key]
@@ -218,6 +240,7 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
                 + ([unsure] if unsure else [])
                 + [time_title]
             ),
+            *(_your_reasons(side.get("manual_reason")) if key == "manual" else []),
         ],
         className=_TD,
     )

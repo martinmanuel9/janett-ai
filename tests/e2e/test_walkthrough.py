@@ -63,7 +63,8 @@ def test_wizard_end_to_end(page, theme):
     for packet in planted.packets:
         page.locator(f'#manual-grid .ag-center-cols-container .ag-row[row-id="{packet}"]').click()
     expect(page.locator("#manual-selection")).not_to_have_text("No packets selected.")
-    page.locator("#manual-flag").click()
+    page.locator("#manual-note").fill("Length is wrong")
+    page.locator("#manual-fail").click()
     page.locator("#manual-submit").click()
     expect(page.locator("#wizard-text")).to_contain_text("Review submitted")
     page.locator("#wizard-next").click()
@@ -273,3 +274,31 @@ def test_rag_knowledge_searches_and_filters_standard_requirements(page, e2e_stor
     expect(page.locator("[title^='Invented']").first).to_be_attached()
     page.wait_for_load_state("networkidle")
     assert_no_dash_errors(page)
+
+
+def test_manual_review_marks_pass_and_fail_with_a_reason(page, api_url):
+    capture_id = _hello_capture(api_url, "UC1.4")
+    page.goto(f"/manual?capture={capture_id}&usecase=UC1.4")
+    page.locator("#manual-start").click()
+    row = '#manual-grid .ag-center-cols-container .ag-row[row-id="{}"]'
+
+    # A fail waits for a reason.
+    page.locator(row.format(2)).click()
+    expect(page.locator("#manual-fail")).to_be_disabled()
+    page.locator("#manual-note").fill("   ")
+    expect(page.locator("#manual-fail")).to_be_disabled()
+    page.locator("#manual-note").fill("Length is wrong")
+    page.locator("#manual-fail").click()
+    expect(page.locator("#manual-flags-list")).to_contain_text("Length is wrong")
+    expect(page.locator(row.format(2)).locator('[col-id="verdict"]')).to_have_text("Fail")
+
+    page.locator(row.format(3)).click()
+    page.locator("#manual-pass").click()
+    expect(page.locator(row.format(3)).locator('[col-id="verdict"]')).to_have_text("Pass")
+
+    page.locator("#manual-submit").click()
+    expect(page.locator("#manual-score")).to_contain_text("Review submitted")
+    expect(page.locator("#manual-score")).to_contain_text("Passes on clean packets")
+
+    page.goto(f"/compare?capture={capture_id}&usecase=UC1.4")
+    expect(page.locator("#compare-table")).to_contain_text("Your reason: Length is wrong")
