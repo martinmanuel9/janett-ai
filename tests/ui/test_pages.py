@@ -1736,3 +1736,19 @@ def test_running_canvas_note_says_the_round_and_the_dispute():
     ]
     note = text_of(ai_views.run_state(_run(status="running", steps=steps), [REQUIREMENT])["canvas_note"])
     assert "Round 2 of up to 3: BAU disputed packet 7." in note and "The run is in Planning." in note
+
+
+def test_selecting_a_component_shows_its_details_card():
+    page = ai.layout(_page_client(agent_runs=[]))
+    (hint,) = [d for d in _find(page, "Div") if getattr(d, "id", None) == "ai-component"]
+    assert ai_views.PICK_COMPONENT in text_of(hint)
+    app = ui.create_dash(_page_client(agent_runs=[]))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "show_component"]
+    assert key == "ai-component.children"
+    show = app.callback_map[key]["callback"].__wrapped__
+    card = text_of(show("rag"))
+    detail = narrate.COMPONENT_DETAILS["rag"]
+    assert "RAG Knowledge" in card and "Code decides" in card and detail["what"] in card and detail["outputs"] in card
+    # Clearing the selection takes the card away and brings back the hint.
+    cleared = text_of(show(None))
+    assert ai_views.PICK_COMPONENT in cleared and detail["what"] not in cleared

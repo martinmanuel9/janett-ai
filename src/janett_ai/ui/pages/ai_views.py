@@ -15,6 +15,7 @@ from janett_ai.ui.common import (
     BUTTON,
     BUTTON_PRIMARY,
     CARD,
+    LABEL,
     SECTION_HINT,
     SECTION_TITLE,
     actor_badge,
@@ -26,6 +27,7 @@ from janett_ui import ArchitectureCanvas, NumberTicker, StepTimeline
 NO_RUN_YET = "No run yet. Choose a capture, a requirement, and a model, then select Run agent."
 NO_FINDINGS = "The agent reported no findings."
 NO_PROPOSALS = "The run finished without proposing a rule, so there's nothing to approve."
+PICK_COMPONENT = "Select a component on the canvas to see what it does and show only its steps."
 PICK_FINDING = "Select a finding to see why the agent reported it."
 NO_OBSERVATIONS_YET = "No observations yet. Each appears as the observer reviews a packet."
 NO_OBSERVATIONS = "The observer reviewed no packets in this run."
@@ -137,6 +139,46 @@ def _canvas_note(run: dict | None, active: str | None) -> html.Div:
             "text-amber-700 dark:text-amber-300",
         )
     return html.P(text, className=f"text-sm {tone}")
+
+
+def component_card(component: str | None) -> html.Div:
+    """Explains one AI Enabler component: who acts, what it does, its input, and its output."""
+    detail = narrate.COMPONENT_DETAILS.get(component or "")
+    if detail is None:
+        return html.P(PICK_COMPONENT, className="text-sm text-muted")
+    column = "flex flex-col gap-1"
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.H3(detail["title"], className="text-sm font-semibold text-fg"),
+                    actor_badge(detail["actor_label"]),
+                ],
+                className="flex items-center gap-2",
+            ),
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Span("What it does", className=LABEL),
+                            html.P(detail["what"], className="text-sm text-fg"),
+                        ],
+                        className=column,
+                    ),
+                    html.Div(
+                        [html.Span("Input", className=LABEL), html.P(detail["inputs"], className="text-sm text-fg")],
+                        className=column,
+                    ),
+                    html.Div(
+                        [html.Span("Output", className=LABEL), html.P(detail["outputs"], className="text-sm text-fg")],
+                        className=column,
+                    ),
+                ],
+                className="mt-3 grid gap-3",
+            ),
+        ],
+        className="component-card rounded-lg border border-line bg-raised/40 p-4",
+    )
 
 
 def _timeline_note(run: dict | None, steps: list[dict], component: str | None) -> html.Div | None:
@@ -646,6 +688,7 @@ def run_view(state: dict) -> html.Div:
         " Each card is one step, in order."
         " Headlines come from fixed templates; the model's own words are labeled.",
         [
+            html.Div(component_card(None), id="ai-component", className="mb-3"),
             html.Div(state["timeline_empty"], id="ai-timeline-empty"),
             StepTimeline(id="ai-timeline", steps=state["steps"], open_keys=[]),
         ],

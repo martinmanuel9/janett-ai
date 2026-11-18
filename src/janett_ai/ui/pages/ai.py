@@ -23,7 +23,7 @@ from janett_ai.ui.common import (
     use_case_options,
 )
 from janett_ai.ui.inspector import inspector_panel, register_inspector
-from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view
+from janett_ai.ui.pages.ai_views import component_card, history_options, missing_run, run_state, run_view
 from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
 
@@ -424,6 +424,10 @@ def register(app, client: ApiClient) -> None:
         if not _clicked():
             return no_update
         return ctx.triggered_id["index"]
+
+    @app.callback(Output("ai-component", "children"), Input("ai-canvas", "selected"), prevent_initial_call=True)
+    def show_component(component):
+        return component_card(component)
 
     @app.callback(
         *(Output(ident, prop) for ident, prop, _ in _RUN_OUTPUTS),

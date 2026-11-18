@@ -2,6 +2,7 @@
 
 import json
 
+from janett_ai.core.agent.components import COMPONENT_LABELS
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import narrate
 from tests.agent_turns import expect, happy_turns
@@ -826,3 +827,13 @@ def test_explain_score_mentions_inconclusive_only_above_zero():
     said = narrate.explain_score({**ROW, "inconclusive": 2}, "the agent")
     assert "2 packets" in said["inconclusive"] and "inconclusive" in said["inconclusive"]
     assert "1 packet " in narrate.explain_score({**ROW, "inconclusive": 1}, "the agent")["inconclusive"]
+
+
+def test_every_component_has_details():
+    assert set(narrate.COMPONENT_DETAILS) == set(COMPONENT_LABELS)
+    for component, detail in narrate.COMPONENT_DETAILS.items():
+        assert set(detail) == {"title", "actor_label", "what", "inputs", "outputs"}
+        assert detail["title"] == COMPONENT_LABELS[component]
+        assert detail["actor_label"] in ("AI proposes", "Code decides")
+    assert "Policy check" in narrate.COMPONENT_DETAILS["bau"]["what"]
+    assert "citation" in narrate.COMPONENT_DETAILS["policies"]["what"]

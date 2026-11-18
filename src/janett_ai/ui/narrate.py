@@ -52,6 +52,71 @@ COUNT_UNITS = {
 _TRANSITIONS = ("component_start", "component_end", "component_error")
 
 
+def _detail(component: str, actor: str, what: str, inputs: str, outputs: str) -> dict:
+    return {
+        "title": COMPONENT_LABELS[component],
+        "actor_label": ACTOR_LABELS[actor],
+        "what": what,
+        "inputs": inputs,
+        "outputs": outputs,
+    }
+
+
+# What each component does, for the details card that shows when you select it on the canvas.
+COMPONENT_DETAILS: dict[str, dict] = {
+    "monitoring": _detail(
+        "monitoring",
+        "code",
+        "Code reads the capture and summarizes it: how many packets, of which types, with which field values."
+        " The agent's packet searches belong here too.",
+        "The capture's decoded packets.",
+        "A capture summary, and the packets each search finds.",
+    ),
+    "rag": _detail(
+        "rag",
+        "code",
+        "Code retrieves the passages of the standard and the standard requirements that match the requirement,"
+        " so the AI can cite them.",
+        "The requirement, and the indexed standard when it is mounted.",
+        "Passages and requirements, each with an ID to cite.",
+    ),
+    "bau": _detail(
+        "bau",
+        "ai",
+        "Before planning, the AI states what it expects to see in the capture. After Execution, it reviews the"
+        " rules' verdicts packet by packet, and agrees or disputes with citations. The Policy check reviews"
+        " each observation and upholds or challenges it. BAU never changes a verdict, a finding, or a score.",
+        "The capture summary, the retrieved passages, and the rules' verdicts.",
+        "An expectation, and an observation for each reviewed packet. A dispute with a verified citation starts"
+        " another round.",
+    ),
+    "planning": _detail(
+        "planning",
+        "ai",
+        "The AI drafts rules from the brief that Monitoring, RAG Knowledge, and BAU wrote. After each round it"
+        " decides to accept, revise the rule, re-run the observer, or stop.",
+        "The skill, the brief, and the observations of the round before.",
+        "Draft rules, and a decision for each round.",
+    ),
+    "policies": _detail(
+        "policies",
+        "code",
+        "Code checks each draft rule before it runs: the rule kind and the fields must be ones the skill allows,"
+        " and its citation must be verified against the standard.",
+        "A draft rule and the skill.",
+        "A pass or a reason the rule can't run.",
+    ),
+    "execution": _detail(
+        "execution",
+        "code",
+        "Code trial-runs each draft rule over the capture and reports the packets it fails. A draft decides"
+        " nothing until you approve it.",
+        "A checked draft rule and the capture.",
+        "A trial run: the packets checked, and the ones that fail.",
+    ),
+}
+
+
 def step_component(step: dict) -> str:
     """Returns the AI Enabler component of an API agent step, deriving it for a step that doesn't carry one."""
     component = step.get("component")
