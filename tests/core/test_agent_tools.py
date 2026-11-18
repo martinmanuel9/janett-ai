@@ -299,3 +299,55 @@ def test_platform_tool_is_for_dis_runs_only(ctx6):
     assert call_tool(ctx6, "search_requirements", {"query": "amber"}) == {
         "error": "tool search_requirements is for DIS runs only"
     }
+
+
+CLAUSES = ["The length field counts every octet.", "The version matches the standard in use, such as 7."]
+
+
+def _trialed(ctx):
+    rule_id = call_tool(ctx, "propose_rule", {"rule": _draft()})["rule_id"]
+    call_tool(ctx, "trial_run", {"rule_id": rule_id})
+    return rule_id
+
+
+def test_finish_with_a_checklist_needs_every_clause(ctx):
+    ctx.clauses = CLAUSES
+    rule_id = _trialed(ctx)
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C1", "rule_id": rule_id}]})
+    assert "Not covered: C2 (The version matches the standard in use, such as 7.)" in out["error"]
+    assert ctx.findings is None
+
+
+def test_finish_without_clauses_names_them_all(ctx):
+    ctx.clauses = CLAUSES
+    out = call_tool(ctx, "finish", {"findings": [], "summary": ""})
+    assert "C1 (" in out["error"] and "C2 (" in out["error"]
+
+
+def test_finish_accepts_a_rule_or_a_reason_per_clause(ctx):
+    ctx.clauses = CLAUSES
+    rule_id = _trialed(ctx)
+    covered = [{"clause": "c1", "rule_id": rule_id}, {"clause": "C2", "reason": "The capture has no version field."}]
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": covered})
+    assert out == {"accepted": 0, "clauses": 2}
+    assert ctx.findings == []
+
+
+def test_finish_rejects_an_untrialed_rule_for_a_clause(ctx):
+    ctx.clauses = CLAUSES[:1]
+    rule_id = call_tool(ctx, "propose_rule", {"rule": _draft()})["rule_id"]
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C1", "rule_id": rule_id}]})
+    assert "wasn't proposed and trial-run" in out["error"]
+
+
+def test_finish_rejects_a_blank_reason_and_an_unknown_clause(ctx):
+    ctx.clauses = CLAUSES[:1]
+    blank = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C1", "reason": " "}]})
+    assert "give a rule_id you trial-ran or a reason" in blank["error"]
+    unknown = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C9", "reason": "x"}]})
+    assert "there's no clause 'C9'" in unknown["error"]
+    assert ctx.findings is None
+
+
+def test_finish_without_a_checklist_ignores_clauses(ctx):
+    assert call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": "anything"}) == {"accepted": 0}

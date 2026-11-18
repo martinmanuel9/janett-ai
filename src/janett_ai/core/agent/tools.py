@@ -40,6 +40,8 @@ _OPS = ("eq", "ne", "lt", "gt", "in")
 class AgentContext:
     """The state of one agent run. `findings` stays None until the agent calls `finish`.
 
+    `clauses` is BAU's clause checklist for the round (D77). While it is set, `finish` needs an entry for each clause.
+
     `embedder` lets `search_spec` match meaning as well as keywords. Without it, search uses keywords only.
     """
 
@@ -55,6 +57,7 @@ class AgentContext:
     summary: str = ""
     protocol: Protocol = "dis"
     embedder: Embedder | None = None
+    clauses: list[str] | None = None
 
     @property
     def corpus(self) -> str:
@@ -171,6 +174,20 @@ TOOL_SPECS: dict[str, ToolSpec] = {
                 },
             },
             "summary": {"type": "string", "description": "One or two sentences."},
+            "clauses": {
+                "type": "array",
+                "description": "When the brief has a clause checklist: one entry per clause. Give the rule_id of "
+                "a rule you trial-ran for it, or a reason it can't be checked.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "clause": {"type": "string", "description": "The clause label, such as C1."},
+                        "rule_id": {"type": "string", "description": "A rule you trial-ran for the clause."},
+                        "reason": {"type": "string", "description": "Why no rule can check the clause."},
+                    },
+                    "required": ["clause"],
+                },
+            },
         },
         ["findings", "summary"],
     ),
@@ -441,8 +458,48 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
                 reason=reason,
             )
         )
+    covered = _check_clauses(ctx, args.get("clauses"))
     ctx.findings, ctx.summary = findings, summary
-    return {"accepted": len(findings)}
+    return {"accepted": len(findings)} if covered is None else {"accepted": len(findings), "clauses": covered}
+
+
+def _check_clauses(ctx: AgentContext, raw: Any) -> int | None:
+    """Checks that `finish` covers every clause of the checklist (D77), and returns how many it covers.
+
+    A clause is covered by a rule proposed and trial-run in this run, or by a reason it can't be checked. Raises a
+    `ToolError` that names each uncovered clause. Returns None when the round has no checklist.
+    """
+    if not ctx.clauses:
+        return None
+    labels = {f"C{i}": text for i, text in enumerate(ctx.clauses, 1)}
+    entries = raw if isinstance(raw, list) else []
+    covered: set[str] = set()
+    problems: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("clause"), str):
+            raise ToolError("each clauses entry needs a clause label, such as C1")
+        label = entry["clause"].strip().upper()
+        if label not in labels:
+            raise ToolError(f"there's no clause {entry['clause']!r}; the clauses are {', '.join(labels)}")
+        rule_id, reason = entry.get("rule_id"), entry.get("reason")
+        if isinstance(rule_id, str) and rule_id:
+            rule = ctx.proposed.get(rule_id)
+            if rule is None or (rule.id, rule.version) not in ctx.trials:
+                problems.append(f"{label}: rule {rule_id!r} wasn't proposed and trial-run in this run")
+                continue
+            covered.add(label)
+        elif isinstance(reason, str) and reason.strip():
+            covered.add(label)
+        else:
+            problems.append(f"{label}: give a rule_id you trial-ran or a reason it can't be checked")
+    missing = [f"{label} ({text})" for label, text in labels.items() if label not in covered]
+    if missing:
+        detail = f" {'; '.join(problems)}." if problems else ""
+        raise ToolError(
+            f"Cover every clause before you finish. Not covered: {'; '.join(missing)}.{detail} "
+            "Propose and trial-run a rule for each, or give a reason it can't be checked."
+        )
+    return len(labels)
 
 
 def _finding_status(ctx: AgentContext, rule: Rule) -> tuple[str, str]:

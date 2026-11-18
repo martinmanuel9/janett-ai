@@ -2,12 +2,16 @@ from janett_ai.core.agent import preplan
 from janett_ai.core.agent.preplan import (
     BRIEF_CHARS,
     BRIEF_HEADING,
+    CHECKLIST_HEADING,
+    CLAUSE_CHARS,
     EVIDENCE_CHARS,
     EXPECTATION_CHARS,
+    MAX_CLAUSES,
     NO_EXPECTATION,
     PASSAGE_CHARS,
     SUMMARY_CHARS,
     pre_plan,
+    split_clauses,
 )
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.embeddings import EmbeddingError, embed_pending
@@ -287,4 +291,67 @@ def test_brief_stays_within_its_total(ctx, monkeypatch):
     monkeypatch.setattr(preplan, "search_passages", lambda *_args: many_passages(count=5, words=400))
     monkeypatch.setattr(preplan, "call_tool", lambda *_args: {"pad": "x" * 5000})
     _, _, brief = run(ctx, [ChatTurn(text="Expect this. " * 500)])
+    assert len(brief) <= BRIEF_CHARS
+
+
+CHECKLIST = (
+    "Clauses:\n"
+    "C1: The length field counts every octet.\n"
+    "- **C2:** The version matches the standard in use, such as 7.\n"
+    "C3: \n"
+    "C1: The length field counts every octet.\n"
+    "Compliant packets declare their true length."
+)
+
+
+def test_split_clauses_takes_the_labeled_lines():
+    clauses, rest = split_clauses(CHECKLIST)
+    assert clauses == ["The length field counts every octet.", "The version matches the standard in use, such as 7."]
+    assert rest == "Compliant packets declare their true length."
+
+
+def test_split_clauses_without_a_checklist_keeps_the_text():
+    assert split_clauses(EXPECTATION) == ([], EXPECTATION)
+
+
+def test_split_clauses_caps_count_and_length():
+    text = "\n".join(f"C{i}: {'x' * 300} {i}" for i in range(1, 10))
+    clauses, _ = split_clauses(text)
+    assert len(clauses) == MAX_CLAUSES == 6
+    assert all(len(c) <= CLAUSE_CHARS == 160 for c in clauses)
+
+
+def test_bau_asks_for_clauses_and_the_requirement_text_wins(ctx):
+    model, _, _ = run(ctx, [expect()])
+    ((_, messages, _, _),) = model.calls
+    prompt = messages[0]["content"]
+    assert "Clauses:" in prompt and "C1: <condition>" in prompt
+    assert "The requirement's own text wins over the standard's wording." in prompt
+
+
+def test_preplan_sets_the_checklist_and_lists_it_in_the_brief(ctx):
+    _, steps, brief = run(ctx, [expect(CHECKLIST)])
+    (expectation,) = [c for k, c in steps if k == "expectation"]
+    assert expectation["clauses"] == ctx.clauses and len(ctx.clauses) == 2
+    assert expectation["text"] == "Compliant packets declare their true length."
+    assert CHECKLIST_HEADING in brief
+    assert "  C2: The version matches the standard in use, such as 7." in brief
+    assert brief.index(CHECKLIST_HEADING) < brief.index("- BAU, what to expect:")
+
+
+def test_preplan_without_clauses_clears_an_earlier_checklist(ctx):
+    ctx.clauses = ["left over from an earlier round"]
+    _, _, brief = run(ctx, [expect()])
+    assert ctx.clauses is None and CHECKLIST_HEADING not in brief
+
+
+def test_a_failed_bau_leaves_no_checklist(ctx):
+    ctx.clauses = ["left over from an earlier round"]
+    run(ctx, [ChatTurn(text="")])
+    assert ctx.clauses is None
+
+
+def test_brief_with_a_full_checklist_stays_within_its_total(ctx, monkeypatch):
+    long = "\n".join(f"C{i}: {'y' * 200} {i}" for i in range(1, 10)) + "\n" + "z" * 5000
+    _, _, brief = run(ctx, [expect(long)])
     assert len(brief) <= BRIEF_CHARS

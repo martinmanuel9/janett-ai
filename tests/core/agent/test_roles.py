@@ -599,3 +599,26 @@ def test_stop_during_preplan_skips_the_controller(ctx):
     assert (result.status, result.error) == ("stopped", "stopped by the user")
     assert controller.calls == []
     assert "component_start" not in [k for k, c, *_ in steps if c.get("component") == "bau"]
+
+
+def test_finish_without_the_checklist_is_refused_until_every_clause_is_covered(ctx):
+    index_invented_spec(ctx.store)
+    checklist = expect("Clauses:\nC1: The length counts every octet.\nC2: The version is 7.\nCompliant packets.")
+    covered = [
+        {"clause": "C1", "rule_id": "AI-uc14-len"},
+        {"clause": "C2", "reason": "No rule kind checks the version here."},
+    ]
+    found = [{"rule_id": "AI-uc14-len", "explanation": "bad length"}]
+    turns = [
+        checklist,
+        *happy_turns(),  # its finish leaves the clauses out, so it's refused
+        call("finish", {"findings": found, "summary": "done", "clauses": covered}),
+        observe(),
+        decide(),
+    ]
+    controller, steps, result = run(ctx, turns, observer_budget=1)
+    finishes = [c["result"] for k, c, _, _ in steps if k == "tool" and c["name"] == "finish"]
+    assert "Not covered: C1" in finishes[0]["error"] and "C2" in finishes[0]["error"]
+    assert finishes[1] == {"accepted": 1, "clauses": 2}
+    assert result.status == "done" and len(result.findings) == 1
+    assert "C2: The version is 7." in controller.calls[1][1][0]["content"]

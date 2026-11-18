@@ -151,6 +151,16 @@ def test_finish():
     assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 2}))["headline"] == "Finished with 2 findings"
     assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 1}))["headline"] == "Finished with 1 finding"
     assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 0}))["headline"] == "Finished with no findings"
+    assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 1, "clauses": 3}))["headline"] == (
+        "Finished with 1 finding, covering 3 clauses"
+    )
+
+
+def test_expectation_with_clauses_lists_them_first():
+    step = {"step": 4, "kind": "expectation", "content": {"text": "Compliant packets.", "clauses": ["A.", "B."]}}
+    card = narrate.narrate_step(step)
+    assert card["headline"] == "BAU split the requirement into 2 clauses and stated what it expects to see"
+    assert card["reasoning"] == "C1: A.\nC2: B.\n\nCompliant packets."
 
 
 def test_tool_error_uses_first_line():

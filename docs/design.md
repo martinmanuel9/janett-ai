@@ -535,6 +535,15 @@ manual verdicts, naming, and the architecture view.
   subagents in a worktree. A preview stack on port 18050 runs with its own
   project, image, and database volume, and the DIS PDF mounted. A browser
   walkthrough comes before the merge, which happens only when you ask.
+- **D77. The clause checklist (Q37).** BAU's pre-planning answer starts
+  with the requirement split into numbered clauses (`C1:`, `C2:`, at most six,
+  160 characters each), keeping exact values such as a version number. The
+  brief lists them for Planning. While a round has a checklist, `finish` is
+  refused until each clause names a rule proposed and trial-run in this run,
+  or gives a reason no rule can check it; the refusal names the uncovered
+  clauses. The system prompt says the target requirement's own text wins over
+  the standard's wording. A round whose BAU gives no clauses has no checklist,
+  so a failed BAU never blocks `finish`.
 
 ## Out of scope for v1
 

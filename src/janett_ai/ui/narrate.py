@@ -333,7 +333,9 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
         return f"{tested}; {skipped}" if skipped else tested
     if name == "finish":
         count = result.get("accepted") or 0
-        return f"Finished with {_plural(count, 'finding')}" if count else "Finished with no findings"
+        done = f"Finished with {_plural(count, 'finding')}" if count else "Finished with no findings"
+        clauses = result.get("clauses")
+        return f"{done}, covering {_plural(clauses, 'clause')}" if clauses else done
     return f"Ran {name}"
 
 
@@ -380,8 +382,14 @@ def narrate_step(step: dict) -> dict:
         card["reasoning"] = ", ".join(str(i.get("id")) for i in items if isinstance(i, dict)) or None
     elif step["kind"] == "expectation":
         card["actor"] = "ai"
-        card["headline"] = "BAU stated what it expects to see"
-        card["reasoning"] = content.get("text") or None
+        clauses = [c for c in content.get("clauses") or [] if isinstance(c, str)]
+        card["headline"] = (
+            f"BAU split the requirement into {_plural(len(clauses), 'clause')} and stated what it expects to see"
+            if clauses
+            else "BAU stated what it expects to see"
+        )
+        checklist = "\n".join(f"C{i}: {c}" for i, c in enumerate(clauses, 1))
+        card["reasoning"] = "\n\n".join(t for t in (checklist, content.get("text")) if t) or None
     elif step["kind"] == "component_error":
         label = COMPONENT_LABELS.get(content.get("component", ""), "A component")
         card["headline"] = f"{label} failed, so the round went on without it: {content.get('message', '')}"

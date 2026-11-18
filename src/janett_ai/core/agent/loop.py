@@ -25,6 +25,8 @@ PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 
 PREAMBLE = """You are a {protocol} conformance analyst.
 Work only on the target requirement.
+The target requirement's own text wins over the standard's wording: check every condition it states, with its exact
+values.
 Use the tools, and never guess packet numbers.
 Every finding must name a rule you trial-ran that failed.
 Call `finish` when you're done, even when you found nothing."""

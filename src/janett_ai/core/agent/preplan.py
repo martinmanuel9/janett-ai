@@ -1,7 +1,8 @@
 """The pre-planning phase: Monitoring, RAG Knowledge, and BAU brief the controller before it plans (D72, R21).
 
 **Monitoring** summarizes the capture, **RAG Knowledge** retrieves spec passages and standard requirements, and
-**BAU** states what compliant and noncompliant packets look like. Each part is optional: a failure records a
+**BAU** splits the requirement into a clause checklist and states what compliant and noncompliant packets look
+like. Each part is optional: a failure records a
 `component_error` step and the phase goes on without that part.
 
 The brief carries what pre-planning found, so Planning doesn't search again for it: the capture summary, the top
@@ -11,6 +12,7 @@ passages with their citable `chunk_id`s, and (DIS runs only) the related standar
 """
 
 import json
+import re
 from collections.abc import Callable
 
 from janett_ai.core.agent.loop import PROTOCOL_NAMES
@@ -29,14 +31,22 @@ SUMMARY_CHARS = 1500
 BRIEF_PASSAGES = 5
 PASSAGE_CHARS = 4000
 STANDARD_CHARS = EVIDENCE_CHARS - PASSAGE_CHARS
-FRAMING_CHARS = 900  # headings, labels, IDs, and the instruction
-BRIEF_CHARS = SUMMARY_CHARS + PASSAGE_CHARS + STANDARD_CHARS + EXPECTATION_CHARS + FRAMING_CHARS
+FRAMING_CHARS = 1100  # headings, labels, IDs, and the instructions
+# The clause checklist (D77): at most 6 clauses of at most 160 characters each.
+MAX_CLAUSES = 6
+CLAUSE_CHARS = 160
+CLAUSES_CHARS = MAX_CLAUSES * CLAUSE_CHARS
+BRIEF_CHARS = SUMMARY_CHARS + PASSAGE_CHARS + STANDARD_CHARS + EXPECTATION_CHARS + CLAUSES_CHARS + FRAMING_CHARS
 NO_EXPECTATION = "The model gave no expectation."
 BRIEF_HEADING = "Brief from Monitoring, RAG Knowledge, and BAU:"
 GATHERED_WITH_PASSAGES = (
     "The capture summary and these passages are already gathered, so don't call capture_summary again. "
     "You can cite those chunk_ids directly in propose_rule and quote their text. "
     "Use search_spec only for something they don't cover."
+)
+CHECKLIST_HEADING = (
+    "- BAU, clause checklist. Propose and trial-run a rule for each clause, or say why it can't be checked. "
+    "finish needs a clauses entry for every one:"
 )
 GATHERED_SUMMARY_ONLY = (
     "The capture summary is already gathered, so don't call capture_summary again. "
@@ -56,8 +66,15 @@ Capture summary:
 Retrieved evidence:
 {evidence}
 
-Describe what a compliant packet looks like for this requirement, and what a noncompliant packet looks like.
+First, on a line of its own, write `Clauses:`. Under it, list each condition the requirement states, one per line,
+as `C1: <condition>`, `C2: <condition>`, and so on, at most {max_clauses}. Keep the requirement's exact values, such
+as a version number. The requirement's own text wins over the standard's wording.
+
+Then describe what a compliant packet looks like for this requirement, and what a noncompliant packet looks like.
 Name the record fields that show the difference. Cite the evidence by the ID in brackets, such as [p1#1]."""
+
+_CLAUSES_LINE = re.compile(r"^\W*clauses\W*$", re.IGNORECASE)
+_CLAUSE = re.compile(r"^[\s*_-]*C(\d+)[\s*_]*[:.)\-]\s*(.+?)\s*$", re.IGNORECASE)
 
 Record = Callable[[str, dict], None]
 
@@ -68,6 +85,28 @@ def _describe(exc: Exception) -> str:
 
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def split_clauses(text: str) -> tuple[list[str], str]:
+    """Splits BAU's answer into its clause checklist and the rest of the text (D77).
+
+    A clause is a line such as `C1: <condition>`; the `Clauses:` line above them is dropped. Returns at most
+    `MAX_CLAUSES` clauses, each cut to `CLAUSE_CHARS`, without duplicates and in order, and the remaining text. A
+    clause line that is empty after its label isn't a clause.
+    """
+    clauses: list[str] = []
+    rest: list[str] = []
+    for line in text.splitlines():
+        match = _CLAUSE.match(line)
+        if match:
+            clause = " ".join(match.group(2).strip("*_ ").split())
+            if clause and clause not in clauses and len(clauses) < MAX_CLAUSES:
+                clauses.append(_cut(clause, CLAUSE_CHARS))
+            continue
+        if _CLAUSES_LINE.match(line):
+            continue
+        rest.append(line)
+    return clauses, "\n".join(rest).strip()
 
 
 def _evidence(ctx: AgentContext) -> list[dict]:
@@ -126,6 +165,7 @@ def pre_plan(
     summary: dict | None = None
     evidence: list[dict] | None = None
     expectation: str | None = None
+    ctx.clauses = None  # each round states its own checklist
 
     def monitoring() -> None:
         nonlocal summary
@@ -151,14 +191,16 @@ def pre_plan(
             text=req.text,
             summary=json.dumps(summary) if summary is not None else "(Monitoring found no summary.)",
             evidence=listed or "(RAG Knowledge found no evidence, so there's nothing to cite.)",
+            max_clauses=MAX_CLAUSES,
         )
         system = EXPECT_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
         turn = model.chat(system, [{"role": "user", "content": prompt}], [], think)
-        text = (turn.text or "").strip()
-        if not text:
+        clauses, text = split_clauses((turn.text or "").strip())
+        if not text and not clauses:
             raise ValueError(NO_EXPECTATION)
         expectation = _cut(text, EXPECTATION_CHARS)
-        record("expectation", {"text": expectation, "thinking": turn.thinking})
+        ctx.clauses = clauses or None
+        record("expectation", {"text": expectation, "clauses": clauses, "thinking": turn.thinking})
 
     for component, part in (("monitoring", monitoring), ("rag", rag), ("bau", bau)):
         if halted() is not None:
@@ -170,7 +212,7 @@ def pre_plan(
             record("component_error", {"component": component, "message": _describe(exc)})
         else:
             record("component_end", {"component": component})
-    return _brief(summary, evidence, expectation)
+    return _brief(summary, evidence, expectation, ctx.clauses)
 
 
 def _listed(items: list[dict], limit: int, count: int | None = None) -> list[str]:
@@ -189,7 +231,9 @@ def _listed(items: list[dict], limit: int, count: int | None = None) -> list[str
     return lines
 
 
-def _brief(summary: dict | None, evidence: list[dict] | None, expectation: str | None) -> str | None:
+def _brief(
+    summary: dict | None, evidence: list[dict] | None, expectation: str | None, clauses: list[str] | None = None
+) -> str | None:
     """Builds the brief for Planning, within `BRIEF_CHARS`. Returns None when there is nothing to say."""
     if summary is None and evidence is None and expectation is None:
         return None
@@ -205,6 +249,8 @@ def _brief(summary: dict | None, evidence: list[dict] | None, expectation: str |
         lines += ["- RAG Knowledge, passages (chunk_id in brackets, then the source):", *passages]
     if standard:
         lines += ["- RAG Knowledge, related standard requirements (ID in brackets, then the level):", *standard]
-    if expectation is not None:
+    if clauses:
+        lines += [CHECKLIST_HEADING, *(f"  C{i}: {c}" for i, c in enumerate(clauses, 1))]
+    if expectation:
         lines.append(f"- BAU, what to expect:\n{expectation}")
     return "\n".join(lines)
