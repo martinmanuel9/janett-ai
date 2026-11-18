@@ -650,6 +650,21 @@ def explain_score(row: dict | None, who: str, labeled: bool = False) -> dict[str
     return said
 
 
+def explain_passes(row: dict, labeled: bool = False) -> str | None:
+    """Says how your passes count: a pass on a clean packet is correct, and one on a faulty packet is a miss.
+
+    Returns None without ground truth or without the pass counts.
+    """
+    clean, faulty = row.get("passed_clean"), row.get("passed_faulty")
+    if clean is None or faulty is None:
+        return None
+    good, bad = ("compliant", "noncompliant") if labeled else ("clean", "faulty")
+    return (
+        f"A pass on a {good} packet counts as correct, and one on a {bad} packet as a miss."
+        f" You passed {_plural(clean, f'{good} packet')} and {_plural(faulty, f'{bad} packet')}."
+    )
+
+
 def percent(value: float | None) -> int | None:
     """Turns a ratio such as a recall of 0.5 into a whole percent, or None when it's unknown."""
     return None if value is None else round(value * 100)

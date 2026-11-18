@@ -850,6 +850,29 @@ def test_compare_shows_manual_reason(make):
     assert other["manual"]["manual_reason"] == {}
 
 
+def test_compare_shows_the_agents_reason_and_your_pass_counts(make):
+    from janett_ai.core.score import Finding
+
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    clean = next(i for i in range(50) if i not in packets)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="wrong size"), _verdict([clean], verdict="pass")]}
+    client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    run_id = client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+    base = {"rule_id": "R", "rule_version": 1, "outcome": "fail", "citations": [], "fields": [], "round": 1}
+    for explanation in ("An early invented explanation.", "The latest invented explanation."):
+        obs = {**base, "packet": packets[0], "assessment": "agree", "explanation": explanation}
+        client.store.add_agent_step(run_id, "observation", obs, role="observer", round=1)
+    finding = Finding(requirement="UC1.4", packets=packets, note="An invented finding note.")
+    client.store.finish_agent_run(run_id, "done", [finding], "", None, 1)
+    row = next(r for r in client.get(f"/captures/{capture_id}/compare").json()["rows"] if r["requirement"] == "UC1.4")
+    assert row["ai"]["agent_reason"] == {
+        str(p): "The latest invented explanation." if p == packets[0] else "An invented finding note." for p in packets
+    }
+    assert (row["manual"]["passed_clean"], row["manual"]["passed_faulty"]) == (1, 0)
+    assert "passed_clean" not in row["ai"]
+
+
 def test_manual_review_without_ground_truth(make):
     client = make()
     pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content

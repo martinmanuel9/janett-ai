@@ -101,6 +101,8 @@ class ManualReviewRequest(BaseModel):
 
 
 SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall", "inconclusive")
+# Only a manual review passes packets, so only Compare's manual side carries these.
+PASS_FIELDS = ("passed_clean", "passed_faulty")
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 
 
@@ -631,27 +633,22 @@ def create_app(
         """Compares manual review, AI agent, and approved rules, per requirement.
 
         Each side is null when it has not run. Its score fields are null when the capture has no ground truth.
+        The manual side adds the pass counts, `passed_clean` and `passed_faulty`, and `manual_reason`, your reason for
+        each packet you failed. The AI side adds `agent_reason`, the agent's reason for each packet it flagged.
         A labeled capture has one row, `IP6.*`, that scores each side's flagged packets across every IPv6 requirement.
         Other captures have one row per drafted requirement of the capture's protocol.
         """
         info = get_info(capture_id)
         has_truth = info["planted"] is not None or info["labels"] is not None
 
-        def side(rows: list[dict] | None, requirement_id: str, **extra) -> dict:
+        def side(rows: list[dict] | None, requirement_id: str, fields=SCORE_FIELDS, **extra) -> dict:
             row = next((r for r in rows or [] if r["requirement"] == requirement_id), None)
             if not has_truth:
-                counts = dict.fromkeys(SCORE_FIELDS)
+                counts = dict.fromkeys(fields)
             elif row is None:
-                counts = {
-                    "planted": 0,
-                    "detected": 0,
-                    "false_alarms": 0,
-                    "precision": None,
-                    "recall": None,
-                    "inconclusive": 0,
-                }
+                counts = {k: None if k in ("precision", "recall") else 0 for k in fields}
             else:
-                counts = {k: row[k] for k in SCORE_FIELDS}
+                counts = {k: row[k] for k in fields}
             return {**counts, **extra}
 
         def manual_reasons(requirement_id: str) -> dict[str, str]:
@@ -661,6 +658,26 @@ def create_app(
                 if v.verdict == "fail" and (info["labels"] is not None or v.requirement == requirement_id):
                     for p in v.packets:
                         reasons.setdefault(str(p), []).append(v.reason)
+            return {p: "; ".join(dict.fromkeys(r)) for p, r in reasons.items()}
+
+        def agent_reasons(runs: list[dict], requirement_id: str) -> dict[str, str]:
+            """Maps each packet the agent flagged to its reason: the observer's latest explanation for the packet,
+            or else the finding's note. A labeled row spans every requirement."""
+            reasons: dict[str, list[str]] = {}
+            for run in runs:
+                explained: dict[int, str] = {}
+                for step in store.agent_run(run["id"])["steps"]:
+                    obs = step["content"]
+                    if step["kind"] == "observation" and str(obs.get("explanation") or "").strip():
+                        explained[obs["packet"]] = obs["explanation"]
+                for f in run["findings"] or []:
+                    finding = Finding.model_validate(f)
+                    if info["labels"] is None and finding.requirement != requirement_id:
+                        continue
+                    for p in finding.packets:
+                        reason = explained.get(p) or finding.note
+                        if reason.strip():
+                            reasons.setdefault(str(p), []).append(reason)
             return {p: "; ".join(dict.fromkeys(r)) for p, r in reasons.items()}
 
         reviews = store.manual_reviews(capture_id)
@@ -703,6 +720,7 @@ def create_app(
                     else ai_runs[0]["seconds"],
                     run_id=ai_runs[0]["id"],
                     model=ai_runs[0]["model"],
+                    agent_reason=agent_reasons(ai_runs, target_id),
                 )
             rows.append(
                 {
@@ -713,6 +731,7 @@ def create_app(
                     else side(
                         manual_rows,
                         target_id,
+                        SCORE_FIELDS + PASS_FIELDS,
                         seconds=reviews[0]["seconds"],
                         review_id=reviews[0]["id"],
                         manual_reason=manual_reasons(target_id),
