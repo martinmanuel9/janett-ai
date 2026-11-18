@@ -335,7 +335,11 @@ def _tool_headline(name: str, arguments: dict, result: dict) -> str:
         count = result.get("accepted") or 0
         done = f"Finished with {_plural(count, 'finding')}" if count else "Finished with no findings"
         clauses = result.get("clauses")
-        return f"{done}, covering {_plural(clauses, 'clause')}" if clauses else done
+        if not clauses:
+            return done
+        unsure = result.get("inconclusive") or 0
+        flagged = f"; {_plural(unsure, 'failing rule')} it didn't report became inconclusive" if unsure else ""
+        return f"{done}, covering {_plural(clauses, 'clause')}{flagged}"
     return f"Ran {name}"
 
 
@@ -652,8 +656,8 @@ def explain_score(row: dict | None, who: str, labeled: bool = False) -> dict[str
     unsure = row.get("inconclusive") or 0
     if unsure:
         said["inconclusive"] = (
-            f"{subject} flagged {_plural(unsure, 'packet')} only in inconclusive findings, whose citations didn't"
-            " check out. They count toward no other score."
+            f"{subject} flagged {_plural(unsure, 'packet')} only in inconclusive findings: their citations"
+            " didn't check out, or Planning didn't report their failing rule. They count toward no other score."
         )
     return said
 

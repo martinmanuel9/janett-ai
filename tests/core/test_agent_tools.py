@@ -1,6 +1,6 @@
 import pytest
 
-from janett_ai.core.agent.tools import TOOL_SPECS, call_tool, tools_for
+from janett_ai.core.agent.tools import TOOL_SPECS, UNREPORTED, call_tool, tools_for
 from janett_ai.core.ipv6.fields import IPV6_FIELDS
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import load_seed_rules, rule_json_schema
@@ -329,8 +329,8 @@ def test_finish_accepts_a_rule_or_a_reason_per_clause(ctx):
     rule_id = _trialed(ctx)
     covered = [{"clause": "c1", "rule_id": rule_id}, {"clause": "C2", "reason": "The capture has no version field."}]
     out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": covered})
-    assert out == {"accepted": 0, "clauses": 2}
-    assert ctx.findings == []
+    assert out == {"accepted": 0, "clauses": 2, "inconclusive": 1}  # the C1 rule failed its trial
+    assert [f.status for f in ctx.findings] == ["inconclusive"]
 
 
 def test_finish_rejects_an_untrialed_rule_for_a_clause(ctx):
@@ -351,3 +351,36 @@ def test_finish_rejects_a_blank_reason_and_an_unknown_clause(ctx):
 
 def test_finish_without_a_checklist_ignores_clauses(ctx):
     assert call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": "anything"}) == {"accepted": 0}
+
+
+def test_an_unreported_failing_clause_rule_becomes_inconclusive(ctx, planted):
+    ctx.clauses = CLAUSES[:1]
+    rule_id = _trialed(ctx)
+    why = "The standard allows this."
+    entry = {"clause": "C1", "rule_id": rule_id, "reason": why}
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [entry]})
+    assert out == {"accepted": 0, "clauses": 1, "inconclusive": 1}
+    (finding,) = ctx.findings
+    assert (finding.rule_id, finding.status, finding.note) == (rule_id, "inconclusive", why)
+    assert finding.packets == planted[0].packets
+    assert finding.reason == f"{UNREPORTED} {why}"
+
+
+def test_a_reported_failing_clause_rule_is_not_added_twice(ctx):
+    ctx.clauses = CLAUSES[:1]
+    rule_id = _trialed(ctx)
+    found = [{"rule_id": rule_id, "explanation": "bad"}]
+    out = call_tool(
+        ctx, "finish", {"findings": found, "summary": "", "clauses": [{"clause": "C1", "rule_id": rule_id}]}
+    )
+    assert out == {"accepted": 1, "clauses": 1}
+    assert [(f.rule_id, f.note) for f in ctx.findings] == [(rule_id, "bad")]
+
+
+def test_a_passing_clause_rule_adds_no_finding(ctx):
+    ctx.clauses = CLAUSES[:1]
+    draft = _draft(params={**SEED.params.model_dump()}, applies_to=[999])
+    rule_id = call_tool(ctx, "propose_rule", {"rule": draft})["rule_id"]
+    assert call_tool(ctx, "trial_run", {"rule_id": rule_id})["outcome"] != "fail"
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C1", "rule_id": rule_id}]})
+    assert out == {"accepted": 0, "clauses": 1} and ctx.findings == []

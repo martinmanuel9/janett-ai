@@ -154,6 +154,10 @@ def test_finish():
     assert narrate.narrate_step(tool(9, "finish", {}, {"accepted": 1, "clauses": 3}))["headline"] == (
         "Finished with 1 finding, covering 3 clauses"
     )
+    assert (
+        narrate.narrate_step(tool(9, "finish", {}, {"accepted": 0, "clauses": 2, "inconclusive": 1}))["headline"]
+        == "Finished with no findings, covering 2 clauses; 1 failing rule it didn't report became inconclusive"
+    )
 
 
 def test_expectation_with_clauses_lists_them_first():

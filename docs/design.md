@@ -544,6 +544,12 @@ manual verdicts, naming, and the architecture view.
   clauses. The system prompt says the target requirement's own text wins over
   the standard's wording. A round whose BAU gives no clauses has no checklist,
   so a failed BAU never blocks `finish`.
+- **D78. A failing clause rule is never dropped (Q38).** When `finish`
+  covers a clause with a rule whose trial failed but doesn't report that rule
+  as a finding, the code adds it as an inconclusive finding. The finding keeps
+  the failing packets, and its reason holds the model's own explanation, so
+  the reviewer decides a conflict between the requirement and the standard.
+  Inconclusive findings count toward no score.
 
 ## Out of scope for v1
 

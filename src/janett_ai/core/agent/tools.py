@@ -33,6 +33,7 @@ NO_SOURCE = "The rule cites no source."
 SEARCH_RESULTS = 5
 MAX_REQUIREMENT_RESULTS = 10
 NO_STANDARD_NOTE = "No standard requirements are imported, so there is nothing to search."
+UNREPORTED = "Planning covered a clause with this rule, and its trial failed, but Planning didn't report it."
 _OPS = ("eq", "ne", "lt", "gt", "in")
 
 
@@ -458,22 +459,59 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
                 reason=reason,
             )
         )
-    covered = _check_clauses(ctx, args.get("clauses"))
-    ctx.findings, ctx.summary = findings, summary
-    return {"accepted": len(findings)} if covered is None else {"accepted": len(findings), "clauses": covered}
+    checked = _check_clauses(ctx, args.get("clauses"))
+    if checked is None:
+        ctx.findings, ctx.summary = findings, summary
+        return {"accepted": len(findings)}
+    covered, entries = checked
+    added = _unreported_failures(ctx, entries, {f.rule_id for f in findings})
+    ctx.findings, ctx.summary = findings + added, summary
+    result = {"accepted": len(findings), "clauses": covered}
+    return {**result, "inconclusive": len(added)} if added else result
 
 
-def _check_clauses(ctx: AgentContext, raw: Any) -> int | None:
-    """Checks that `finish` covers every clause of the checklist (D77), and returns how many it covers.
+def _unreported_failures(ctx: AgentContext, entries: list[dict], reported: set[str | None]) -> list[Finding]:
+    """Returns an inconclusive finding for each clause rule whose trial failed but that `finish` didn't report (D78).
+
+    The finding keeps the rule's failing packets and the reason the model gave, so a reviewer decides.
+    """
+    added: list[Finding] = []
+    for entry in entries:
+        rule = ctx.proposed.get(entry.get("rule_id") or "")
+        if rule is None or rule.id in reported:
+            continue
+        verdict = ctx.trials.get((rule.id, rule.version))
+        if verdict is None or verdict.outcome != "fail" or not verdict.packets:
+            continue
+        reported.add(rule.id)
+        why = entry.get("reason") if isinstance(entry.get("reason"), str) else ""
+        added.append(
+            Finding(
+                requirement=ctx.requirement.id,
+                packets=verdict.packets,
+                note=why.strip(),
+                rule_id=rule.id,
+                rule_version=rule.version,
+                status="inconclusive",
+                reason=f"{UNREPORTED} {why.strip()}".strip(),
+            )
+        )
+    return added
+
+
+def _check_clauses(ctx: AgentContext, raw: Any) -> tuple[int, list[dict]] | None:
+    """Checks that `finish` covers every clause of the checklist (D77).
 
     A clause is covered by a rule proposed and trial-run in this run, or by a reason it can't be checked. Raises a
-    `ToolError` that names each uncovered clause. Returns None when the round has no checklist.
+    `ToolError` that names each uncovered clause. Returns how many clauses there are and the entries that cover them,
+    or None when the round has no checklist.
     """
     if not ctx.clauses:
         return None
     labels = {f"C{i}": text for i, text in enumerate(ctx.clauses, 1)}
     entries = raw if isinstance(raw, list) else []
     covered: set[str] = set()
+    accepted: list[dict] = []
     problems: list[str] = []
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("clause"), str):
@@ -488,8 +526,10 @@ def _check_clauses(ctx: AgentContext, raw: Any) -> int | None:
                 problems.append(f"{label}: rule {rule_id!r} wasn't proposed and trial-run in this run")
                 continue
             covered.add(label)
+            accepted.append(entry)
         elif isinstance(reason, str) and reason.strip():
             covered.add(label)
+            accepted.append(entry)
         else:
             problems.append(f"{label}: give a rule_id you trial-ran or a reason it can't be checked")
     missing = [f"{label} ({text})" for label, text in labels.items() if label not in covered]
@@ -499,7 +539,7 @@ def _check_clauses(ctx: AgentContext, raw: Any) -> int | None:
             f"Cover every clause before you finish. Not covered: {'; '.join(missing)}.{detail} "
             "Propose and trial-run a rule for each, or give a reason it can't be checked."
         )
-    return len(labels)
+    return len(labels), accepted
 
 
 def _finding_status(ctx: AgentContext, rule: Rule) -> tuple[str, str]:
