@@ -20,6 +20,15 @@ NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
 RELATED_HEADING = "Related standard requirements (reference only; search_requirements finds more):"
 RELATED_LIMIT = 2000
 BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
+# The context budget (D79). Ornith's window is 8,192 tokens, about 32,000 characters at 4 per token. The tool
+# definitions, the system prompt, and the start message with its brief take about 20,000; the history gets 8,000,
+# which leaves about 1,000 tokens for the reply.
+HISTORY_CHARS = 8000
+TOOL_RESULT_CHARS = 1500
+KEEP_RECENT = 2  # the latest tool results always stay whole
+SMALL_RESULT = 300  # results this short (rule IDs, trial outcomes) carry the run's state and are never trimmed
+TEXT_CHARS = 300
+TRIMMED = '{{"trimmed": "This {name} result was removed to fit the context window."}}'
 
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 
@@ -67,6 +76,70 @@ def system_prompt(ctx: AgentContext) -> str:
     )
 
 
+def _size(message: dict) -> int:
+    calls = message.get("tool_calls")
+    return len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
+
+
+def _shrink(value: object, strings: int, items: int) -> object:
+    if isinstance(value, str):
+        # Cut at a word boundary without an ellipsis, so any quote taken from the cut text is still exact.
+        return value if len(value) <= strings else value[:strings].rsplit(" ", 1)[0]
+    if isinstance(value, list):
+        return [_shrink(v, strings, items) for v in value[:items]]
+    if isinstance(value, dict):
+        return {k: _shrink(v, strings, items) for k, v in value.items()}
+    return value
+
+
+def tool_content(result: dict) -> str:
+    """Returns a tool result as the JSON the model sees, within `TOOL_RESULT_CHARS` when it can be shortened.
+
+    A longer result keeps its keys: its strings and lists are cut, each step shorter, until it fits, and a `cut`
+    key says so. The JSON stays valid, and a cut string ends at a word boundary, so a quote from it stays exact.
+    """
+    text = json.dumps(result)
+    if len(text) <= TOOL_RESULT_CHARS:
+        return text
+    note = {"cut": f"Shortened to fit {TOOL_RESULT_CHARS} characters; long texts and lists are cut."}
+    for strings, items in ((600, 20), (400, 10), (300, 5), (200, 3), (120, 2), (80, 1)):
+        shorter = json.dumps({**_shrink(result, strings, items), **note})
+        if len(shorter) <= TOOL_RESULT_CHARS:
+            return shorter
+    return shorter
+
+
+def fit_history(messages: list[dict], budget: int = HISTORY_CHARS) -> tuple[list[dict], int]:
+    """Returns the messages to send, within `budget` characters after the start message, and how many it trimmed.
+
+    The start message, which holds the brief and the clause checklist, always stays. While the rest is over budget,
+    the oldest large tool results become a one-line stub, then the oldest assistant texts are cut to `TEXT_CHARS`.
+    The latest `KEEP_RECENT` tool results and the small results that hold rule IDs and trial outcomes stay whole.
+    """
+    head, rest = messages[:1], [dict(m) for m in messages[1:]]
+    total = sum(_size(m) for m in rest)
+    trimmed = 0
+    tools = [i for i, m in enumerate(rest) if m["role"] == "tool"]
+    for i in tools[: max(len(tools) - KEEP_RECENT, 0)]:
+        if total <= budget:
+            break
+        if len(rest[i]["content"]) <= SMALL_RESULT:
+            continue
+        stub = TRIMMED.format(name=rest[i].get("name", "tool"))
+        total -= len(rest[i]["content"]) - len(stub)
+        rest[i]["content"] = stub
+        trimmed += 1
+    for m in rest[:-1]:
+        if total <= budget:
+            break
+        text = m.get("content") or ""
+        if m["role"] == "assistant" and len(text) > TEXT_CHARS:
+            m["content"] = text[: TEXT_CHARS - 1] + "…"
+            total -= len(text) - len(m["content"])
+            trimmed += 1
+    return head + rest, trimmed
+
+
 def _parse_arguments(raw: dict | str) -> dict | None:
     if isinstance(raw, str):
         try:
@@ -108,13 +181,15 @@ def run_agent(
         if clock() - start > time_limit_s:
             return stopped("time limit reached")
         try:
-            turn = provider.chat(system, messages, tools, think)
+            sent, trimmed = fit_history(messages)
+            turn = provider.chat(system, sent, tools, think)
         except ProviderError as e:
             record("error", {"message": str(e)})
             return AgentResult(status="failed", error=str(e))
         parsed = [(c, _parse_arguments(c.arguments)) for c in turn.tool_calls]
         calls = [{"id": c.id, "name": c.name, "arguments": a if a is not None else {}} for c, a in parsed]
-        record("model", {"text": turn.text, "thinking": turn.thinking, "tool_calls": calls})
+        step = {"text": turn.text, "thinking": turn.thinking, "tool_calls": calls}
+        record("model", {**step, "trimmed": trimmed} if trimmed else step)
         messages.append({"role": "assistant", "content": turn.text, "tool_calls": calls})
         if not turn.tool_calls:
             messages.append({"role": "user", "content": NUDGE_MESSAGE})
@@ -128,7 +203,7 @@ def run_agent(
                 record("component_end", {"component": "execution"})
             if c.name == "propose_rule":
                 record("policy_check", _policy_check(result))
-            messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": json.dumps(result)})
+            messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": tool_content(result)})
         if ctx.findings is not None:
             return AgentResult(status="done", findings=ctx.findings, summary=ctx.summary)
     return stopped(f"step limit reached ({max_steps} steps)")

@@ -3,14 +3,19 @@ import json
 import httpx
 
 from janett_ai.core.agent.loop import (
+    HISTORY_CHARS,
     MAX_STEPS,
     RELATED_LIMIT,
     START_MESSAGE,
+    TEXT_CHARS,
     TIME_LIMIT_S,
+    TOOL_RESULT_CHARS,
     AgentResult,
     first_message,
+    fit_history,
     run_agent,
     system_prompt,
+    tool_content,
 )
 from janett_ai.core.embeddings import HashEmbedder, embed_pending
 from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
@@ -234,3 +239,52 @@ def test_policy_check_recorded_after_propose_rule(ctx):
     assert checks[1] == {"rule_id": "AI-uc14-len", "passed": True, "problems": []}
     kinds = [k for k, _ in steps]
     assert kinds[kinds.index("tool") + 1] == "policy_check"
+
+
+def _tool(name, size, id="t"):
+    return {"role": "tool", "tool_call_id": id, "name": name, "content": "r" * size}
+
+
+def _said(text):
+    return {"role": "assistant", "content": text, "tool_calls": []}
+
+
+def test_tool_content_cuts_long_results_with_a_note():
+    assert tool_content({"a": 1}) == '{"a": 1}'
+    cut = json.loads(tool_content({"matched": 90, "rows": [{"index": i, "text": "x" * 900} for i in range(50)]}))
+    assert len(json.dumps(cut)) <= TOOL_RESULT_CHARS
+    assert cut["matched"] == 90 and cut["rows"][0]["index"] == 0 and "cut" in cut
+
+
+def test_fit_history_under_budget_changes_nothing():
+    messages = [{"role": "user", "content": "start"}, _said("hi"), _tool("search_spec", 100)]
+    assert fit_history(messages) == (messages, 0)
+
+
+def test_fit_history_stubs_the_oldest_large_results_and_keeps_the_start():
+    start = {"role": "user", "content": "s" * 20000}
+    messages = [start] + [m for i in range(6) for m in (_said("x"), _tool("search_spec", 1500))]
+    messages.append(_tool("trial_run", 120))
+    sent, trimmed = fit_history(messages)
+    assert sent[0] is start and trimmed >= 1
+    assert sum(len(m["content"] or "") for m in sent[1:]) <= HISTORY_CHARS
+    assert '"trimmed": "This search_spec result was removed' in sent[2]["content"]
+    assert sent[-1]["content"] == "r" * 120 and sent[-2]["content"] == "r" * 1500
+    assert messages[2]["content"] == "r" * 1500  # the run's own history is untouched
+
+
+def test_fit_history_keeps_small_state_results():
+    messages = [{"role": "user", "content": "s"}, _tool("propose_rule", 60)] + [_said("y" * 3000) for _ in range(4)]
+    sent, _ = fit_history(messages)
+    assert sent[1]["content"] == "r" * 60
+    assert len(sent[2]["content"]) == TEXT_CHARS
+
+
+def test_long_runs_send_the_model_a_bounded_history(ctx):
+    turns = [call("query_packets", {"limit": 50}, id=f"q{i}") for i in range(10)] + [finish()]
+    provider = FakeChatProvider(turns)
+    steps = []
+    run_agent(provider, ctx, record=lambda k, c: steps.append((k, c)))
+    for _, messages, _, _ in provider.calls:
+        assert sum(len(m.get("content") or "") for m in messages[1:]) <= HISTORY_CHARS + 2 * TOOL_RESULT_CHARS
+    assert any(c.get("trimmed") for k, c in steps if k == "model")
