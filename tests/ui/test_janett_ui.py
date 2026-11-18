@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from janett_ai.core.agent.components import COMPONENT_LABELS
+
 try:
     import janett_ui
 except ModuleNotFoundError:
@@ -70,6 +72,16 @@ def test_components_import(ui):
             done=["capture", "agent"],
             selected=None,
         ),
+        ui.ArchitectureCanvas(
+            id="a",
+            className="mt-2",
+            active="rag",
+            previous="monitoring",
+            done=["monitoring"],
+            failed=[],
+            counts={"monitoring": "1 read"},
+            selected=None,
+        ),
         ui.NumberTicker(id="n", className="text-2xl", value=0.75, suffix=" %", decimals=1),
         ui.NumberTicker(id="n2", value=None),
         ui.BorderBeam(id="b", className="p-4", children="Controls", active=True),
@@ -95,6 +107,7 @@ def test_components_import(ui):
     assert [type(c).__name__ for c in built] == [
         "StepTimeline",
         "WorkflowCanvas",
+        "ArchitectureCanvas",
         "NumberTicker",
         "NumberTicker",
         "BorderBeam",
@@ -103,6 +116,13 @@ def test_components_import(ui):
         "BentoGrid",
     ]
     assert all(c._namespace == "janett_ui" for c in built)
+
+
+def test_architecture_canvas_labels_match_the_components():
+    # The canvas draws the components with the same names that the API and the step list use.
+    source = (ROOT / "frontend/src/lib/components/ArchitectureCanvas.tsx").read_text(encoding="utf-8")
+    for component, label in COMPONENT_LABELS.items():
+        assert f'{component}: "{label}"' in source, component
 
 
 def test_unknown_prop_fails_validation(ui):

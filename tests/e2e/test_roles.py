@@ -1,5 +1,7 @@
 """The observer and controller roles and citations in the browser: the lanes, the citation panel, and the Rules page."""
 
+import re
+
 import httpx
 from playwright.sync_api import expect
 
@@ -65,3 +67,34 @@ def test_dis_run_without_real_spec_still_finishes(page, api_url):
     run_id = page.url.rstrip("/").rsplit("/", 1)[-1]
     run = httpx.get(f"{api_url}/agent-runs/{run_id}", headers={"X-API-Key": API_KEY}).json()
     assert run["status"] == "done"
+
+
+def test_run_draws_on_the_architecture_and_filters_the_timeline(page, api_url):
+    _run_scripted_agent(page, api_url, "IP6.3")
+
+    canvas = page.locator("#ai-canvas")
+    expect(canvas.get_by_text("JANETT Module", exact=True)).to_be_visible()
+    expect(canvas.get_by_text("Not built", exact=True)).to_have_count(4)
+    expect(canvas.get_by_text("Policy check", exact=True)).to_be_visible()
+    units = {
+        "Monitoring": r"\d+ reads?",
+        "RAG Knowledge": r"\d+ lookups?",
+        "Behavioral Analysis Unit (BAU)": r"\d+ reviews?",
+        "Planning": r"\d+ drafts?",
+        "Policies": r"\d+ checks?",
+        "Execution": r"\d+ trial runs?",
+    }
+    for label, unit in units.items():
+        button = canvas.get_by_role("button", name=re.compile(re.escape(label)))
+        expect(button).to_contain_text(re.compile(unit), timeout=10_000)
+
+    timeline = page.locator("#ai-timeline")
+    rag = canvas.get_by_role("button", name=re.compile("RAG Knowledge"))
+    rag.click()
+    expect(rag).to_have_attribute("aria-pressed", "true")
+    expect(timeline.get_by_text("Finished with 1 finding")).to_have_count(0)
+    expect(timeline.get_by_text(re.compile("^RAG Knowledge retrieved"))).to_be_visible()
+    rag.click()
+    expect(rag).to_have_attribute("aria-pressed", "false")
+    expect(timeline.get_by_text("Finished with 1 finding")).to_be_visible()
+    assert_no_dash_errors(page)

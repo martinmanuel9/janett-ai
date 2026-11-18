@@ -23,7 +23,7 @@ from janett_ai.ui.common import (
     use_case_options,
 )
 from janett_ai.ui.inspector import inspector_panel, register_inspector
-from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view, stage_card
+from janett_ai.ui.pages.ai_views import history_options, missing_run, run_state, run_view
 from janett_ai.ui.wizard import record_run, record_run_status
 from janett_ui import BorderBeam, ShimmerButton
 
@@ -309,7 +309,10 @@ _RUN_OUTPUTS = [
     ("ai-timeline-empty", "children", "timeline_empty"),
     ("ai-observer", "children", "observer"),
     ("ai-canvas", "active", "active"),
+    ("ai-canvas", "previous", "previous"),
     ("ai-canvas", "done", "done"),
+    ("ai-canvas", "failed", "failed"),
+    ("ai-canvas", "counts", "counts"),
     ("ai-canvas-note", "children", "canvas_note"),
     ("ai-beam", "active", "running"),
     ("agent-status", "children", "status"),
@@ -422,10 +425,6 @@ def register(app, client: ApiClient) -> None:
             return no_update
         return ctx.triggered_id["index"]
 
-    @app.callback(Output("ai-stage", "children"), Input("ai-canvas", "selected"), prevent_initial_call=True)
-    def show_stage(node_id):
-        return stage_card(node_id)
-
     @app.callback(
         *(Output(ident, prop) for ident, prop, _ in _RUN_OUTPUTS),
         Output("agent-poll", "disabled"),
@@ -438,11 +437,13 @@ def register(app, client: ApiClient) -> None:
         Input("agent-tick", "data"),
         Input("agent-stopping", "data"),
         Input("ai-selected", "data"),
+        # Selecting a component on the canvas filters the timeline; selecting it again clears `selected`.
+        Input("ai-canvas", "selected"),
         State("ai-requirements", "data"),
         State("agent-run-outcome", "data"),
         prevent_initial_call=True,
     )
-    def show_run(run_id, _n, _tick, stopping, selected, requirements, outcome):
+    def show_run(run_id, _n, _tick, stopping, selected, component, requirements, outcome):
         """Updates the props of the page's components; it never rebuilds them."""
         nothing = (no_update,) * (len(_RUN_OUTPUTS) + 4)
         if not run_id:
@@ -450,7 +451,7 @@ def register(app, client: ApiClient) -> None:
         run, alert = _guarded(lambda: client.agent_run(run_id))
         if alert:
             return *nothing, alert
-        state = run_state(run, requirements or [], selected or 0, stopping)
+        state = run_state(run, requirements or [], selected or 0, stopping, component=component)
         running = state["running"]
         # The outcome changes once or twice a run, so the guided banner doesn't update on every poll.
         latest = run_outcome(run)

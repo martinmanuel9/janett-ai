@@ -1,6 +1,5 @@
 """Narration templates, canvas state, the why chain, and score explanations."""
 
-import itertools
 import json
 
 from janett_ai.core.provider import FakeChatProvider
@@ -210,59 +209,106 @@ def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
     assert ui.StepTimeline(id="t", steps=steps).steps == steps
 
 
-def test_workflow_feeds_canvas(ui):  # noqa: F811
-    canvas = ui.WorkflowCanvas(
-        id="c",
-        nodes=narrate.WORKFLOW_NODES,
-        edges=narrate.WORKFLOW_EDGES,
-        active="controller",
-        done=["capture", "skill"],
-    )
-    assert len(canvas.nodes) == 8
-
-
-def test_workflow_nodes_and_stage_details():
-    assert [(n["id"], n["label"], n["actor"]) for n in narrate.WORKFLOW_NODES] == [
-        ("capture", "Capture", "data"),
-        ("skill", "Skill", "human"),
-        ("controller", "Controller", "ai"),
-        ("rules", "Proposed rules", "ai"),
-        ("observer", "Observer", "ai"),
-        ("approval", "Your approval", "human"),
-        ("verdicts", "Verdicts", "code"),
-        ("compare", "Compare", "data"),
-    ]
-    ids = [n["id"] for n in narrate.WORKFLOW_NODES]
-    assert narrate.WORKFLOW_EDGES == [[a, b] for a, b in itertools.pairwise(ids)]
-    assert set(narrate.STAGE_DETAILS) == set(ids)
-    for detail in narrate.STAGE_DETAILS.values():
-        assert set(detail) == {"title", "actor_label", "what", "inputs", "outputs"}
-    labels = {d["actor_label"] for d in narrate.STAGE_DETAILS.values()}
-    assert labels == {"AI proposes", "Code decides", "You approve", "Input"}
+def test_architecture_canvas_takes_canvas_state(ui):  # noqa: F811
+    state = narrate.canvas_state(STEPS, "running")
+    canvas = ui.ArchitectureCanvas(id="c", selected=None, **state)
+    assert canvas.active == "execution" and canvas.counts == state["counts"]
 
 
 # Canvas state
 
 
-def _run(status="done", status_of_rule=None, steps=()):
-    proposed = [] if status_of_rule is None else [{"id": "AI-x", "version": 1, "status": status_of_rule}]
-    return {"status": status, "proposed": proposed, "steps": list(steps)}
+def _step(n, kind, component, content=None, role="controller"):
+    return {"step": n, "kind": kind, "role": role, "round": 1, "component": component, "content": content or {}}
 
 
-def test_canvas_state_cases():
-    assert narrate.canvas_state(None) == ("capture", [])
-    assert narrate.canvas_state(_run("running")) == ("controller", ["capture", "skill"])
-    assert narrate.canvas_state(_run("done", "draft")) == ("approval", ["capture", "skill", "controller", "rules"])
-    assert narrate.canvas_state(_run("done", "reviewed"))[0] == "approval"
-    active, done = narrate.canvas_state(_run("done", "approved"))
-    assert active == "verdicts" and done == ["capture", "skill", "controller", "rules", "approval"]
-    assert narrate.canvas_state(_run("failed"))[0] == "controller"
-    assert narrate.canvas_state(_run("stopped"))[0] == "controller"
-    assert narrate.canvas_state(_run("done")) == (None, ["capture", "skill", "controller"])
-    watching = _run("running", "draft", steps=[{"kind": "observation", "role": "observer", "round": 1}])
-    assert narrate.canvas_state(watching) == ("observer", ["capture", "skill", "controller", "rules"])
-    reviewed = {**_run("done", "approved"), "observations": [{"packet": 1}]}
-    assert narrate.canvas_state(reviewed)[1] == ["capture", "skill", "controller", "rules", "observer", "approval"]
+def _mark(n, kind, component, role="controller"):
+    return _step(n, kind, component, {"component": component}, role)
+
+
+STEPS = [
+    _mark(1, "component_start", "monitoring"),
+    _step(2, "tool", "monitoring", {"name": "capture_summary", "arguments": {}, "result": {}}),
+    _mark(3, "component_end", "monitoring"),
+    _mark(4, "component_start", "rag"),
+    _step(5, "evidence", "rag", {"items": []}),
+    _mark(6, "component_end", "rag"),
+    _mark(7, "component_start", "bau"),
+    _mark(8, "component_error", "bau"),
+    _step(9, "model", "planning", {"tool_calls": []}),
+    _step(10, "tool", "planning", {"name": "propose_rule", "arguments": {}, "result": {}}),
+    _step(11, "policy_check", "policies", {"ok": True}),
+    _mark(12, "component_start", "execution"),
+    _step(13, "tool", "execution", {"name": "trial_run", "arguments": {}, "result": {}}),
+]
+
+
+def test_canvas_state_while_running_marks_the_open_component_active():
+    state = narrate.canvas_state(STEPS, "running")
+    assert state["active"] == "execution"
+    # The beam comes from the component the run was in before.
+    assert state["previous"] == "policies"
+    assert state["failed"] == ["bau"]
+    assert set(state["done"]) == {"monitoring", "rag", "planning", "policies"}
+
+
+def test_canvas_state_when_finished_has_no_active_component():
+    steps = [*STEPS, _mark(14, "component_end", "execution")]
+    state = narrate.canvas_state(steps, "done")
+    assert state["active"] is None and state["previous"] is None
+    assert set(state["done"]) == {"monitoring", "rag", "planning", "policies", "execution"}
+    assert state["failed"] == ["bau"]
+
+
+def test_canvas_state_puts_an_errored_component_in_failed():
+    steps = [_mark(1, "component_start", "rag"), _mark(2, "component_error", "rag")]
+    state = narrate.canvas_state(steps, "running")
+    assert state["failed"] == ["rag"] and "rag" not in state["done"]
+    # A later round that finishes the component clears the failure.
+    later = [*steps, _mark(3, "component_start", "rag"), _mark(4, "component_end", "rag")]
+    assert narrate.canvas_state(later, "done")["failed"] == []
+
+
+def test_canvas_state_while_planning_lights_planning():
+    # Planning and Policies record no transitions, so a running run between components is planning.
+    steps = [*STEPS, _mark(14, "component_end", "execution")]
+    state = narrate.canvas_state(steps, "running")
+    assert state["active"] == "planning" and state["previous"] == "execution"
+    assert narrate.canvas_state([], "running")["active"] is None
+
+
+def test_canvas_state_counts_with_units():
+    observation = _step(15, "observation", "bau", {}, role="observer")
+    search = _step(16, "tool", "rag", {"name": "search_spec", "arguments": {}, "result": {}})
+    finish = _step(17, "tool", "execution", {"name": "finish", "arguments": {}, "result": {}})
+    counts = narrate.canvas_state([*STEPS, observation, observation, search, finish], "done")["counts"]
+    assert counts == {
+        "monitoring": "1 read",
+        "rag": "2 lookups",
+        "bau": "2 reviews",
+        "planning": "1 draft",
+        "policies": "1 check",
+        "execution": "1 trial run",
+    }
+    assert narrate.canvas_state([], "running")["counts"] == {}
+
+
+def test_canvas_state_derives_a_missing_component():
+    steps = [{"step": 1, "kind": "policy_check", "role": "controller", "round": 1, "content": {}}]
+    assert narrate.canvas_state(steps, "done")["counts"] == {"policies": "1 check"}
+
+
+def test_narrate_controller_filters_by_component():
+    run = {
+        "steps": [
+            _step(1, "evidence", "rag", {"items": []}),
+            _step(2, "model", "planning", {"tool_calls": []}),
+            _step(3, "tool", "rag", {"name": "search_spec", "arguments": {"query": "x"}, "result": {}}),
+        ]
+    }
+    cards = narrate.narrate_controller(run, component="rag")
+    assert [c["key"] for c in cards] == ["round-1", "1", "3"]
+    assert narrate.narrate_controller(run, component="execution") == []
 
 
 # Why chain

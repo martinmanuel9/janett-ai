@@ -133,8 +133,8 @@ def test_empty_page_before_any_run():
         captures=[], requirements=[REQUIREMENT], models=[{"id": "m", "label": "M", "default": True}], agent_runs=[]
     )
     page = ai.layout(client)
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert canvas.active == "capture" and canvas.done == []
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.active is None and canvas.done == [] and canvas.counts == {}
     (timeline,) = _find(page, "StepTimeline")
     assert timeline.steps == []
     assert ai_views.NO_RUN_YET in text_of(page)
@@ -163,7 +163,7 @@ def _run(**over):
 def test_done_run_without_proposals_shows_a_note_not_an_error():
     state = ai_views.run_state(_run(), [REQUIREMENT])
     assert state["active"] is None
-    assert state["done"] == ["capture", "skill", "controller"]
+    assert state["done"] == []
     assert ai_views.NO_PROPOSALS in text_of(state["canvas_note"])
     assert "The agent reported no findings." in text_of(state["findings"])
     assert narrate.NO_GROUND_TRUTH in text_of(state["scores"])
@@ -180,16 +180,55 @@ def test_scores_only_for_a_done_run():
     assert "The agent found 1 of the 2 planted faults." in text_of(done["scores"])
 
 
-def test_failed_run_keeps_the_agent_active_and_says_why():
-    state = ai_views.run_state(_run(status="failed", error="Ollama is down"), [REQUIREMENT])
-    assert state["active"] == "controller" and not state["running"]
+def test_failed_run_marks_the_component_and_says_why():
+    steps = [
+        {
+            "step": 1,
+            "kind": "component_start",
+            "role": "controller",
+            "round": 1,
+            "component": "rag",
+            "content": {"component": "rag"},
+        },
+    ]
+    state = ai_views.run_state(_run(status="failed", error="Ollama is down", steps=steps), [REQUIREMENT])
+    assert state["active"] is None and not state["running"]
     assert "Ollama is down" in text_of(state["status"])
+    assert "Ollama is down" in text_of(state["canvas_note"])
 
 
-def test_stage_card_shows_the_actor():
-    text = text_of(ai_views.stage_card("verdicts"))
-    assert "Code decides" in text and narrate.STAGE_DETAILS["verdicts"]["what"] in text
-    assert ai_views.PICK_STAGE in text_of(ai_views.stage_card(None))
+def _component_step(n, kind, component, content):
+    return {"step": n, "kind": kind, "role": "controller", "round": 1, "component": component, "content": content}
+
+
+FILTER_STEPS = [
+    _component_step(1, "evidence", "rag", {"items": [{"id": "p1"}]}),
+    _component_step(2, "model", "planning", {"tool_calls": []}),
+    _component_step(3, "tool", "rag", {"name": "search_spec", "arguments": {"query": "x"}, "result": {}}),
+]
+
+
+def test_selecting_a_component_filters_the_timeline():
+    run = _run(steps=FILTER_STEPS)
+    every = ai_views.run_state(run, [REQUIREMENT])
+    assert len(every["steps"]) == 4
+    rag = ai_views.run_state(run, [REQUIREMENT], component="rag")
+    assert [s["key"] for s in rag["steps"]] == ["4:round-1", "4:1", "4:3"]
+    assert "RAG Knowledge" in text_of(rag["timeline_empty"])
+    none = ai_views.run_state(run, [REQUIREMENT], component="execution")
+    assert none["steps"] == [] and "Execution" in text_of(none["timeline_empty"])
+
+
+def test_show_run_filters_by_the_selected_component():
+    app = ui.create_dash(_page_client(agent_runs=[], agent_run=_run(steps=FILTER_STEPS)))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "show_run"]
+    assert {"id": "ai-canvas", "property": "selected"} in app.callback_map[key]["inputs"]
+    show_run = app.callback_map[key]["callback"].__wrapped__
+    out = show_run(4, 0, 0, None, 0, "rag", [REQUIREMENT], None)
+    assert [s["key"] for s in out[0]] == ["4:round-1", "4:1", "4:3"]
+    # Selecting the component again clears `selected`, which shows every step.
+    out = show_run(4, 0, 0, None, 0, None, [REQUIREMENT], None)
+    assert len(out[0]) == 4
 
 
 def test_ai_page_renders_real_payload(make):  # noqa: F811
@@ -204,8 +243,10 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
     # Each round adds a header and, when the controller decided, a decision card.
     assert len(timeline.steps) > len(controller)
     assert timeline.steps[0]["headline"] == "Round 1"
-    (canvas,) = _find(body, "WorkflowCanvas")
-    assert canvas.active == "approval"
+    (canvas,) = _find(body, "ArchitectureCanvas")
+    assert canvas.active is None
+    assert {"monitoring", "rag", "planning", "policies", "execution"} <= set(canvas.done)
+    assert canvas.counts["planning"] == "1 draft" and canvas.counts["execution"].endswith(("trial run", "trial runs"))
     cards = [c for c in _find(body, "Div") if getattr(c, "className", "") and "why-card" in c.className]
     assert len(cards) == 6
     text = text_of(body)
@@ -538,10 +579,9 @@ def test_home_lists_recent_captures_runs_and_skills():
     # Skills show their newest version, and link to the Skills page.
     assert "header-identification" in text and "v2" in text and "Draft" in text
     assert any(getattr(c, "href", None) == "/policies?tab=skills" for c in _find(page, "BentoCard"))
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert canvas.nodes == narrate.WORKFLOW_NODES
-    for label in ("AI proposes", "Code decides", "You approve"):
-        assert label in text
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.active is None and canvas.done == [] and canvas.counts == {}
+    assert not _find(page, "WorkflowCanvas")
     (new_check,) = [b for b in _find(page, "ShimmerButton") if b.id == "home-new"]
     assert "New check" in text_of(new_check)
 
@@ -1438,22 +1478,12 @@ def test_score_tiles_show_inconclusive():
     assert "Inconclusive" in text and "3 packets" in text
 
 
-def test_canvas_has_controller_and_observer_nodes():
+def test_run_page_draws_the_architecture():
     page = ai.layout(_page_client(agent_runs=[]))
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert [n["id"] for n in canvas.nodes] == [
-        "capture",
-        "skill",
-        "controller",
-        "rules",
-        "observer",
-        "approval",
-        "verdicts",
-        "compare",
-    ]
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.id == "ai-canvas"
+    assert not _find(page, "WorkflowCanvas")
     assert "ai-observer" in text_of(page)
-    for node in ("controller", "observer"):
-        assert ai_views.stage_card(node).children[0].children[0].children == narrate.STAGE_DETAILS[node]["title"]
 
 
 def test_run_form_has_settings_with_defaults():
@@ -1690,3 +1720,19 @@ def test_knowledge_status_dropdown_offers_every_status_whatever_the_first_page_h
     page = knowledge.layout(_knowledge_client(standard_requirements=one), tab="requirements")
     (status,) = [d for d in _find(page, "Dropdown") if d.id == "knowledge-status"]
     assert status.options == ["approved", "draft"]
+
+
+def test_running_canvas_note_says_the_round_and_the_dispute():
+    steps = [
+        _component_step(1, "model", "planning", {"tool_calls": []}),
+        {
+            "step": 2,
+            "kind": "round",
+            "role": "controller",
+            "round": 2,
+            "component": "planning",
+            "content": {"action": "revise_rule", "disputes": [{"packet": 7}]},
+        },
+    ]
+    note = text_of(ai_views.run_state(_run(status="running", steps=steps), [REQUIREMENT])["canvas_note"])
+    assert "Round 2 of up to 3: BAU disputed packet 7." in note and "The run is in Planning." in note

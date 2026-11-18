@@ -13,9 +13,9 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
-from janett_ai.ui.common import BUTTON_PRIMARY, _clicked, _guarded, actor_badge, icon
+from janett_ai.ui.common import BUTTON_PRIMARY, _clicked, _guarded, icon
 from janett_ai.ui.pages.ai_views import _STATUS_DOT, RULE_STATUS_CLASSES, empty_note
-from janett_ui import BentoCard, BentoGrid, NumberTicker, ShimmerButton, WorkflowCanvas
+from janett_ui import ArchitectureCanvas, BentoCard, BentoGrid, NumberTicker, ShimmerButton
 
 RECENT = 5
 COMING_LATER = "Coming later"
@@ -348,28 +348,10 @@ def _skills_card(skills: list[dict]) -> BentoCard:
 
 def _how_card() -> BentoCard:
     return BentoCard(
-        html.Div(
-            [
-                html.Div(
-                    WorkflowCanvas(
-                        id="home-canvas",
-                        nodes=narrate.WORKFLOW_NODES,
-                        edges=narrate.WORKFLOW_EDGES,
-                        active=None,
-                        done=[],
-                        selected=None,
-                        className="min-w-max border-0 bg-transparent p-0 py-2",
-                    ),
-                    className="overflow-x-auto",
-                ),
-                html.Div(
-                    [actor_badge(label) for label in ("AI proposes", "Code decides", "You approve")],
-                    className="mt-3 flex flex-wrap gap-1.5",
-                ),
-            ]
-        ),
+        ArchitectureCanvas(id="home-canvas", active=None, previous=None, done=[], failed=[], counts={}, selected=None),
         name="How it works",
-        description="The AI proposes rules, code decides the verdicts, and you approve every rule before it runs.",
+        description="The JANETT Module hands each capture to the AI Enabler. Its Observer and Controller propose"
+        " rules, code decides the verdicts, and you approve every rule before it runs.",
         href="/ai",
         cta="See it on AI Enabler",
         className="md:col-span-2 xl:col-span-4",

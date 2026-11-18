@@ -3,11 +3,10 @@
 Every headline comes from a fixed template, never from an extra model call. Text that the model wrote appears only as the card's reasoning. It also turns rules into sentences and builds the packet table's columns. This module returns plain dicts and strings, so it has no Dash dependency.
 """
 
-import itertools
 import json
 import re
 
-from janett_ai.core.agent.components import COMPONENT_LABELS
+from janett_ai.core.agent.components import COMPONENT_LABELS, component_for
 from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
 from janett_ai.core.labels import FIELD_LABELS, field_label  # noqa: F401  (FIELD_LABELS: re-exported)
 from janett_ai.core.records import Protocol, fields_for
@@ -39,114 +38,99 @@ def labels_scope(usecase: str | None = None) -> str:
 
 ACTOR_LABELS = {"ai": "AI proposes", "code": "Code decides", "human": "You approve", "data": "Input"}
 
-# Workflow canvas
+# Architecture canvas
 
-WORKFLOW_NODES: list[dict] = [
-    {"id": "capture", "label": "Capture", "actor": "data"},
-    {"id": "skill", "label": "Skill", "actor": "human"},
-    {"id": "controller", "label": "Controller", "actor": "ai"},
-    {"id": "rules", "label": "Proposed rules", "actor": "ai"},
-    {"id": "observer", "label": "Observer", "actor": "ai"},
-    {"id": "approval", "label": "Your approval", "actor": "human"},
-    {"id": "verdicts", "label": "Verdicts", "actor": "code"},
-    {"id": "compare", "label": "Compare", "actor": "data"},
-]
-WORKFLOW_EDGES: list[list[str]] = [[a["id"], b["id"]] for a, b in itertools.pairwise(WORKFLOW_NODES)]
-
-
-def _stage(node_id: str, title: str, what: str, inputs: str, outputs: str) -> dict:
-    actor = next(n["actor"] for n in WORKFLOW_NODES if n["id"] == node_id)
-    return {"title": title, "actor_label": ACTOR_LABELS[actor], "what": what, "inputs": inputs, "outputs": outputs}
-
-
-STAGE_DETAILS: dict[str, dict] = {
-    "capture": _stage(
-        "capture",
-        "Capture",
-        "A recording of DIS network traffic. It is the evidence that every later stage checks.",
-        "A pcap file that you upload or generate.",
-        "A list of decoded DIS packets, and the planted faults when the capture has ground truth.",
-    ),
-    "skill": _stage(
-        "skill",
-        "Skill",
-        "A reviewed instruction sheet for one requirement. It limits which tools and rule kinds the agent may use.",
-        "The requirement text and the allowed tools.",
-        "The brief that the agent follows.",
-    ),
-    "controller": _stage(
-        "controller",
-        "Controller",
-        "Before it plans, Monitoring summarizes the capture, RAG Knowledge retrieves passages and standard"
-        " requirements, and BAU says what it expects to see. Then the AI model drafts rules from that brief and"
-        " trial-runs them. After each round it decides to accept, revise the rule, re-run the observer, or stop."
-        " Another round runs only when the observer disputes a verdict with a verified citation, up to 3 rounds.",
-        "The skill, the capture, and the DIS standard when it is mounted.",
-        "A brief, draft rules, a short list of findings, and a decision for each round.",
-    ),
-    "rules": _stage(
-        "rules",
-        "Proposed rules",
-        "Draft rules that the agent wrote. A draft does nothing until you approve it.",
-        "The agent's rule proposals.",
-        "Rules waiting for your review.",
-    ),
-    "observer": _stage(
-        "observer",
-        "Observer",
-        "A second AI pass reviews each rule's verdict on individual packets and cites the spec."
-        " It can agree or dispute, but it never changes a verdict, a finding, or a score.",
-        "A rule's verdicts, the packets, and the spec passages.",
-        "An assessment for each reviewed packet, with checked citations.",
-    ),
-    "approval": _stage(
-        "approval",
-        "Your approval",
-        "You read each draft rule, review it, and approve it. Only approved rules produce verdicts.",
-        "A draft rule and the trial run that tested it.",
-        "An approved rule, or a rule you leave as a draft.",
-    ),
-    "verdicts": _stage(
-        "verdicts",
-        "Verdicts",
-        "Plain code, not the AI, runs each approved rule over the packets and decides pass or fail.",
-        "Approved rules and the capture.",
-        "A pass or fail verdict per rule, with the failing packets.",
-    ),
-    "compare": _stage(
-        "compare",
-        "Compare",
-        "Manual review, the AI agent, and the approved rules are scored against the planted faults.",
-        "Manual review flags, agent findings, and verdicts.",
-        "Recall, precision, and time for each approach.",
-    ),
+# What one counted step of each component is, as the canvas names it: "6 lookups".
+COUNT_UNITS = {
+    "monitoring": "read",
+    "rag": "lookup",
+    "bau": "review",
+    "planning": "draft",
+    "policies": "check",
+    "execution": "trial run",
 }
+_TRANSITIONS = ("component_start", "component_end", "component_error")
 
 
-def canvas_state(run: dict | None) -> tuple[str | None, list[str]]:
-    """Returns the active workflow node and the done nodes for `run`.
+def step_component(step: dict) -> str:
+    """Returns the AI Enabler component of an API agent step, deriving it for a step that doesn't carry one."""
+    component = step.get("component")
+    if isinstance(component, str) and component in COMPONENT_LABELS:
+        return component
+    content = step.get("content")
+    return component_for(step.get("kind", ""), content if isinstance(content, dict) else {}, step.get("role", ""))
 
-    With no run, the capture is active. A running, failed, or stopped run keeps the controller active, or the
-    observer once the observer's steps have begun. A finished run moves on to the approval, then to the verdicts
-    once any proposed rule is approved. A finished run that proposed nothing has no active node.
+
+def _counted(step: dict, component: str) -> bool:
+    """Says whether a step is one unit of its component's count: a read, a lookup, a review, and so on."""
+    kind = step.get("kind")
+    content = step.get("content") if isinstance(step.get("content"), dict) else {}
+    name = content.get("name")
+    match component:
+        case "monitoring":
+            return kind == "tool"
+        case "rag":
+            return kind in ("evidence", "tool")
+        case "bau":
+            return kind == "observation"
+        case "planning":
+            return kind == "tool" and name == "propose_rule"
+        case "policies":
+            return kind == "policy_check"
+        case "execution":
+            return kind == "tool" and name == "trial_run"
+    return False
+
+
+def canvas_state(steps: list[dict], status: str | None) -> dict:
+    """Returns the `ArchitectureCanvas` props for a run's steps: `active`, `previous`, `done`, `failed`, `counts`.
+
+    While the run is `running`, `active` is the component with a `component_start` and no later end. Planning and
+    Policies record no transitions, so between components a running run is in Planning. `previous` is the component
+    the run was in before `active`, for the beam. A component whose latest transition is an error is `failed`; one
+    that ended, and Planning and Policies once they have steps, are `done`. `counts` holds each component's count
+    with its unit, such as "6 lookups", for the components that have any.
     """
-    if run is None:
-        return "capture", []
-    proposed = run.get("proposed") or []
-    if run.get("status") != "done":
-        steps = run.get("steps") or []
-        if steps and steps[-1].get("role") == "observer":
-            return "observer", ["capture", "skill", "controller", *(["rules"] if proposed else [])]
-        return "controller", ["capture", "skill", *(["rules"] if proposed else [])]
-    done = ["capture", "skill", "controller"]
-    if not proposed:
-        return None, done
-    done.append("rules")
-    if run.get("observations"):
-        done.append("observer")
-    if any(r.get("status") == "approved" for r in proposed):
-        return "verdicts", [*done, "approval"]
-    return "approval", done
+    last: dict[str, str] = {}  # the latest transition of each component
+    started: list[str] = []  # the components with an open start, oldest first
+    tallies: dict[str, int] = {}
+    seen: set[str] = set()
+    before: dict[str, str] = {}  # the component the run was in before each component's latest stretch
+    current: str | None = None
+    for step in steps:
+        kind = step.get("kind")
+        component = step_component(step)
+        if kind in _TRANSITIONS:
+            content = step.get("content") if isinstance(step.get("content"), dict) else {}
+            component = content.get("component") if content.get("component") in COMPONENT_LABELS else component
+            last[component] = kind
+            if component in started:
+                started.remove(component)
+            if kind == "component_start":
+                started.append(component)
+        seen.add(component)
+        if _counted(step, component):
+            tallies[component] = tallies.get(component, 0) + 1
+        if component != current:
+            if current is not None:
+                before[component] = current
+            current = component
+    active = None
+    if status == "running" and steps:
+        active = started[-1] if started else "planning"
+    previous = None
+    if active is not None:
+        previous = current if current != active else before.get(active)
+    failed = [c for c in COMPONENT_LABELS if last.get(c) == "component_error" and c != active]
+    done = [
+        c
+        for c in COMPONENT_LABELS
+        if c != active
+        and c not in failed
+        and (last.get(c) == "component_end" or (c in ("planning", "policies") and c in seen))
+    ]
+    counts = {c: _plural(tallies[c], COUNT_UNITS[c]) for c in COMPONENT_LABELS if tallies.get(c)}
+    return {"active": active, "previous": previous, "done": done, "failed": failed, "counts": counts}
 
 
 # Step narration
@@ -417,16 +401,20 @@ def narrate_decision(d: dict) -> dict:
     }
 
 
-def narrate_controller(run: dict) -> list[dict]:
+def narrate_controller(run: dict, component: str | None = None) -> list[dict]:
     """Narrates the controller lane: for each round a "Round N" header, its steps, and its decision.
 
     The decisions come from the run's steps, so a running run shows the rounds so far. A later round's header gives
-    the reason it ran, from its `round` step.
+    the reason it ran, from its `round` step. With a `component`, the lane keeps only that component's steps, and
+    only the rounds that have any; the decisions belong to Planning.
     """
     steps = _controller_steps(run)
     decisions = [
         s["content"] for s in run.get("steps") or [] if s["kind"] == "decision" and isinstance(s.get("content"), dict)
     ] or list(run.get("decisions") or [])
+    if component is not None:
+        steps = [s for s in steps if step_component(s) == component]
+        decisions = decisions if component == "planning" else []
     rounds = sorted({s.get("round", 1) for s in steps} | {d["round"] for d in decisions})
     reasons = {
         s.get("round", 1): s["content"]

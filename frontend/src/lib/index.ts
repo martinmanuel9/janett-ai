@@ -1,4 +1,5 @@
 // The webpack entry. Dash looks up each component on window.janett_ui by name.
+import ArchitectureCanvas from "./components/ArchitectureCanvas";
 import BentoCard from "./components/BentoCard";
 import BentoGrid from "./components/BentoGrid";
 import BorderBeam from "./components/BorderBeam";
@@ -8,4 +9,14 @@ import Stepper from "./components/Stepper";
 import StepTimeline from "./components/StepTimeline";
 import WorkflowCanvas from "./components/WorkflowCanvas";
 
-export { BentoCard, BentoGrid, BorderBeam, NumberTicker, ShimmerButton, Stepper, StepTimeline, WorkflowCanvas };
+export {
+  ArchitectureCanvas,
+  BentoCard,
+  BentoGrid,
+  BorderBeam,
+  NumberTicker,
+  ShimmerButton,
+  Stepper,
+  StepTimeline,
+  WorkflowCanvas,
+};

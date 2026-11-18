@@ -7,25 +7,25 @@ from datetime import datetime
 
 from dash import dcc, html
 
+from janett_ai.core.agent.components import COMPONENT_LABELS
+from janett_ai.core.agent.roles import MAX_ROUNDS
 from janett_ai.ui import agent, narrate
 from janett_ai.ui.citations import citation_chips
 from janett_ai.ui.common import (
     BUTTON,
     BUTTON_PRIMARY,
     CARD,
-    LABEL,
     SECTION_HINT,
     SECTION_TITLE,
     actor_badge,
     icon,
 )
 from janett_ai.ui.inspector import packet_chips
-from janett_ui import NumberTicker, StepTimeline, WorkflowCanvas
+from janett_ui import ArchitectureCanvas, NumberTicker, StepTimeline
 
 NO_RUN_YET = "No run yet. Choose a capture, a requirement, and a model, then select Run agent."
 NO_FINDINGS = "The agent reported no findings."
 NO_PROPOSALS = "The run finished without proposing a rule, so there's nothing to approve."
-PICK_STAGE = "Select a stage on the canvas to see what happens there and who does it."
 PICK_FINDING = "Select a finding to see why the agent reported it."
 NO_OBSERVATIONS_YET = "No observations yet. Each appears as the observer reviews a packet."
 NO_OBSERVATIONS = "The observer reviewed no packets in this run."
@@ -91,66 +91,67 @@ def status_pill(run: dict | None, stopping: bool = False, now: datetime | None =
     )
 
 
+def _round_line(run: dict) -> str | None:
+    """Says which round the run is in, and why a later round ran: "Round 2 of up to 3: BAU disputed packet 7."."""
+    steps = run.get("steps") or []
+    if not steps:
+        return None
+    number = max(s.get("round", 1) for s in steps)
+    line = f"Round {number} of up to {run.get('rounds') or MAX_ROUNDS}"
+    reason = next(
+        (
+            s["content"]
+            for s in steps
+            if s["kind"] == "round" and s.get("round") == number and isinstance(s.get("content"), dict)
+        ),
+        None,
+    )
+    packets = sorted({d.get("packet") for d in (reason or {}).get("disputes") or [] if isinstance(d, dict)} - {None})
+    if packets:
+        listed = ", ".join(str(p) for p in packets)
+        return f"{line}: BAU disputed {'packet' if len(packets) == 1 else 'packets'} {listed}."
+    return f"{line}."
+
+
 def _canvas_note(run: dict | None, active: str | None) -> html.Div:
     if run is None:
-        text, tone = "Start a run to move the check along the workflow.", "text-muted"
+        text, tone = "Start a run to watch it move through the AI Enabler.", "text-muted"
     elif run["status"] == "running":
-        text, tone = "The agent is working. Each step appears in the lanes as it happens.", "text-muted"
+        where = f" The run is in {COMPONENT_LABELS[active]}." if active else ""
+        text, tone = (
+            f"{_round_line(run) or 'Starting.'}{where} Each step appears in the lanes as it happens.",
+            "text-muted",
+        )
     elif run["status"] in ("failed", "stopped"):
         text, tone = (
-            f"The run {run['status']} at the {active} stage: {run.get('error') or 'no details'}",
+            f"The run {run['status']}: {run.get('error') or 'no details'}",
             "text-red-600 dark:text-red-400",
         )
-    elif active is None:
-        text, tone = NO_PROPOSALS + " Every stage the run reached is done.", "text-muted"
-    elif active == "approval":
+    elif not run.get("proposed"):
+        text, tone = NO_PROPOSALS, "text-muted"
+    elif any(r.get("status") == "approved" for r in run["proposed"]):
+        text, tone = "You approved a proposed rule, so code can now run it and decide verdicts.", "text-muted"
+    else:
         text, tone = (
             "Your turn: review and approve the proposed rules. Until then they decide nothing.",
             "text-amber-700 dark:text-amber-300",
         )
-    else:
-        text, tone = "You approved a proposed rule, so code can now run it and decide verdicts.", "text-muted"
     return html.P(text, className=f"text-sm {tone}")
 
 
-def stage_card(node_id: str | None) -> html.Div:
-    """Explains one workflow stage: what happens, its input, its output, and who acts."""
-    detail = narrate.STAGE_DETAILS.get(node_id or "")
-    if detail is None:
-        return empty_note(PICK_STAGE)
-    column = "flex flex-col gap-1"
-    return html.Div(
-        [
-            html.Div(
-                [
-                    html.H3(detail["title"], className="text-sm font-semibold text-fg"),
-                    actor_badge(detail["actor_label"]),
-                ],
-                className="flex items-center gap-2",
-            ),
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Span("What happens", className=LABEL),
-                            html.P(detail["what"], className="text-sm text-fg"),
-                        ],
-                        className=column,
-                    ),
-                    html.Div(
-                        [html.Span("Input", className=LABEL), html.P(detail["inputs"], className="text-sm text-fg")],
-                        className=column,
-                    ),
-                    html.Div(
-                        [html.Span("Output", className=LABEL), html.P(detail["outputs"], className="text-sm text-fg")],
-                        className=column,
-                    ),
-                ],
-                className="mt-3 grid gap-4 sm:grid-cols-3",
-            ),
-        ],
-        className="rounded-lg border border-line bg-raised/40 p-4",
-    )
+def _timeline_note(run: dict | None, steps: list[dict], component: str | None) -> html.Div | None:
+    """Says what the timeline shows: nothing yet, or only the selected component's steps."""
+    if component in COMPONENT_LABELS and run is not None:
+        label = COMPONENT_LABELS[component]
+        if not steps:
+            where = " Its reviews are in the Observer lane." if component == "bau" else ""
+            return empty_note(
+                f"The controller lane has no {label} steps.{where} Select {label} again to show every step."
+            )
+        return empty_note(f"Showing only the {label} steps. Select {label} again to show every step.")
+    if steps:
+        return None
+    return empty_note(NO_RUN_YET if run is None else "Waiting for the first step…")
 
 
 def _finding_label(finding: dict) -> str:
@@ -580,9 +581,12 @@ def observer_lane(run: dict | None, capture_id: int) -> html.Div:
     )
 
 
-def controller_lane(run: dict | None) -> list[dict]:
-    """Returns the controller lane's cards for `StepTimeline`: each round's header, steps, and decision."""
-    return narrate.narrate_controller(run) if run else []
+def controller_lane(run: dict | None, component: str | None = None) -> list[dict]:
+    """Returns the controller lane's cards for `StepTimeline`: each round's header, steps, and decision.
+
+    With a `component`, it returns only that component's steps.
+    """
+    return narrate.narrate_controller(run, component) if run else []
 
 
 def run_state(
@@ -591,25 +595,26 @@ def run_state(
     selected: int = 0,
     stopping: int | None = None,
     now: datetime | None = None,
+    component: str | None = None,
 ) -> dict:
     """Computes everything the page shows for `run`, keyed by what it updates.
 
     `selected` is the index of the chosen finding; it is clamped to the findings. `stopping` is the ID of the run
-    that **Stop** asked to stop.
+    that **Stop** asked to stop. `component` is the component selected on the canvas; the timeline shows only its
+    steps.
     """
     findings = (run or {}).get("findings") or []
     selected = min(max(selected or 0, 0), max(len(findings) - 1, 0))
-    active, done = narrate.canvas_state(run)
-    steps = [{**s, "key": f"{run['id']}:{s['key']}"} for s in controller_lane(run)]
+    canvas = narrate.canvas_state((run or {}).get("steps") or [], (run or {}).get("status"))
+    steps = [{**s, "key": f"{run['id']}:{s['key']}"} for s in controller_lane(run, component)]
     return {
         "steps": steps,
         "observer": observer_lane(run, (run or {}).get("capture_id", 0)),
-        "timeline_empty": None if steps else empty_note(NO_RUN_YET if run is None else "Waiting for the first step…"),
-        "active": active,
-        "done": done,
+        "timeline_empty": _timeline_note(run, steps, component),
+        **canvas,
         "running": bool(run) and run["status"] == "running",
         "status": status_pill(run, stopping=bool(run) and stopping == run["id"], now=now),
-        "canvas_note": _canvas_note(run, active),
+        "canvas_note": _canvas_note(run, canvas["active"]),
         "findings": findings_view(run, selected),
         "why": why_panel(run, requirements, selected),
         "proposed": proposed_view(run),
@@ -620,25 +625,20 @@ def run_state(
 def run_view(state: dict) -> html.Div:
     """Lays out the canvas, the timeline, and the findings column for a `run_state`."""
     canvas = _section(
-        "Where this check is",
-        "Each stage shows who does it. Select a stage to learn more.",
+        "Where the run is",
+        "The AI Enabler, as the architecture draws it. Select a component to show only its steps.",
         [
-            WorkflowCanvas(
+            ArchitectureCanvas(
                 id="ai-canvas",
-                nodes=narrate.WORKFLOW_NODES,
-                edges=narrate.WORKFLOW_EDGES,
                 active=state["active"],
+                previous=state["previous"],
                 done=state["done"],
+                failed=state["failed"],
+                counts=state["counts"],
                 selected=None,
-                className="border-0 bg-transparent p-0 py-2",
             ),
             html.Div(state["canvas_note"], id="ai-canvas-note", className="mt-3"),
-            html.Div(stage_card(None), id="ai-stage", className="mt-4"),
         ],
-        extra=html.Div(
-            [actor_badge(label) for label in ("AI proposes", "Code decides", "You approve")],
-            className="hidden flex-wrap gap-1.5 sm:flex",
-        ),
     )
     timeline = _section(
         "Controller",
