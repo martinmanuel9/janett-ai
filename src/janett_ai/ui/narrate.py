@@ -7,6 +7,7 @@ import itertools
 import json
 import re
 
+from janett_ai.core.agent.components import COMPONENT_LABELS
 from janett_ai.core.dis.pdu_types import PDU_TYPES, pdu_type
 from janett_ai.core.labels import FIELD_LABELS, field_label  # noqa: F401  (FIELD_LABELS: re-exported)
 from janett_ai.core.records import Protocol, fields_for
@@ -76,10 +77,12 @@ STAGE_DETAILS: dict[str, dict] = {
     "controller": _stage(
         "controller",
         "Controller",
-        "The AI model reads the requirement, inspects the capture with read-only tools, and drafts rules."
-        " It works in rounds, and after each round it decides to accept, revise the rule, re-run the observer, or stop.",
+        "Before it plans, Monitoring summarizes the capture, RAG Knowledge retrieves passages and standard"
+        " requirements, and BAU says what it expects to see. Then the AI model drafts rules from that brief and"
+        " trial-runs them. After each round it decides to accept, revise the rule, re-run the observer, or stop."
+        " Another round runs only when the observer disputes a verdict with a verified citation, up to 3 rounds.",
         "The skill, the capture, and the DIS standard when it is mounted.",
-        "Draft rules, a short list of findings, and a decision for each round.",
+        "A brief, draft rules, a short list of findings, and a decision for each round.",
     ),
     "rules": _stage(
         "rules",
@@ -289,12 +292,16 @@ def _raw(content: object) -> str:
     return json.dumps(content, indent=2, default=str)[:MAX_RAW]
 
 
+_CARD_KINDS = {"evidence": "tool", "expectation": "model", "component_error": "error"}
+
+
 def narrate_step(step: dict) -> dict:
     """Turns one API agent step into a `StepTimeline` item."""
     content = step.get("content") or {}
     card = {
         "key": str(step["step"]),
-        "kind": step["kind"],
+        # `StepTimeline` draws three kinds: the pre-planning steps borrow the look of the nearest one.
+        "kind": _CARD_KINDS.get(step["kind"], step["kind"]),
         "headline": "",
         "actor": None,
         "reasoning": None,
@@ -317,9 +324,24 @@ def narrate_step(step: dict) -> dict:
         card["actor"] = "ai" if name == "propose_rule" else "code"
         if "error" not in result:
             card["evidence"] = _chips(_packets(result), arguments, result)
+    elif step["kind"] == "evidence":
+        items = content.get("items") or []
+        card["actor"] = "code"
+        card["headline"] = f"RAG Knowledge retrieved {_plural(len(items), 'passage')}"
+        card["reasoning"] = ", ".join(str(i.get("id")) for i in items if isinstance(i, dict)) or None
+    elif step["kind"] == "expectation":
+        card["actor"] = "ai"
+        card["headline"] = "BAU stated what it expects to see"
+        card["reasoning"] = content.get("text") or None
+    elif step["kind"] == "component_error":
+        label = COMPONENT_LABELS.get(content.get("component", ""), "A component")
+        card["headline"] = f"{label} failed, so the round went on without it: {content.get('message', '')}"
     else:
         card["headline"] = f"The run stopped: {content.get('message', '')}"
     return card
+
+
+_CONTROLLER_KINDS = ("model", "tool", "error", "evidence", "expectation", "component_error")
 
 
 def _controller_steps(run: dict) -> list[dict]:
@@ -327,7 +349,7 @@ def _controller_steps(run: dict) -> list[dict]:
     return [
         s
         for s in run.get("steps") or []
-        if s.get("role", "controller") == "controller" and s["kind"] in ("model", "tool", "error")
+        if s.get("role", "controller") == "controller" and s["kind"] in _CONTROLLER_KINDS
     ]
 
 
@@ -398,13 +420,19 @@ def narrate_decision(d: dict) -> dict:
 def narrate_controller(run: dict) -> list[dict]:
     """Narrates the controller lane: for each round a "Round N" header, its steps, and its decision.
 
-    The decisions come from the run's steps, so a running run shows the rounds so far.
+    The decisions come from the run's steps, so a running run shows the rounds so far. A later round's header gives
+    the reason it ran, from its `round` step.
     """
     steps = _controller_steps(run)
     decisions = [
         s["content"] for s in run.get("steps") or [] if s["kind"] == "decision" and isinstance(s.get("content"), dict)
     ] or list(run.get("decisions") or [])
     rounds = sorted({s.get("round", 1) for s in steps} | {d["round"] for d in decisions})
+    reasons = {
+        s.get("round", 1): s["content"]
+        for s in run.get("steps") or []
+        if s["kind"] == "round" and isinstance(s.get("content"), dict)
+    }
     cards: list[dict] = []
     for number in rounds:
         cards.append(
@@ -413,7 +441,7 @@ def narrate_controller(run: dict) -> list[dict]:
                 "kind": "tool",
                 "headline": f"Round {number}",
                 "actor": None,
-                "reasoning": None,
+                "reasoning": _round_reasoning(reasons.get(number)),
                 "evidence": [],
                 "raw": None,
             }
@@ -421,6 +449,20 @@ def narrate_controller(run: dict) -> list[dict]:
         cards += [narrate_step(s) for s in steps if s.get("round", 1) == number]
         cards += [narrate_decision(d) for d in decisions if d["round"] == number]
     return cards
+
+
+def _round_reasoning(reason: dict | None) -> str | None:
+    """Says why a later round ran: the controller's decision and the disputes that triggered it."""
+    if not reason:
+        return None
+    label = ACTION_LABELS.get(reason.get("action", ""), str(reason.get("action")))
+    lines = [f"{label}: {reason.get('reason') or 'no reason recorded'}"]
+    lines += [
+        f"Packet {d.get('packet')}, rule {d.get('rule_id')} v{d.get('rule_version')}: {d.get('explanation', '')}"
+        for d in reason.get("disputes") or []
+        if isinstance(d, dict)
+    ]
+    return "\n".join(lines)
 
 
 # Why chain

@@ -5,7 +5,7 @@ import json
 
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import narrate
-from tests.agent_turns import happy_turns
+from tests.agent_turns import expect, happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_janett_ui import ui  # noqa: F401
 
@@ -197,11 +197,13 @@ def _real_run(client):
 
 
 def test_real_run_feeds_step_timeline(make, ui):  # noqa: F811
-    run = _real_run(make(chat=FakeChatProvider(happy_turns())))
+    run = _real_run(make(chat=FakeChatProvider([expect(), *happy_turns()])))
     steps = narrate.narrate_run(run)
-    controller = [s for s in run["steps"] if s["kind"] in ("model", "tool", "error")]
+    lane = ("model", "tool", "error", "evidence", "expectation", "component_error")
+    controller = [s for s in run["steps"] if s["kind"] in lane]
     assert [s["key"] for s in steps] == [str(s["step"]) for s in controller]
     headlines = [s["headline"] for s in steps]
+    assert "BAU stated what it expects to see" in headlines
     assert "Proposed rule AI-uc14-len: Length matches" in headlines
     assert any(h.startswith("Tested AI-uc14-len: it failed on") for h in headlines)
     assert "Finished with 1 finding" in headlines

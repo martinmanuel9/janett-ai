@@ -351,6 +351,14 @@ app, and adds local vector search over the specifications.
   evenly spaced packets that passed. The controller runs 1 round by default
   and at most 3. A decision other than accept or stop starts a new round
   while rounds remain. A run's time limit is 15 minutes.
+  *Amended 2026-11-17 (Q33):* the run form no longer sets rounds. Rounds are
+  automatic: a run ends after one round unless the observer disputes a
+  verdict with a verified citation, which marks it **Disputed** (D48). Only
+  then does a decision to revise the rule or re-run the observer start
+  another round, up to `MAX_ROUNDS`, which is 3. Without such a dispute,
+  that decision ends the run, and its reason says so. Each later round
+  records why it runs and the disputes that triggered it. The API still
+  accepts `rounds` from older clients and ignores it.
 - **D50. The critic's model.** The critic uses a different local model
   family from the controller and observer by default: `qwen3.6` criticizes
   Ornith, and Ornith 35B criticizes any other model. The run form can pick
@@ -498,6 +506,10 @@ manual verdicts, naming, and the architecture view.
   **BAU** reviews the verdicts. The Controller then decides to accept,
   revise, re-run the observer, or stop, as in D47. This adds about one model
   call per round. D47's roles, D48's limits, and D49's budgets still hold.
+  *Amended 2026-11-17 (Q33):* the loop repeats only when **BAU** disputes a
+  verdict with a verified citation (D49). A `revise_rule` round runs the
+  whole loop again, from **Monitoring**. A `rerun_observer` round skips the
+  pre-planning phase and runs only **BAU**'s reviews.
 - **D73. Component tags.** Every agent step stores its component. Older
   runs get one from their step kind, so they still draw.
 - **D74. The architecture view.** A new `ArchitectureCanvas` component draws

@@ -1,8 +1,12 @@
 """The observer, the critic, and the controller's rounds around the agent loop.
 
-The controller is the agent loop in `loop.py`. After each of its rounds, the observer reviews packets one at a time
-against the rules the controller trial-ran, the critic upholds or challenges those observations, and the controller
-decides what happens next. Observations explain verdicts. They never change a verdict, a finding, or a score (D48).
+The controller is the agent loop in `loop.py`. Before it plans, the pre-planning phase in `preplan.py` briefs it.
+After each of its rounds, the observer reviews packets one at a time against the rules the controller trial-ran, the
+critic upholds or challenges those observations, and the controller decides what happens next. Observations explain
+verdicts. They never change a verdict, a finding, or a score (D48).
+
+Rounds are automatic (D49): a run stops after one round unless the observer disputes a verdict with a verified
+citation, and it runs at most `MAX_ROUNDS` rounds.
 """
 
 import json
@@ -16,6 +20,7 @@ from pydantic import BaseModel
 
 from janett_ai.core.agent.loop import PROTOCOL_NAMES, TIME_LIMIT_S, AgentResult, first_message, run_agent
 from janett_ai.core.agent.loop import _parse_arguments as parse_arguments
+from janett_ai.core.agent.preplan import pre_plan
 from janett_ai.core.agent.tools import AgentContext
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.citations import ResolvedCitation, cite_chunk
@@ -27,6 +32,8 @@ from janett_ai.core.search import search_passages
 
 _log = logging.getLogger(__name__)
 OBSERVER_PASSAGES = 4
+MAX_ROUNDS = 3
+NO_DISPUTE = "The run ends here, because the observer disputed no verdict with a verified citation."
 NO_TRIAL = "No rule was trial-run, so there was nothing to observe."
 NO_DECISION = "The controller gave no valid decision."
 NO_OBSERVATION = "The observer gave no observation."
@@ -39,10 +46,12 @@ Record = Callable[[str, dict, str, int], None]
 
 
 class RunSettings(BaseModel):
-    """How much work an agent run may do. `time_limit_s` covers the whole run."""
+    """How much work an agent run may do. `time_limit_s` covers the whole run.
+
+    Rounds aren't a setting: a run adds a round only for a verified-citation dispute, up to `MAX_ROUNDS` (D49).
+    """
 
     observer_budget: int = 8
-    rounds: int = 1
     time_limit_s: float = 900
 
 
@@ -152,6 +161,7 @@ You trial-ran rules, and an observer reviewed packets against their verdicts. De
 - revise_rule: revise the rule in a new round, and the observer reviews again.
 - rerun_observer: the observer reviews the disputed packets again.
 - stop: end the run.
+A new round runs only when the observer disputed a verdict with a verified citation.
 Call `decide` with the action and a reason."""
 
 
@@ -189,7 +199,9 @@ def run_roles(
 ) -> AgentResult:
     """Runs controller rounds, each followed by the observer, the critic, and the controller's decision.
 
-    `record(kind, content, role, round)` stores each step. The findings come from the last controller loop that
+    A round that runs the agent loop (the first, and each `revise_rule` round) starts with the pre-planning phase,
+    whose brief joins the loop's start message. A round after the first starts with a `round` step that says why it
+    runs. `record(kind, content, role, round)` stores each step. The findings come from the last controller loop that
     called `finish`; observations never edit them.
     """
     start = clock()
@@ -208,18 +220,29 @@ def run_roles(
     def end(status: Literal["done", "failed", "stopped"], error: str | None = None) -> AgentResult:
         return AgentResult(status=status, findings=findings, summary=summary, error=error)
 
-    for round_ in range(1, settings.rounds + 1):
+    for round_ in range(1, MAX_ROUNDS + 1):
+        if decision is not None:
+            record("round", _round_reason(round_, decision, disputed), "controller", round_)
         if decision is None or decision.action == "revise_rule":
+
+            def step(kind: str, content: dict, r: int = round_) -> None:
+                record(kind, content, "controller", r)
+
+            brief = pre_plan(controller, ctx, step, halted, think)
+            halt = halted()
+            if halt is not None:
+                return end("stopped", halt)
+            message = first_message(ctx) if decision is None else _revise_message(round_, disputed, decision)
             ctx.findings = None
             result = run_agent(
                 controller,
                 ctx,
-                record=lambda kind, content, r=round_: record(kind, content, "controller", r),
+                record=step,
                 stop_requested=stop_requested,
                 time_limit_s=min(TIME_LIMIT_S, settings.time_limit_s - (clock() - start)),
                 think=think,
                 clock=clock,
-                start_message=first_message(ctx) if decision is None else _revise_message(round_, disputed, decision),
+                start_message=message if brief is None else f"{message}\n\n{brief}",
             )
             if ctx.findings is not None:
                 findings, summary = ctx.findings, ctx.summary
@@ -234,27 +257,53 @@ def run_roles(
             packets = pick_packets(ctx.records, list(flagged), settings.observer_budget)
         else:  # rerun_observer reviews the disputed packets again
             packets = sorted({o.packet for o in disputed})
+        if packets:
+            record("component_start", {"component": "bau"}, "observer", round_)
         try:
             observations, halt = _run_observer(
                 controller, critic, ctx, findings, packets, flagged, round_, record, halted, think
             )
         except Exception as exc:  # noqa: BLE001 - observations never cost the run its findings (D48)
-            stop = Decision(round=round_, action="stop", reason=f"{OBSERVER_FAILED} {_describe(exc)}", final=True)
+            message = f"{OBSERVER_FAILED} {_describe(exc)}"
+            record("component_error", {"component": "bau", "message": message}, "observer", round_)
+            stop = Decision(round=round_, action="stop", reason=message, final=True)
             record("decision", stop.model_dump(mode="json"), "controller", round_)
             return end("done")
         if halt is None:
             halt = halted()
         if halt is not None:
             return end("stopped", halt)
-        disputed = [o for o in observations if o.assessment == "dispute"]
+        if packets:
+            record("component_end", {"component": "bau"}, "observer", round_)
+        disputed = verified_disputes(observations)
         try:
-            decision = _decide(controller, ctx, round_, settings.rounds, findings, observations, think)
+            decision = _decide(controller, ctx, round_, findings, observations, think)
         except Exception as exc:  # noqa: BLE001 - a broken decision ends the run but keeps its findings
             decision = Decision(round=round_, action="stop", reason=f"{DECISION_FAILED} {_describe(exc)}", final=True)
+        if not decision.final and not disputed:
+            decision = decision.model_copy(update={"reason": f"{decision.reason} {NO_DISPUTE}".strip(), "final": True})
         record("decision", decision.model_dump(mode="json"), "controller", round_)
         if decision.final:
             break
     return end("done")
+
+
+def verified_disputes(observations: list[Observation]) -> list[Observation]:
+    """The observations that dispute a verdict with at least one verified citation, which mark it Disputed (D48)."""
+    return [o for o in observations if o.assessment == "dispute" and any(c.status == "verified" for c in o.citations)]
+
+
+def _round_reason(round_: int, decision: Decision, disputed: list[Observation]) -> dict:
+    """The content of a `round` step: why round `round_` runs, with the disputes that triggered it."""
+    return {
+        "round": round_,
+        "action": decision.action,
+        "reason": decision.reason,
+        "disputes": [
+            {"packet": o.packet, "rule_id": o.rule_id, "rule_version": o.rule_version, "explanation": o.explanation}
+            for o in disputed
+        ],
+    }
 
 
 # The observer and the critic
@@ -475,23 +524,20 @@ def _decide(
     provider: ChatProvider,
     ctx: AgentContext,
     round_: int,
-    rounds: int,
     findings: list[Finding],
     observations: list[Observation],
     think: bool,
 ) -> Decision:
     system = DECIDE_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
-    reply = _ask(
-        provider, system, _decision_prompt(round_, rounds, findings, observations), DECIDE, _decide_problem, think
-    )
+    reply = _ask(provider, system, _decision_prompt(round_, findings, observations), DECIDE, _decide_problem, think)
     if isinstance(reply, str):
         return Decision(round=round_, action="stop", reason=NO_DECISION, final=True)
     action = reply["action"]
-    final = action in ("accept", "stop") or round_ >= rounds
+    final = action in ("accept", "stop") or round_ >= MAX_ROUNDS
     return Decision(round=round_, action=action, reason=reply["reason"], final=final)
 
 
-def _decision_prompt(round_: int, rounds: int, findings: list[Finding], observations: list[Observation]) -> str:
+def _decision_prompt(round_: int, findings: list[Finding], observations: list[Observation]) -> str:
     found = "\n".join(
         f"- {f.rule_id} v{f.rule_version}: {len(f.packets)} packets, {f.status}. {f.note}" for f in findings
     )
@@ -501,14 +547,13 @@ def _decision_prompt(round_: int, rounds: int, findings: list[Finding], observat
     tally = ", ".join(f"{n} {name}" for name, n in counts.items()) or "none"
     disputes = "\n".join(
         f"- Packet {o.packet}, rule {o.rule_id} v{o.rule_version} ({o.outcome}): {o.explanation}"
-        for o in observations
-        if o.assessment == "dispute"
+        for o in verified_disputes(observations)
     )
-    left = rounds - round_
+    left = MAX_ROUNDS - round_
     return (
-        f"Round {round_} of {rounds}. "
+        f"Round {round_} of at most {MAX_ROUNDS}. "
         + (
-            f"{left} more {'round remains' if left == 1 else 'rounds remain'}."
+            f"Up to {left} more {'round' if left == 1 else 'rounds'} can run, only for a disputed verdict."
             if left
             else "This is the last round, so any action ends the run."
         )

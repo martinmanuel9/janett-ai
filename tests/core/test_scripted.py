@@ -82,3 +82,23 @@ def test_scripted_dis_run_cites_an_indexed_passage(ctx):
     assert tools[1]["arguments"]["citations"][0]["chunk_id"] == "p1#1"
     (finding,) = result.findings
     assert finding.status == "confirmed"
+
+
+def test_scripted_chat_answers_the_expectation_turn(ctx):
+    from janett_ai.core.agent.roles import RunSettings, run_roles
+    from janett_ai.testing import EXPECTATION
+    from tests.agent_turns import index_invented_spec
+
+    index_invented_spec(ctx.store)
+    steps = []
+    result = run_roles(
+        ScriptedChat(delay_s=0),
+        None,
+        ctx,
+        RunSettings(observer_budget=1),
+        record=lambda kind, content, role, round: steps.append((kind, content)),
+    )
+    assert result.status == "done" and result.findings
+    (expectation,) = [c for k, c in steps if k == "expectation"]
+    assert expectation["text"] == f"{EXPECTATION} See [p1#1]."
+    assert "component_error" not in [k for k, _ in steps]

@@ -32,9 +32,7 @@ def test_start_conflict_becomes_alert():
 def test_start_passes_arguments():
     client = FakeClient(start_agent={"id": 9})
     assert agent.start(client, 3, "UC1.1", "m", True) == (9, None)
-    assert client.calls == [
-        ("start_agent", (3, "UC1.1", "m", True), {"observer_budget": 8, "rounds": 1, "critic": "auto"})
-    ]
+    assert client.calls == [("start_agent", (3, "UC1.1", "m", True), {"observer_budget": 8, "critic": "auto"})]
 
 
 def test_start_needs_choices():

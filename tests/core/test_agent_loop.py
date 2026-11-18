@@ -37,7 +37,18 @@ def test_happy_path(ctx, planted):
     assert result.status == "done"
     assert result.error is None
     assert result.findings[0].packets == planted[0].packets
-    assert [k for k, _ in steps] == ["model", "tool", "policy_check", "model", "tool", "model", "tool"]
+    assert [k for k, _ in steps] == [
+        "model",
+        "tool",
+        "policy_check",
+        "model",
+        "component_start",
+        "tool",
+        "component_end",
+        "model",
+        "tool",
+    ]
+    assert steps[4][1] == steps[6][1] == {"component": "execution"}
 
 
 def test_unknown_tool_goes_back_to_model(ctx):

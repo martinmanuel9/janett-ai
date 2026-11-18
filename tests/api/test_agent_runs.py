@@ -7,10 +7,11 @@ from fastapi.testclient import TestClient
 
 from janett_ai import llm
 from janett_ai.api.app import create_app
+from janett_ai.core.agent.roles import MAX_ROUNDS
 from janett_ai.core.provider import FakeChatProvider, FakeProvider
 from janett_ai.core.store import Conflict
 from janett_ai.testing import ScriptedChat
-from tests.agent_turns import finish, index_invented_spec
+from tests.agent_turns import expect, finish, index_invented_spec
 
 KEY = {"X-API-Key": "secret"}
 FAKE_MODELS = [{"id": "fake:m", "label": "Fake", "default": True}, {"id": "fake:critic", "label": "Critic"}]
@@ -53,10 +54,10 @@ def test_agent_run_settings_round_trip(make):
 
     def chat_provider(model_id):
         built.append(model_id)
-        return FakeChatProvider([finish()])
+        return FakeChatProvider([expect(), finish()])
 
     client = make(chat_provider)
-    r = _start(client, _capture(client), observer_budget=7, rounds=3, critic="fake:critic")
+    r = _start(client, _capture(client), observer_budget=7, critic="fake:critic")
     assert r.status_code == 202, r.text
     run = _wait(client, r.json()["id"])
     assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (7, 3, "fake:critic")
@@ -67,13 +68,13 @@ def test_agent_run_settings_round_trip(make):
 
 
 def test_agent_run_defaults_and_no_critic(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     run = _wait(client, _start(client, _capture(client), critic="none").json()["id"])
-    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (8, 1, None)
+    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (8, MAX_ROUNDS, None)
 
 
 def test_auto_critic_without_an_available_default_is_none(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     run = _wait(client, _start(client, _capture(client)).json()["id"])
     assert run["critic_model"] is None
 
@@ -93,11 +94,19 @@ def test_qwen_is_offered():
     )
 
 
-def test_rounds_out_of_range_is_422(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+def test_sent_rounds_are_ignored(make):
+    # Rounds are automatic (D49), but older clients still send `rounds`.
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
+    r = _start(client, _capture(client), rounds=1)
+    assert r.status_code == 202, r.text
+    run = _wait(client, r.json()["id"])
+    assert (run["status"], run["rounds"]) == ("done", MAX_ROUNDS)
+    assert [d["round"] for d in run["decisions"]] == [1]
+
+
+def test_settings_out_of_range_are_422(make):
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     capture_id = _capture(client)
-    assert _start(client, capture_id, rounds=0).status_code == 422
-    assert _start(client, capture_id, rounds=4).status_code == 422
     assert _start(client, capture_id, observer_budget=-1).status_code == 422
     assert _start(client, capture_id, observer_budget=51).status_code == 422
     r = _start(client, capture_id, critic="nope:x")
@@ -129,7 +138,7 @@ def test_read_run_has_observations_and_decisions(make, monkeypatch):
 
 
 def test_observations_keep_the_latest_per_round_and_packet(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     capture_id = _capture(client)
     run_id = client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
     base = {"rule_id": "R", "rule_version": 1, "outcome": "fail", "explanation": "", "citations": [], "fields": []}
@@ -147,7 +156,7 @@ def test_observations_keep_the_latest_per_round_and_packet(make):
 
 
 def test_start_maps_a_conflict_from_the_store_to_409(make, monkeypatch):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     capture_id = _capture(client)
 
     def lose_the_race(*_args, **_kwargs):
@@ -160,7 +169,7 @@ def test_start_maps_a_conflict_from_the_store_to_409(make, monkeypatch):
 
 
 def test_run_records_effective_tools(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     run = _wait(client, _start(client, _capture(client)).json()["id"])
     assert isinstance(run["tools"], list) and run["tools"][-1] == "search_requirements"
     assert run["tools"][:-1] == client.store.approved_skill_for("UC1.4")[0].tools
@@ -170,7 +179,7 @@ def test_run_records_effective_tools(make):
 
 
 def test_api_steps_have_component(make):
-    client = make(lambda _id: FakeChatProvider([finish()]))
+    client = make(lambda _id: FakeChatProvider([expect(), finish()]))
     capture_id = _capture(client)
     run_id = client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
     client.store.add_agent_step(run_id, "tool", {"name": "search_spec", "arguments": {}, "result": {}})

@@ -137,7 +137,6 @@ class ApiClient:
         model: str,
         think: bool,
         observer_budget: int = 8,
-        rounds: int = 1,
         critic: str = "auto",
     ) -> dict:
         """Starts an agent run. `critic` is "auto", "none", or a model ID."""
@@ -147,7 +146,6 @@ class ApiClient:
             "model": model,
             "think": think,
             "observer_budget": observer_budget,
-            "rounds": rounds,
             "critic": critic,
         }
         return self._request("POST", "/agent-runs", json=body).json()

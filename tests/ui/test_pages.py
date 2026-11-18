@@ -13,7 +13,7 @@ from janett_ai.ui import wizard as wz
 from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.pages import ai, ai_views
 from janett_ai.ui.pages import new_check as nc
-from tests.agent_turns import happy_turns
+from tests.agent_turns import expect, happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import FakeClient, text_of
 
@@ -193,7 +193,7 @@ def test_stage_card_shows_the_actor():
 
 
 def test_ai_page_renders_real_payload(make):  # noqa: F811
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "done", run
@@ -1459,12 +1459,13 @@ def test_canvas_has_controller_and_observer_nodes():
 def test_run_form_has_settings_with_defaults():
     page = ai.layout(_page_client(agent_runs=[]))
     fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
-    budget, rounds = fields["agent-observer-budget"], fields["agent-rounds"]
+    budget = fields["agent-observer-budget"]
     assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 8)
-    assert (rounds.type, rounds.min, rounds.max, rounds.value) == ("number", 1, 3, 1)
-    assert "jn-number" in budget.className and "jn-number" in rounds.className
+    assert "jn-number" in budget.className
+    assert "agent-rounds" not in fields  # rounds are automatic (D49)
     hints = {c.children for c in _find(page, "P")}
-    assert {"Packets the observer reviews, 0–50", "Times the controller can revise, 1–3"} <= hints
+    assert "Packets the observer reviews, 0–50" in hints
+    assert not any("revise" in str(h) for h in hints)
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "auto"
     assert [o["label"] for o in critic.options][:2] == ["Automatic", "None"]
@@ -1475,26 +1476,25 @@ def test_run_form_shows_the_settings_of_the_run_it_opens():
     run = _run(observer_budget=5, rounds=3, critic_model=None, steps=[])
     page = ai.layout(_page_client(agent_run=run, agent_runs=[]), run_id="4")
     fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
-    assert (fields["agent-observer-budget"].value, fields["agent-rounds"].value) == (5, 3)
+    assert fields["agent-observer-budget"].value == 5
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "none"
 
 
 def test_run_form_sends_settings():
     client = FakeClient(start_agent={"id": 9})
-    assert agent_start(client, observer_budget=7, rounds=2, critic="none") == (9, None)
-    assert client.calls == [
-        ("start_agent", (3, "UC1.4", "m", False), {"observer_budget": 7, "rounds": 2, "critic": "none"})
-    ]
+    assert agent_start(client, observer_budget=7, critic="none") == (9, None)
+    assert client.calls == [("start_agent", (3, "UC1.4", "m", False), {"observer_budget": 7, "critic": "none"})]
     client = FakeClient(start_agent={"id": 9})
-    agent_start(client, observer_budget=None, rounds=99, critic=None)
-    assert client.calls[0][2] == {"observer_budget": 8, "rounds": 3, "critic": "auto"}
-    agent_start(client, observer_budget=-4, rounds=0, critic="m")
-    assert client.calls[1][2] == {"observer_budget": 0, "rounds": 1, "critic": "m"}
+    agent_start(client, observer_budget=None, critic=None)
+    assert client.calls[0][2] == {"observer_budget": 8, "critic": "auto"}
+    agent_start(client, observer_budget=-4, critic="m")
+    assert client.calls[1][2] == {"observer_budget": 0, "critic": "m"}
     app = ui.create_dash(_page_client(agent_runs=[]))
     (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "run_agent"]
     states = {i["id"] for i in app.callback_map[key]["state"]}
-    assert {"agent-observer-budget", "agent-rounds", "agent-critic"} <= states
+    assert {"agent-observer-budget", "agent-critic"} <= states
+    assert "agent-rounds" not in states
 
 
 def agent_start(client, **settings):

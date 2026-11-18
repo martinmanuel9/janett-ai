@@ -34,6 +34,16 @@ def test_labels_cover_every_component():
         ("decision", {}, "planning"),
         ("error", {}, "planning"),
         *[(k, {"component": "rag"}, "rag") for k in ("component_start", "component_end", "component_error")],
+        ("evidence", {}, "rag"),
+        ("expectation", {}, "bau"),
+        ("round", {}, "planning"),
+        # Malformed rows fall back to Planning, so the startup backfill never aborts.
+        ("component_start", {}, "planning"),
+        ("component_end", {"component": "nowhere"}, "planning"),
+        ("component_error", {"component": ["rag"]}, "planning"),
+        ("component_start", ["not", "a", "dict"], "planning"),
+        ("tool", {"name": ["trial_run"]}, "planning"),
+        ("tool", None, "planning"),
     ],
 )
 def test_component_for(kind, content, expected):
@@ -53,14 +63,14 @@ def test_backfill_fills_old_steps(store):
     run_id = store.add_agent_run(
         store.add_capture("c.pcap", b"x", None), "UC1.4", "header-identification", 1, "fake:m", False
     )
-    old = [("tool", {"name": "trial_run"}), ("observation", {}), ("model", {})]
+    old = [("tool", {"name": "trial_run"}), ("observation", {}), ("model", {}), ("component_start", {})]
     with store._tx() as conn:
         for step, (kind, content) in enumerate(old, 1):
             conn.execute(
                 "INSERT INTO agent_steps (run_id, step, kind, content) VALUES (%s, %s, %s, %s)",
                 (run_id, step, kind, Jsonb(content)),
             )
-        assert backfill_step_components(conn) == 3
-    assert [s["component"] for s in store.agent_run(run_id)["steps"]] == ["execution", "bau", "planning"]
+        assert backfill_step_components(conn) == 4
+    assert [s["component"] for s in store.agent_run(run_id)["steps"]] == ["execution", "bau", "planning", "planning"]
     with store._tx() as conn:
         assert backfill_step_components(conn) == 0

@@ -115,8 +115,12 @@ def run_agent(
             messages.append({"role": "user", "content": NUDGE_MESSAGE})
             continue
         for c, args in parsed:
+            if c.name == "trial_run":
+                record("component_start", {"component": "execution"})
             result = BAD_ARGUMENTS if args is None else call_tool(ctx, c.name, args)
             record("tool", {"name": c.name, "arguments": args if args is not None else c.arguments, "result": result})
+            if c.name == "trial_run":
+                record("component_end", {"component": "execution"})
             if c.name == "propose_rule":
                 record("policy_check", _policy_check(result))
             messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": json.dumps(result)})

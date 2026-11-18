@@ -13,7 +13,6 @@ from janett_ai.ui.common import _guarded, error_alert
 
 # The limits of the run settings, which the API enforces too.
 DEFAULT_OBSERVER_BUDGET, MAX_OBSERVER_BUDGET = 8, 50
-DEFAULT_ROUNDS, MAX_ROUNDS = 1, 3
 NO_CHOICE = "Choose a capture, a requirement, and a model first."
 NO_RUN = "Choose a run first."
 STOPPING = "Stopping… (takes effect after the current step)"
@@ -64,19 +63,17 @@ def start(
     model: str | None,
     think: bool,
     observer_budget: object = DEFAULT_OBSERVER_BUDGET,
-    rounds: object = DEFAULT_ROUNDS,
     critic: str | None = "auto",
 ) -> tuple[int | None, html.Div | None]:
     """Starts a run; returns its ID, or no ID and an alert.
 
-    A blank or out-of-range `observer_budget` or `rounds` becomes the default or the nearest limit, and a blank
-    `critic` becomes "auto".
+    A blank or out-of-range `observer_budget` becomes the default or the nearest limit, and a blank `critic` becomes
+    "auto". Rounds are automatic, so the form doesn't set them.
     """
     if not (capture_id and requirement_id and model):
         return None, error_alert(NO_CHOICE)
     settings = {
         "observer_budget": _bounded(observer_budget, 0, MAX_OBSERVER_BUDGET, DEFAULT_OBSERVER_BUDGET),
-        "rounds": _bounded(rounds, 1, MAX_ROUNDS, DEFAULT_ROUNDS),
         "critic": critic or "auto",
     }
     run, alert = _guarded(lambda: client.start_agent(capture_id, requirement_id, model, think, **settings))

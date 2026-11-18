@@ -149,19 +149,6 @@ def _controls(
                         f"Packets the observer reviews, 0–{agent.MAX_OBSERVER_BUDGET}",
                     ),
                     _labeled(
-                        "Rounds",
-                        dcc.Input(
-                            id="agent-rounds",
-                            type="number",
-                            min=1,
-                            max=agent.MAX_ROUNDS,
-                            step=1,
-                            value=(run or {}).get("rounds", agent.DEFAULT_ROUNDS),
-                            className=_NUMBER,
-                        ),
-                        f"Times the controller can revise, 1–{agent.MAX_ROUNDS}",
-                    ),
-                    _labeled(
                         "Policy check",
                         dcc.Dropdown(
                             id="agent-critic",
@@ -177,7 +164,7 @@ def _controls(
                         ),
                     ),
                 ],
-                className="mt-4 grid gap-4 sm:grid-cols-3",
+                className="mt-4 grid gap-4 sm:grid-cols-2",
             ),
             actions,
         ],
@@ -371,15 +358,14 @@ def register(app, client: ApiClient) -> None:
         State("agent-model", "value"),
         State("agent-think", "value"),
         State("agent-observer-budget", "value"),
-        State("agent-rounds", "value"),
         State("agent-critic", "value"),
         State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def run_agent(clicks, capture_id, requirement_id, model, think, budget, rounds, critic, wizard):
+    def run_agent(clicks, capture_id, requirement_id, model, think, budget, critic, wizard):
         if not clicks:
             return no_update, no_update, no_update
-        run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think), budget, rounds, critic)
+        run_id, alert = agent.start(client, capture_id, requirement_id, model, bool(think), budget, critic)
         if alert:
             return no_update, alert, no_update
         # A guided check records the run, so the banner's Next step turns on. A run that fails at once, such as one

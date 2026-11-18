@@ -15,7 +15,7 @@ from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderErro
 from janett_ai.core.records import FIELDS, fields_for
 from janett_ai.core.score import Finding
 from janett_ai.core.spec import index_rfcs
-from tests.agent_turns import call, finish, happy_turns, index_invented_spec
+from tests.agent_turns import call, expect, finish, happy_turns, index_invented_spec
 
 KEY = {"X-API-Key": "secret"}
 MODELS = [{"id": "fake:m", "label": "Fake", "default": True}]
@@ -357,7 +357,7 @@ def test_spec_page_endpoint(make):
 
 
 def test_agent_run_proposed_rules_carry_resolved_citations(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     (rule,) = run["proposed"]
@@ -945,7 +945,7 @@ def test_models_lists_choices(make):
 
 
 def test_agent_run_done_and_scored(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     r = _start_agent(client, capture_id, observer_budget=0)
@@ -953,7 +953,8 @@ def test_agent_run_done_and_scored(make):
     run = _wait_agent(client, r.json()["id"])
     assert run["status"] == "done", run
     assert run["score"][0]["recall"] == 1.0
-    assert [s["role"] for s in run["steps"] if s["kind"] in ("model", "tool")] == ["controller"] * 6
+    # Monitoring's capture summary, then three model turns and their three tool calls.
+    assert [s["role"] for s in run["steps"] if s["kind"] in ("model", "tool")] == ["controller"] * 7
     assert [(p["id"], p["status"]) for p in run["proposed"]] == [("AI-uc14-len", "draft")]
     assert run["seconds"] >= 0
     assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")
@@ -975,7 +976,7 @@ def test_agent_runs_list_newest_first_with_a_limit(make):
 
 
 def test_agent_run_scores_only_its_requirement(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length", "exercise_zero"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
@@ -985,7 +986,7 @@ def test_agent_run_scores_only_its_requirement(make):
 
 
 def test_agent_run_provider_failure(make):
-    client = make(chat=FakeChatProvider([ProviderError(message="connection refused")]))
+    client = make(chat=FakeChatProvider([expect(), ProviderError(message="connection refused")]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "failed"
@@ -993,7 +994,7 @@ def test_agent_run_provider_failure(make):
 
 
 def test_agent_run_unexpected_exception_fails(make):
-    client = make(chat=FakeChatProvider([RuntimeError("boom")]))
+    client = make(chat=FakeChatProvider([expect(), RuntimeError("boom")]))
     capture_id = _generate(client)["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert (run["status"], run["error"]) == ("failed", "boom")
@@ -1049,7 +1050,7 @@ def test_stop_agent_run(make):
 
 
 def test_finish_failure_still_ends_the_run(make, monkeypatch):
-    client = make(chat=FakeChatProvider([finish(), finish()]))
+    client = make(chat=FakeChatProvider([expect(), finish(), expect(), finish()]))
     capture_id = _generate(client)["id"]
     real = client.store.finish_agent_run
     calls = []
@@ -1070,7 +1071,7 @@ def test_finish_failure_still_ends_the_run(make, monkeypatch):
 
 
 def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
-    client = make(chat=FakeChatProvider([finish()]))
+    client = make(chat=FakeChatProvider([expect(), finish()]))
     capture_id = _generate(client)["id"]
     real_start = threading.Thread.start
 
@@ -1090,7 +1091,7 @@ def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
 
 
 def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run_id = _start_agent(client, capture_id).json()["id"]
@@ -1111,7 +1112,7 @@ def test_restart_fails_a_running_agent_run(make_store):
 
 
 def test_compare_three_sides(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id, packets = _planted_flag(client)
     flag = {"requirement": "UC1.4", "packets": packets}

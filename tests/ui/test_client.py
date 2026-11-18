@@ -132,7 +132,6 @@ def test_agent_client_paths():
         "model": "m",
         "think": True,
         "observer_budget": 8,
-        "rounds": 1,
         "critic": "auto",
     }
 
@@ -144,8 +143,9 @@ def test_start_agent_sends_run_settings():
         seen.append(json.loads(request.content))
         return httpx.Response(200, json={})
 
-    make_client(handler).start_agent(3, "UC1.1", "m", False, observer_budget=5, rounds=2, critic="none")
-    assert seen[0]["observer_budget"] == 5 and seen[0]["rounds"] == 2 and seen[0]["critic"] == "none"
+    make_client(handler).start_agent(3, "UC1.1", "m", False, observer_budget=5, critic="none")
+    assert seen[0] == {**seen[0], "observer_budget": 5, "critic": "none"}
+    assert "rounds" not in seen[0]  # rounds are automatic (D49)
 
 
 def test_skill_paths():

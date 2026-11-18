@@ -18,7 +18,7 @@ from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
 from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult
-from janett_ai.core.agent.roles import RunSettings, run_roles
+from janett_ai.core.agent.roles import MAX_ROUNDS, RunSettings, run_roles
 from janett_ai.core.agent.tools import AgentContext, effective_tools
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.chunks import is_number
@@ -78,14 +78,17 @@ class SkillRequest(BaseModel):
 
 
 class AgentRunRequest(BaseModel):
-    """`critic` is `auto` for the default critic of `model`, `none` for no critic, or a model ID."""
+    """`critic` is `auto` for the default critic of `model`, `none` for no critic, or a model ID.
+
+    `rounds` is ignored: rounds are automatic, up to `MAX_ROUNDS` (D49). Older clients may still send it.
+    """
 
     capture_id: int
     requirement_id: str
     model: str
     think: bool = False
     observer_budget: int = Field(8, ge=0, le=50)
-    rounds: int = Field(1, ge=1, le=3)
+    rounds: int | None = None
     critic: str = "auto"
 
 
@@ -802,7 +805,7 @@ def create_app(
             critic = None if critic_model is None else chat_provider(critic_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        settings = RunSettings(observer_budget=body.observer_budget, rounds=body.rounds)
+        settings = RunSettings(observer_budget=body.observer_budget)
         records, non_dis = records_of(capture)
         ctx = AgentContext(
             store=store,
@@ -827,7 +830,7 @@ def create_app(
                     body.model,
                     body.think,
                     observer_budget=body.observer_budget,
-                    rounds=body.rounds,
+                    rounds=MAX_ROUNDS,
                     critic_model=critic_model,
                     tools=effective_tools(skill),
                 )
@@ -867,7 +870,7 @@ def create_app(
 
         `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status and `resolved_citations`.
         `observations` holds the latest observation for each round, packet, and rule, and `decisions` the controller's
-        decisions in order. The run's settings are `observer_budget`, `rounds`, and `critic_model`.
+        decisions in order. The run's settings are `observer_budget`, `rounds` (the most rounds the run may take), and `critic_model`.
         """
         run = get_agent_run(run_id)
         info = get_info(run["capture_id"])

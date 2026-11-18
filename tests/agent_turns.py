@@ -39,3 +39,12 @@ def happy_turns():
         call("trial_run", {"rule_id": "AI-uc14-len"}),
         finish([{"rule_id": "AI-uc14-len", "explanation": "bad length"}]),
     ]
+
+
+# Invented expectation text. A run's first model call is BAU's expectation turn, which offers no tools.
+EXPECTATION = "Compliant packets declare their true length; noncompliant ones don't. See [p1#1]."
+
+
+def expect(text=EXPECTATION):
+    """BAU's expectation turn, which every agent-loop round of a run starts with."""
+    return ChatTurn(text=text)

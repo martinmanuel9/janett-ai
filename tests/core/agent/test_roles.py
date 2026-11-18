@@ -1,6 +1,9 @@
 from janett_ai.core.agent.loop import START_MESSAGE
+from janett_ai.core.agent.preplan import BRIEF_HEADING
 from janett_ai.core.agent.roles import (
+    MAX_ROUNDS,
     NO_DECISION,
+    NO_DISPUTE,
     NO_TRIAL,
     Decision,
     Observation,
@@ -8,8 +11,8 @@ from janett_ai.core.agent.roles import (
     pick_packets,
     run_roles,
 )
-from janett_ai.core.provider import ChatTurn, FakeChatProvider
-from tests.agent_turns import CITATIONS, call, finish, happy_turns, index_invented_spec
+from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
+from tests.agent_turns import CITATIONS, call, expect, finish, happy_turns, index_invented_spec
 
 
 def observe(assessment="agree", citations=CITATIONS, fields=("length",), explanation="The length is wrong."):
@@ -52,7 +55,8 @@ def observer_calls(provider):
 
 
 def test_settings_defaults():
-    assert RunSettings().model_dump() == {"observer_budget": 8, "rounds": 1, "time_limit_s": 900}
+    assert RunSettings().model_dump() == {"observer_budget": 8, "time_limit_s": 900}
+    assert MAX_ROUNDS == 3
 
 
 def test_pick_packets_flagged_first_then_evenly_spaced():
@@ -69,7 +73,7 @@ def test_pick_packets_caps_flagged_and_handles_small_captures():
 
 def test_observer_dispute_with_verified_citation_keeps_findings(ctx, planted):
     index_invented_spec(ctx.store)
-    _, steps, result = run(ctx, [*happy_turns(), observe("dispute"), decide()], observer_budget=1)
+    _, steps, result = run(ctx, [expect(), *happy_turns(), observe("dispute"), decide()], observer_budget=1)
     assert result.status == "done"
     (finding,) = result.findings
     assert (finding.packets, finding.status) == (planted[0].packets, "confirmed")
@@ -87,7 +91,7 @@ def test_observer_dispute_with_verified_citation_keeps_findings(ctx, planted):
 
 def test_observer_prompt_lists_passages_and_fields(ctx):
     index_invented_spec(ctx.store)
-    controller, _, _ = run(ctx, [*happy_turns(), observe(), decide()], observer_budget=1)
+    controller, _, _ = run(ctx, [expect(), *happy_turns(), observe(), decide()], observer_budget=1)
     (call_,) = observer_calls(controller)
     prompt = call_[1][0]["content"]
     assert "[p1#1] Invented spec text for tests:" in prompt
@@ -97,7 +101,7 @@ def test_observer_prompt_lists_passages_and_fields(ctx):
 def test_observer_prompt_gives_only_this_packets_verdict(ctx):
     # The trial's detail describes the failing packets, so it would mislead the observer on a passing one.
     index_invented_spec(ctx.store)
-    controller, _, _ = run(ctx, [*happy_turns(), observe(), decide()], observer_budget=1)
+    controller, _, _ = run(ctx, [expect(), *happy_turns(), observe(), decide()], observer_budget=1)
     (call_,) = observer_calls(controller)
     prompt = call_[1][0]["content"]
     assert "Trial result" not in prompt
@@ -106,7 +110,7 @@ def test_observer_prompt_gives_only_this_packets_verdict(ctx):
 
 def test_unflagged_packet_outcome_is_pass(ctx, planted):
     index_invented_spec(ctx.store)
-    _, steps, _ = run(ctx, [*happy_turns(), observe(), observe(), decide()], observer_budget=2)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe(), observe(), decide()], observer_budget=2)
     first, second = observations(steps)
     assert (first.packet, first.outcome) == (planted[0].packets[0], "fail")
     assert second.outcome == "pass"
@@ -115,7 +119,9 @@ def test_unflagged_packet_outcome_is_pass(ctx, planted):
 def test_observation_with_invalid_quote_is_unsupported(ctx):
     index_invented_spec(ctx.store)
     bad = [{"chunk_id": "p1#1", "quote": "words that the passage never says"}]
-    _, steps, result = run(ctx, [*happy_turns(), observe("dispute", citations=bad), decide()], observer_budget=1)
+    _, steps, result = run(
+        ctx, [expect(), *happy_turns(), observe("dispute", citations=bad), decide()], observer_budget=1
+    )
     (obs,) = observations(steps)
     assert obs.assessment == "unsupported"
     assert "Quote not found in DIS p. 1" in obs.explanation
@@ -126,7 +132,7 @@ def test_observation_with_invalid_quote_is_unsupported(ctx):
 def test_observation_citing_an_unretrieved_passage_is_unsupported(ctx):
     index_invented_spec(ctx.store)
     other = [{"chunk_id": "p9#1", "quote": "anything"}]
-    _, steps, _ = run(ctx, [*happy_turns(), observe(citations=other), decide()], observer_budget=1)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe(citations=other), decide()], observer_budget=1)
     (obs,) = observations(steps)
     assert obs.assessment == "unsupported"
     assert "p9#1" in obs.explanation
@@ -134,7 +140,7 @@ def test_observation_citing_an_unretrieved_passage_is_unsupported(ctx):
 
 def test_observation_naming_missing_field_is_unsupported(ctx):
     index_invented_spec(ctx.store)
-    _, steps, _ = run(ctx, [*happy_turns(), observe(fields=["no_such_field"]), decide()], observer_budget=1)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe(fields=["no_such_field"]), decide()], observer_budget=1)
     (obs,) = observations(steps)
     assert obs.assessment == "unsupported"
     assert "no_such_field" in obs.explanation
@@ -143,7 +149,7 @@ def test_observation_naming_missing_field_is_unsupported(ctx):
 def test_critic_challenge_triggers_one_revision(ctx):
     index_invented_spec(ctx.store)
     critic = FakeChatProvider([call("critique", {"stance": "challenge", "reason": "Look again.", "citations": []})])
-    turns = [*happy_turns(), observe("agree"), observe("dispute"), decide()]
+    turns = [expect(), *happy_turns(), observe("agree"), observe("dispute"), decide()]
     controller, steps, _ = run(ctx, turns, critic=critic, observer_budget=1)
     (obs,) = observations(steps)
     assert obs.assessment == "dispute"
@@ -157,7 +163,7 @@ def test_critic_challenge_triggers_one_revision(ctx):
 def test_critic_uphold_keeps_the_observation(ctx):
     index_invented_spec(ctx.store)
     critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": CITATIONS})])
-    controller, steps, _ = run(ctx, [*happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
+    controller, steps, _ = run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
     (obs,) = observations(steps)
     assert (obs.assessment, obs.initial, obs.critique.stance) == ("agree", None, "uphold")
     assert [c.status for c in obs.critique.citations] == ["verified"]
@@ -167,7 +173,7 @@ def test_critic_uphold_keeps_the_observation(ctx):
 def test_critic_skips_agreement_on_unflagged_packet(ctx):
     index_invented_spec(ctx.store)
     critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})])
-    _, steps, _ = run(ctx, [*happy_turns(), observe(), observe(), decide()], critic=critic, observer_budget=2)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe(), observe(), decide()], critic=critic, observer_budget=2)
     first, second = observations(steps)
     assert first.critique is not None and second.critique is None
     assert len(critic.calls) == 1
@@ -175,42 +181,85 @@ def test_critic_skips_agreement_on_unflagged_packet(ctx):
 
 def test_no_critic_means_no_critique(ctx):
     index_invented_spec(ctx.store)
-    _, steps, _ = run(ctx, [*happy_turns(), observe("dispute"), decide()], observer_budget=1)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe("dispute"), decide()], observer_budget=1)
     (obs,) = observations(steps)
     assert obs.critique is None
 
 
-def test_revise_rule_runs_a_second_round_then_stops_at_limit(ctx):
+SECOND_ROUND = [
+    call("trial_run", {"rule_id": "AI-uc14-len"}),
+    finish([{"rule_id": "AI-uc14-len", "explanation": "still bad"}], summary="round two"),
+]
+
+
+def test_no_dispute_ends_after_one_round_even_if_the_controller_revises(ctx):
     index_invented_spec(ctx.store)
-    second_round = [
-        call("trial_run", {"rule_id": "AI-uc14-len"}),
-        finish([{"rule_id": "AI-uc14-len", "explanation": "still bad"}], summary="round two"),
-    ]
+    turns = [expect(), *happy_turns(), observe("agree"), decide("revise_rule", "Try again."), *SECOND_ROUND]
+    controller, steps, result = run(ctx, turns, observer_budget=1)
+    assert result.status == "done"
+    (decision,) = decisions(steps)
+    assert (decision.round, decision.action, decision.final) == (1, "revise_rule", True)
+    assert decision.reason == f"Try again. {NO_DISPUTE}"
+    assert {r for *_, r in steps} == {1}
+    assert sum(1 for c in controller.calls if "finish" in c[2]) == 3  # round 1 only; SECOND_ROUND is never asked for
+    assert result.summary == "done"
+
+
+def test_unsupported_dispute_doesnt_start_a_round(ctx):
+    index_invented_spec(ctx.store)
+    bad = [{"chunk_id": "p1#1", "quote": "words that the passage never says"}]
+    turns = [expect(), *happy_turns(), observe("dispute", citations=bad), decide("rerun_observer", "Look again.")]
+    _, steps, _ = run(ctx, turns, observer_budget=1)
+    (decision,) = decisions(steps)
+    assert (decision.action, decision.final) == ("rerun_observer", True)
+    assert NO_DISPUTE in decision.reason
+
+
+def test_verified_dispute_runs_a_second_round(ctx):
+    index_invented_spec(ctx.store)
     turns = [
+        expect(),
         *happy_turns(),
         observe("dispute"),
         decide("revise_rule", "The observer disputes packet 1."),
-        *second_round,
+        expect(),
+        *SECOND_ROUND,
         observe(),
         decide("revise_rule", "Try again."),
     ]
-    controller, steps, result = run(ctx, turns, observer_budget=1, rounds=2)
+    controller, steps, result = run(ctx, turns, observer_budget=1)
     assert result.status == "done"
     assert [(d.round, d.action, d.final) for d in decisions(steps)] == [
         (1, "revise_rule", False),
         (2, "revise_rule", True),
     ]
     starts = [c[1][0]["content"] for c in controller.calls if len(c[1]) == 1 and "finish" in c[2]]
-    assert starts[0] == START_MESSAGE
     assert len(starts) == 2
-    assert "The observer disputes packet 1." in starts[1] and "dispute" in starts[1]
+    assert starts[0].startswith(START_MESSAGE) and BRIEF_HEADING in starts[0]
+    assert "The observer disputes packet 1." in starts[1] and BRIEF_HEADING in starts[1]
     assert (result.findings[0].note, result.summary) == ("still bad", "round two")
     assert {r for k, _, _, r in steps if k == "observation"} == {1, 2}
+    (reason,) = [(c, r) for k, c, _, r in steps if k == "round"]
+    assert reason[1] == 2
+    assert (reason[0]["action"], reason[0]["reason"]) == ("revise_rule", "The observer disputes packet 1.")
+    assert [d["packet"] for d in reason[0]["disputes"]] == [observations(steps)[0].packet]
+
+
+def test_rounds_stop_at_the_cap(ctx):
+    index_invented_spec(ctx.store)
+    again = [observe("dispute"), decide("revise_rule", "Still disputed."), expect(), *SECOND_ROUND]
+    turns = [expect(), *happy_turns(), *again, *again, observe("dispute"), decide("revise_rule", "Still.")]
+    _, steps, result = run(ctx, turns, observer_budget=1)
+    assert result.status == "done"
+    assert MAX_ROUNDS == 3
+    assert [(d.round, d.final) for d in decisions(steps)] == [(1, False), (2, False), (3, True)]
+    assert [r for k, *_, r in steps if k == "round"] == [2, 3]
 
 
 def test_rerun_observer_reviews_only_disputed_packets(ctx, planted):
     index_invented_spec(ctx.store)
     turns = [
+        expect(),
         *happy_turns(),
         observe("dispute"),
         observe("agree"),
@@ -218,7 +267,7 @@ def test_rerun_observer_reviews_only_disputed_packets(ctx, planted):
         observe("agree"),
         decide("accept"),
     ]
-    controller, steps, _ = run(ctx, turns, observer_budget=2, rounds=2)
+    controller, steps, _ = run(ctx, turns, observer_budget=2)
     round_two = [o for o in observations(steps) if o.round == 2]
     assert [o.packet for o in round_two] == [planted[0].packets[0]]
     assert sum(1 for c in controller.calls if "finish" in c[2]) == 3
@@ -228,7 +277,7 @@ def test_rerun_observer_reviews_only_disputed_packets(ctx, planted):
 def test_junk_tool_calls_degrade_without_failing(ctx):
     index_invented_spec(ctx.store)
     junk = call("decide", {"action": "explode", "reason": "x"})
-    turns = [*happy_turns(), ChatTurn(text="hmm"), ChatTurn(text="still hmm"), junk, junk]
+    turns = [expect(), *happy_turns(), ChatTurn(text="hmm"), ChatTurn(text="still hmm"), junk, junk]
     _, steps, result = run(ctx, turns, observer_budget=1)
     assert result.status == "done"
     (obs,) = observations(steps)
@@ -239,10 +288,8 @@ def test_junk_tool_calls_degrade_without_failing(ctx):
 
 
 def test_observer_provider_error_is_an_error_observation(ctx):
-    from janett_ai.core.provider import ProviderError
-
     index_invented_spec(ctx.store)
-    turns = [*happy_turns(), ProviderError(message="connection refused"), decide()]
+    turns = [expect(), *happy_turns(), ProviderError(message="connection refused"), decide()]
     _, steps, result = run(ctx, turns, observer_budget=1)
     (obs,) = observations(steps)
     assert obs.assessment == "error" and "connection refused" in obs.explanation
@@ -251,7 +298,7 @@ def test_observer_provider_error_is_an_error_observation(ctx):
 
 def test_budget_zero_skips_observer(ctx):
     index_invented_spec(ctx.store)
-    controller, steps, result = run(ctx, [*happy_turns(), decide()], observer_budget=0)
+    controller, steps, result = run(ctx, [expect(), *happy_turns(), decide()], observer_budget=0)
     assert observations(steps) == []
     assert observer_calls(controller) == []
     assert [d.action for d in decisions(steps)] == ["accept"]
@@ -259,18 +306,19 @@ def test_budget_zero_skips_observer(ctx):
 
 
 def test_no_trial_run_skips_observer_and_stops(ctx):
-    controller, steps, result = run(ctx, [finish()])
+    controller, steps, result = run(ctx, [expect(), finish()])
     assert result.status == "done"
     assert observations(steps) == []
     (decision,) = decisions(steps)
     assert (decision.action, decision.reason, decision.final) == ("stop", NO_TRIAL, True)
     assert NO_TRIAL == "No rule was trial-run, so there was nothing to observe."
-    assert len(controller.calls) == 1
+    assert controller.calls[0][2] == []  # BAU's expectation turn offers no tools
+    assert len(controller.calls) == 2
 
 
 def test_stop_during_observer_keeps_finished_observations(ctx):
     index_invented_spec(ctx.store)
-    controller = FakeChatProvider([*happy_turns(), observe(), observe(), decide()])
+    controller = FakeChatProvider([expect(), *happy_turns(), observe(), observe(), decide()])
     steps = []
 
     def record(kind, content, role, round):
@@ -294,7 +342,7 @@ def test_stop_during_observer_keeps_finished_observations(ctx):
 def test_run_time_limit_stops_the_run(ctx):
     index_invented_spec(ctx.store)
     ticks = iter(range(0, 10_000, 100))
-    controller = FakeChatProvider([*happy_turns(), observe(), decide()])
+    controller = FakeChatProvider([expect(), *happy_turns(), observe(), decide()])
     result = run_roles(
         controller,
         None,
@@ -311,7 +359,9 @@ def test_run_time_limit_stops_the_run(ctx):
 def test_unicode_digit_chunk_id_from_observer_keeps_findings(ctx, planted):
     index_invented_spec(ctx.store)
     odd = [{"chunk_id": "p1#²", "quote": "anything"}]
-    _, steps, result = run(ctx, [*happy_turns(), observe("dispute", citations=odd), decide()], observer_budget=1)
+    _, steps, result = run(
+        ctx, [expect(), *happy_turns(), observe("dispute", citations=odd), decide()], observer_budget=1
+    )
     assert result.status == "done"
     assert result.findings[0].packets == planted[0].packets
     (obs,) = observations(steps)
@@ -328,7 +378,7 @@ def test_observer_crash_is_an_error_observation(ctx, monkeypatch):
         raise ValueError("bad chunk")
 
     monkeypatch.setattr(roles, "cite_chunk", boom)
-    _, steps, result = run(ctx, [*happy_turns(), observe("dispute"), decide()], observer_budget=1)
+    _, steps, result = run(ctx, [expect(), *happy_turns(), observe("dispute"), decide()], observer_budget=1)
     assert result.status == "done"
     assert result.findings[0].rule_id == "AI-uc14-len"
     (obs,) = observations(steps)
@@ -354,7 +404,7 @@ def test_critic_crash_leaves_the_observation_without_critique(ctx, monkeypatch):
         return real(*args)
 
     monkeypatch.setattr(roles, "cite_chunk", flaky)
-    _, steps, result = run(ctx, [*happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
+    _, steps, result = run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=critic, observer_budget=1)
     assert result.status == "done"
     assert result.findings
     (obs,) = observations(steps)
@@ -370,7 +420,7 @@ def test_decision_crash_stops_with_the_error(ctx, monkeypatch):
         raise RuntimeError("prompt broke")
 
     monkeypatch.setattr(roles, "_decision_prompt", boom)
-    _, steps, result = run(ctx, [*happy_turns(), observe()], observer_budget=1)
+    _, steps, result = run(ctx, [expect(), *happy_turns(), observe()], observer_budget=1)
     assert result.status == "done"
     assert result.findings[0].rule_id == "AI-uc14-len"
     (decision,) = decisions(steps)
@@ -387,7 +437,7 @@ def test_observer_setup_crash_stops_with_the_error(ctx, monkeypatch):
         raise RuntimeError("search broke")
 
     monkeypatch.setattr(roles, "search_passages", boom)
-    _, steps, result = run(ctx, [*happy_turns()], observer_budget=1)
+    _, steps, result = run(ctx, [expect(), *happy_turns()], observer_budget=1)
     assert result.status == "done"
     assert result.findings[0].rule_id == "AI-uc14-len"
     assert observations(steps) == []
@@ -398,7 +448,7 @@ def test_observer_setup_crash_stops_with_the_error(ctx, monkeypatch):
 
 def test_time_limit_during_observer_stops_before_the_next_packet(ctx):
     index_invented_spec(ctx.store)
-    controller = FakeChatProvider([*happy_turns(), observe(), observe(), decide()])
+    controller = FakeChatProvider([expect(), *happy_turns(), observe(), observe(), decide()])
     steps = []
     result = run_roles(
         controller,
@@ -427,7 +477,7 @@ def test_stop_during_critic_skips_the_revision(ctx):
             return super().chat(*args)
 
     critic = StoppingCritic([call("critique", {"stance": "challenge", "reason": "Look again.", "citations": []})])
-    controller = FakeChatProvider([*happy_turns(), observe(), observe("dispute"), decide()])
+    controller = FakeChatProvider([expect(), *happy_turns(), observe(), observe("dispute"), decide()])
     steps = []
     result = run_roles(
         controller,
@@ -449,7 +499,7 @@ def test_stop_during_critic_skips_the_revision(ctx):
 def test_stop_before_the_critic_skips_it(ctx):
     index_invented_spec(ctx.store)
     critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})])
-    controller = FakeChatProvider([*happy_turns(), observe(), decide()])
+    controller = FakeChatProvider([expect(), *happy_turns(), observe(), decide()])
     steps = []
     result = run_roles(
         controller,
@@ -464,3 +514,76 @@ def test_stop_before_the_critic_skips_it(ctx):
     assert critic.calls == []
     (obs,) = observations(steps)
     assert obs.critique is None
+
+
+def test_rerun_observer_round_skips_preplan(ctx):
+    index_invented_spec(ctx.store)
+    turns = [
+        expect(),
+        *happy_turns(),
+        observe("dispute"),
+        decide("rerun_observer", "Check the dispute again."),
+        observe("agree"),
+        decide("accept"),
+    ]
+    controller, steps, result = run(ctx, turns, observer_budget=1)
+    assert result.status == "done"
+    assert sum(1 for c in controller.calls if c[2] == []) == 1  # only round 1 asks for BAU's expectation
+    starts = [(c["component"], r) for k, c, _, r in steps if k == "component_start"]
+    assert ("monitoring", 1) in starts and ("monitoring", 2) not in starts
+    assert ("bau", 2) in starts  # BAU still reviews in round 2
+
+
+def test_bau_failure_keeps_findings(ctx):
+    index_invented_spec(ctx.store)
+    turns = [
+        expect(),
+        *happy_turns(),
+        observe("dispute"),
+        decide("revise_rule", "The observer disputes packet 1."),
+        ProviderError(message="connection refused"),  # round 2's expectation turn
+        ProviderError(message="still refused"),  # round 2's controller loop
+    ]
+    controller, steps, result = run(ctx, turns, observer_budget=1)
+    assert (result.status, result.error) == ("failed", "still refused")
+    assert [(f.rule_id, f.note) for f in result.findings] == [("AI-uc14-len", "bad length")]
+    (error,) = [(c, r) for k, c, _, r in steps if k == "component_error"]
+    assert (error[0]["component"], error[1]) == ("bau", 2)
+    assert "connection refused" in error[0]["message"]
+    second_start = controller.calls[-1][1][0]["content"]
+    assert "Monitoring, capture summary" in second_start and "BAU, what to expect" not in second_start
+
+
+def test_components_mark_preplan_execution_and_review(ctx):
+    index_invented_spec(ctx.store)
+    _, steps, _ = run(ctx, [expect(), *happy_turns(), observe(), decide()], observer_budget=1)
+    marks = [(k.removeprefix("component_"), c["component"], role) for k, c, role, _ in steps if k.startswith("comp")]
+    assert marks == [
+        ("start", "monitoring", "controller"),
+        ("end", "monitoring", "controller"),
+        ("start", "rag", "controller"),
+        ("end", "rag", "controller"),
+        ("start", "bau", "controller"),
+        ("end", "bau", "controller"),
+        ("start", "execution", "controller"),
+        ("end", "execution", "controller"),
+        ("start", "bau", "observer"),
+        ("end", "bau", "observer"),
+    ]
+
+
+def test_stop_during_preplan_skips_the_controller(ctx):
+    steps = []
+    controller = FakeChatProvider([expect(), *happy_turns()])
+    result = run_roles(
+        controller,
+        None,
+        ctx,
+        RunSettings(),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        stop_requested=lambda: any(k == "evidence" for k, *_ in steps),
+        think=False,
+    )
+    assert (result.status, result.error) == ("stopped", "stopped by the user")
+    assert controller.calls == []
+    assert "component_start" not in [k for k, c, *_ in steps if c.get("component") == "bau"]

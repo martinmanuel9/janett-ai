@@ -250,9 +250,14 @@ the API stores it.
 An agent run has up to three roles. Code decides every verdict, finding,
 and score. No role changes them.
 
-- The **controller** proposes rules and trial-runs them. It works in rounds.
-  After each round it decides to accept, revise the rule, re-run the
-  observer, or stop.
+- Before the controller plans, **Monitoring** summarizes the capture,
+  **RAG Knowledge** retrieves spec passages and standard requirements, and
+  **BAU** states what it expects compliant and noncompliant packets to look
+  like. That brief starts the controller's round.
+- The **controller** proposes rules and trial-runs them. After each round it
+  decides to accept, revise the rule, re-run the observer, or stop. Rounds
+  are automatic: a run takes another round only when the observer disputes a
+  verdict with a verified citation, and it takes at most 3 rounds.
 - The **observer** reviews the rules' verdicts packet by packet. For each
   packet, it agrees, disputes, or says it can't support an answer, and it
   cites the spec. It never overrides a verdict.
@@ -264,7 +269,6 @@ Set these in the run settings on **AI Enabler**:
 | Setting              | What it does                                      | Default | Range |
 | -------------------- | ------------------------------------------------- | ------- | ----- |
 | **Observer packets** | How many packets the observer reviews.            | 8       | 0-50  |
-| **Rounds**           | How many controller rounds the run may use.       | 1       | 1-3   |
 | **Policy check**     | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks

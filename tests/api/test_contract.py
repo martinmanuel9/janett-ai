@@ -5,7 +5,7 @@ from janett_ai.ui import agent, narrate
 from janett_ai.ui.pages import ai_views as ai
 from janett_ai.ui.pages import compare_views, skills, skills_views
 from janett_ai.ui.pages.manual import score_view
-from tests.agent_turns import happy_turns
+from tests.agent_turns import expect, happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import text_of
 
@@ -18,7 +18,7 @@ def _finished_run(client):
 
 
 def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     _, run = _finished_run(client)
     state = ai.run_state(run, client.get("/requirements").json())
     assert "AI-uc14-len" in text_of(state["proposed"])
@@ -33,7 +33,7 @@ def test_agent_run_payload_renders_in_the_ui(make):  # noqa: F811
 
 
 def test_compare_payload_renders_in_the_ui(make):  # noqa: F811
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     capture_id, _ = _finished_run(client)
     run = client.post("/runs", json={"capture_id": capture_id}).json()
     flag = {"requirement": "UC1.4", "packets": [1], "note": "n"}
