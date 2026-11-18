@@ -384,3 +384,20 @@ def test_a_passing_clause_rule_adds_no_finding(ctx):
     assert call_tool(ctx, "trial_run", {"rule_id": rule_id})["outcome"] != "fail"
     out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": [{"clause": "C1", "rule_id": rule_id}]})
     assert out == {"accepted": 0, "clauses": 1} and ctx.findings == []
+
+
+def test_an_unlinked_failing_rule_becomes_inconclusive_too(ctx, planted):
+    ctx.clauses = CLAUSES[:1]
+    rule_id = _trialed(ctx)
+    covered = [{"clause": "C1", "reason": "The standard allows this."}]
+    out = call_tool(ctx, "finish", {"findings": [], "summary": "", "clauses": covered})
+    assert out == {"accepted": 0, "clauses": 1, "inconclusive": 1}
+    (finding,) = ctx.findings
+    assert (finding.rule_id, finding.status, finding.note, finding.reason) == (rule_id, "inconclusive", "", UNREPORTED)
+    assert finding.packets == planted[0].packets
+
+
+def test_without_a_checklist_an_unreported_failure_stays_out(ctx):
+    _trialed(ctx)
+    assert call_tool(ctx, "finish", {"findings": [], "summary": ""}) == {"accepted": 0}
+    assert ctx.findings == []

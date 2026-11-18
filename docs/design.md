@@ -544,12 +544,13 @@ manual verdicts, naming, and the architecture view.
   clauses. The system prompt says the target requirement's own text wins over
   the standard's wording. A round whose BAU gives no clauses has no checklist,
   so a failed BAU never blocks `finish`.
-- **D78. A failing clause rule is never dropped (Q38).** When `finish`
-  covers a clause with a rule whose trial failed but doesn't report that rule
-  as a finding, the code adds it as an inconclusive finding. The finding keeps
-  the failing packets, and its reason holds the model's own explanation, so
-  the reviewer decides a conflict between the requirement and the standard.
-  Inconclusive findings count toward no score.
+- **D78. A failing rule is never dropped (Q38).** In a round with a clause
+  checklist, each rule whose latest trial failed but that `finish` doesn't
+  report becomes an inconclusive finding, whether or not a clause names it.
+  The finding keeps the failing packets; when a clause entry names the rule,
+  its reason holds the model's own explanation, so the reviewer decides a
+  conflict between the requirement and the standard. Inconclusive findings
+  count toward no score.
 - **D79. The context budget (Q39).** Ornith 35B's window is 8,192 tokens,
   and Ollama silently drops the oldest messages when a run outgrows it, which
   lost the brief and its clause checklist. The loop now keeps the start

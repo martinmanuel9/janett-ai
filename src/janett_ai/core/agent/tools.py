@@ -33,7 +33,7 @@ NO_SOURCE = "The rule cites no source."
 SEARCH_RESULTS = 5
 MAX_REQUIREMENT_RESULTS = 10
 NO_STANDARD_NOTE = "No standard requirements are imported, so there is nothing to search."
-UNREPORTED = "Planning covered a clause with this rule, and its trial failed, but Planning didn't report it."
+UNREPORTED = "This rule's trial failed, but Planning didn't report it."
 _OPS = ("eq", "ne", "lt", "gt", "in")
 
 
@@ -471,29 +471,31 @@ def _finish(ctx: AgentContext, args: dict) -> dict:
 
 
 def _unreported_failures(ctx: AgentContext, entries: list[dict], reported: set[str | None]) -> list[Finding]:
-    """Returns an inconclusive finding for each clause rule whose trial failed but that `finish` didn't report (D78).
+    """Returns an inconclusive finding for each rule whose latest trial failed but that `finish` didn't report (D78).
 
-    The finding keeps the rule's failing packets and the reason the model gave, so a reviewer decides.
+    Only a round with a clause checklist gets them. The finding keeps the rule's failing packets. When a clause entry
+    names the rule, the finding also keeps the reason the model gave there, so a reviewer decides.
     """
+    reasons = {
+        e["rule_id"]: e["reason"].strip()
+        for e in entries
+        if isinstance(e.get("rule_id"), str) and isinstance(e.get("reason"), str)
+    }
     added: list[Finding] = []
-    for entry in entries:
-        rule = ctx.proposed.get(entry.get("rule_id") or "")
-        if rule is None or rule.id in reported:
-            continue
+    for rule in ctx.proposed.values():
         verdict = ctx.trials.get((rule.id, rule.version))
-        if verdict is None or verdict.outcome != "fail" or not verdict.packets:
+        if rule.id in reported or verdict is None or verdict.outcome != "fail" or not verdict.packets:
             continue
-        reported.add(rule.id)
-        why = entry.get("reason") if isinstance(entry.get("reason"), str) else ""
+        why = reasons.get(rule.id, "")
         added.append(
             Finding(
                 requirement=ctx.requirement.id,
                 packets=verdict.packets,
-                note=why.strip(),
+                note=why,
                 rule_id=rule.id,
                 rule_version=rule.version,
                 status="inconclusive",
-                reason=f"{UNREPORTED} {why.strip()}".strip(),
+                reason=f"{UNREPORTED} {why}".strip(),
             )
         )
     return added
