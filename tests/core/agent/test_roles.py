@@ -9,6 +9,7 @@ from janett_ai.core.agent.roles import (
     Decision,
     Observation,
     RunSettings,
+    critic_unavailable,
     pick_packets,
     run_roles,
 )
@@ -672,3 +673,56 @@ def test_a_halt_during_critiques_records_every_observation(ctx):
     recorded = observations(steps)
     assert len(recorded) == 3
     assert [o.critique is not None for o in recorded] == [True, False, False]
+
+
+class Refusing(FakeChatProvider):
+    """A critic whose every call is refused, the way a hot GPU gate refuses to load a model."""
+
+    def chat(self, system, messages, tools, think):
+        raise ProviderError(raw="", message='Ollama returned HTTP 503: {"error":"GPU at 65C: too hot to load a model"}')
+
+
+def test_a_refused_critic_says_so_on_each_observation(ctx):
+    index_invented_spec(ctx.store)
+    _, steps, result = run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=Refusing([]), observer_budget=1)
+    (obs,) = observations(steps)
+    assert obs.critique is None
+    assert obs.critique_error == "GPU at 65C: too hot to load a model"
+    assert result.status == "done"
+
+
+def test_critic_unavailable_keeps_a_plain_reason():
+    assert (
+        critic_unavailable("No valid `critique` call: Call `critique`.") == "No valid `critique` call: Call `critique`."
+    )
+
+
+class Warm(FakeChatProvider):
+    def __init__(self, turns, small_lane):
+        super().__init__(turns)
+        self.small_lane, self.warmed = small_lane, 0
+
+    def keep_warm(self):
+        self.warmed += 1
+
+
+def test_only_a_small_lane_critic_is_kept_loaded(ctx, monkeypatch):
+    index_invented_spec(ctx.store)
+    small = Warm([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})], small_lane=True)
+    run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=small, observer_budget=1)
+    assert small.warmed >= 1  # loaded at the start of the run
+    big = Warm([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})], small_lane=False)
+    run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=big, observer_budget=1)
+    assert big.warmed == 0
+
+
+def test_the_warmer_stops_when_the_run_ends(ctx):
+    import threading
+
+    index_invented_spec(ctx.store)
+    small = Warm([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})], small_lane=True)
+    run(ctx, [expect(), *happy_turns(), observe(), decide()], critic=small, observer_budget=1)
+    for t in threading.enumerate():
+        if t.name == "critic-warmer":
+            t.join(timeout=2)
+            assert not t.is_alive()

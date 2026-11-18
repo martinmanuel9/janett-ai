@@ -515,3 +515,23 @@ def test_chat_provider_builds_the_scripted_demo():
     assert isinstance(chat_provider("scripted:demo", {"JANETT_SCRIPTED_MODEL": "1"}), ScriptedChat)
     with pytest.raises(ValueError):
         chat_provider("scripted:demo", {})
+
+
+def test_keep_warm_loads_the_model_and_only_small_lane_models_stay_loaded():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"done": True, "done_reason": "load"})
+
+    chat = _ollama(handler, model="ornith-1.5:9b")
+    chat.keep_warm()
+    assert seen == [("/api/generate", {"model": "ornith-1.5:9b"})]
+    assert chat.small_lane is True
+    assert _ollama(handler, model="ornith-1.5:35b-32k").small_lane is False
+
+
+def test_keep_warm_raises_a_refusal():
+    chat = _ollama(lambda r: httpx.Response(503, json={"error": "GPU at 65C: too hot"}), model="ornith-1.5:9b")
+    with pytest.raises(ProviderError, match="503"):
+        chat.keep_warm()

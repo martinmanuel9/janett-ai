@@ -11,6 +11,8 @@ citation, and it runs at most `MAX_ROUNDS` rounds.
 
 import json
 import logging
+import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,6 +33,8 @@ from janett_ai.core.score import Finding
 from janett_ai.core.search import search_passages
 
 _log = logging.getLogger(__name__)
+# Under the gate's 30-second unload, with room for a slow request.
+KEEP_WARM_S = 15
 OBSERVER_PASSAGES = 4
 MAX_ROUNDS = 3
 NO_DISPUTE = "The run ends here, because the observer disputed no verdict with a verified citation."
@@ -79,6 +83,7 @@ class Observation(BaseModel):
     fields: list[str] = []
     initial: dict | None = None
     critique: Critique | None = None
+    critique_error: str | None = None  # why the critic couldn't check this observation (D83)
 
 
 class Decision(BaseModel):
@@ -206,6 +211,54 @@ def run_roles(
     called `finish`; observations never edit them.
     """
     start = clock()
+    warmer = _Warmer(critic)
+    try:
+        return _rounds(controller, critic, ctx, settings, record, stop_requested, think, clock, start)
+    finally:
+        warmer.stop()
+
+
+class _Warmer:
+    """Keeps a critic loaded for the whole run (D83).
+
+    A GPU gate won't load a model while the GPU is hot, and the controller heats it, so the critic loads at the start,
+    while the GPU is cooler, and gets a request that generates nothing every `KEEP_WARM_S` seconds, so the gate never
+    unloads it. Only a small-lane critic (`small_lane`) is kept loaded, since keeping a big one loaded would make the
+    gate swap big models. A failure is only logged: the critique then fails and says why.
+    """
+
+    def __init__(self, critic: ChatProvider | None):
+        self._stopped = threading.Event()
+        warm = getattr(critic, "keep_warm", None)
+        self._thread = None
+        if callable(warm) and getattr(critic, "small_lane", False) is True:
+            self._thread = threading.Thread(target=self._run, args=(warm,), name="critic-warmer", daemon=True)
+            self._thread.start()
+
+    def _run(self, warm: Callable[[], None]) -> None:
+        while True:
+            try:
+                warm()
+            except Exception as exc:  # noqa: BLE001 - a missed warm-up must never end the run
+                _log.warning("couldn't keep the critic loaded: %s", _describe(exc))
+            if self._stopped.wait(KEEP_WARM_S):
+                return
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+
+def _rounds(
+    controller: ChatProvider,
+    critic: ChatProvider | None,
+    ctx: AgentContext,
+    settings: RunSettings,
+    record: Record,
+    stop_requested: Callable[[], bool],
+    think: bool,
+    clock: Callable[[], float],
+    start: float,
+) -> AgentResult:
     findings: list[Finding] = []
     summary = ""
     disputed: list[Observation] = []
@@ -372,8 +425,10 @@ def _run_observer(
             return done(halt)
         target, rec = work[i]
         critique = _critique(critic, ctx, target, rec, observations[i], think)
-        if critique is None:
-            continue  # without a usable critique the observation stands as it is
+        if isinstance(critique, str):
+            # Without a usable critique the observation stands, and says the check didn't happen (D83).
+            observations[i] = observations[i].model_copy(update={"critique_error": critique})
+            continue
         observations[i] = observations[i].model_copy(update={"critique": critique})
         if critique.stance != "uphold":
             challenged.append(i)
@@ -498,23 +553,30 @@ def _support_problem(
 
 def _critique(
     critic: ChatProvider, ctx: AgentContext, target: _Target, rec: dict, obs: Observation, think: bool
-) -> Critique | None:
-    """Asks the critic about `obs`. Returns None when the critic gives no usable answer or fails."""
+) -> Critique | str:
+    """Asks the critic about `obs`. Returns why there's no critique when the critic gives no usable answer or fails."""
     try:
         system = CRITIC_SYSTEM.format(protocol=PROTOCOL_NAMES[ctx.protocol])
         prompt = f"{_packet_prompt(ctx, target, rec)}\n\nThe observer's answer:\n{_summary(obs)}"
         reply = _ask(critic, system, prompt, CRITIQUE, _critique_problem, think)
         if isinstance(reply, str):
-            return None
+            _log.warning("the critic gave no usable critique on packet %s: %s", obs.packet, reply)
+            return critic_unavailable(reply)
         raw = reply.get("citations") or []
         return Critique(
             stance=reply["stance"],
             reason=reply["reason"],
             citations=[cite_chunk(ctx.store, ctx.corpus, c["chunk_id"], c["quote"]) for c in raw],
         )
-    except Exception:  # noqa: BLE001 - a broken critique leaves the observation as it is
+    except Exception as exc:  # noqa: BLE001 - a broken critique leaves the observation as it is
         _log.exception("the critic failed on packet %s", obs.packet)
-        return None
+        return critic_unavailable(_describe(exc))
+
+
+def critic_unavailable(reason: str) -> str:
+    """Turns why a critic call failed into the words an observer card shows, with a gate's own message when it gave one."""
+    found = re.search(r'"error"\s*:\s*"([^"]+)"', reason)
+    return found.group(1) if found else reason
 
 
 def _revise(

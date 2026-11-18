@@ -455,6 +455,7 @@ def narrate_observation(obs: dict) -> dict:
             "reason": critique.get("reason") or "",
             "citations": list(critique.get("citations") or []),
         },
+        "critic_error": obs.get("critique_error") or None,
         "revised": None
         if not initial
         else {

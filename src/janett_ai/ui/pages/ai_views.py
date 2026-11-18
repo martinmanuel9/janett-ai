@@ -542,6 +542,9 @@ def _words(label: str, text: str) -> html.Div:
     )
 
 
+CRITIC_UNAVAILABLE = "Policy check unavailable"
+
+
 def _observer_card(obs: dict, capture_id: int) -> html.Div:
     card = narrate.narrate_observation(obs)
     owner = f"obs-{card['key']}"
@@ -604,6 +607,20 @@ def _observer_card(obs: dict, capture_id: int) -> html.Div:
                     )
                 ]
                 if critic
+                else []
+            ),
+            *(
+                [
+                    html.Div(
+                        [
+                            html.Span(CRITIC_UNAVAILABLE, className="text-xs font-semibold text-fg"),
+                            html.P(card["critic_error"], className="text-sm text-muted"),
+                        ],
+                        className="critic-unavailable flex flex-col gap-1 rounded-md border border-amber-500/40"
+                        " bg-amber-500/10 px-3 py-2",
+                    )
+                ]
+                if card["critic_error"]
                 else []
             ),
         ],

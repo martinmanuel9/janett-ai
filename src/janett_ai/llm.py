@@ -24,6 +24,9 @@ DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
 DEFAULT_OLLAMA_HOST = "http://host.docker.internal:11434"
 DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b-32k"
 DEFAULT_CONTEXT_TOKENS = 8192
+# Models the agentic-os GPU gate calibrates in its small lane (contracts/gate/models.json there), so they run beside a
+# big model. Only these are kept loaded as a critic (D83): keeping a big one loaded would make the gate swap models.
+SMALL_LANE_MODELS = frozenset({"ornith-1.5:9b"})
 # Local variants that `ollama pull` can't fetch: each is a base model with a larger context window.
 # Ollama 0.34 ignores a per-request num_ctx, and Ornith 35B's own Modelfile pins 8192 tokens,
 # which cuts off long agent runs.
@@ -141,6 +144,7 @@ class OllamaChat:
         self.model = model
         # The window the model was built with: a local variant's, or the 8,192 tokens Ollama models are pinned to.
         self.context_tokens = _LOCAL_VARIANTS[model][1] if model in _LOCAL_VARIANTS else DEFAULT_CONTEXT_TOKENS
+        self.small_lane = model in SMALL_LANE_MODELS
         self.host = host.rstrip("/")
         self.name = f"ollama:{model}"
         self.timeout = timeout
@@ -155,6 +159,22 @@ class OllamaChat:
             calls = [{"function": {"name": c["name"], "arguments": c["arguments"]}} for c in message["tool_calls"]]
             return {"role": "assistant", "content": message.get("content", ""), "tool_calls": calls}
         return {"role": role, "content": message["content"]}
+
+    def keep_warm(self) -> None:
+        """Loads the model, or keeps it loaded, with a request that generates nothing (D83).
+
+        A GPU gate unloads a model 30 seconds after its last request and won't load one while the GPU is hot, so a
+        critic that waits for its turn is kept loaded this way. Raises `ProviderError` when Ollama refuses.
+        """
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
+                response = client.post(f"{self.host}/api/generate", json={"model": self.model})
+        except httpx.HTTPError as exc:
+            raise ProviderError(raw=str(exc), message=f"Can't reach Ollama at {self.host}: {exc}") from exc
+        if response.status_code != 200:
+            raise ProviderError(
+                raw=response.text, message=f"Ollama returned HTTP {response.status_code}: {response.text}"
+            )
 
     def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
         body = {

@@ -600,6 +600,16 @@ manual verdicts, naming, and the architecture view.
   independent than Qwen's. Calibrating a small model of another family as the
   critic comes later, in a maintenance window. The observer still reviews 8
   packets (Q43).
+- **D83. The critic stays loaded, and says when it can't check (Q44, Q45).**
+  The gate won't load a model while the GPU is at 65 °C or hotter, and the
+  controller heats it past that, so a critic loaded only when its turn came was
+  refused. A small-lane critic now loads when the run starts and gets a request
+  that generates nothing every 15 seconds, so the gate keeps it loaded and it
+  answers under the gate's 75 °C limit for a loaded model. A big-model critic is
+  never kept loaded, since that would make the gate swap models. When the
+  critic can't check an observation, the observation keeps the reason, and its
+  card shows **Policy check unavailable** with it, such as the gate's "too hot
+  to load a model".
 
 ## Out of scope for v1
 

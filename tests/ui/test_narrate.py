@@ -851,3 +851,18 @@ def test_every_component_has_details():
         assert detail["actor_label"] in ("AI proposes", "Code decides")
     assert "Policy check" in narrate.COMPONENT_DETAILS["bau"]["what"]
     assert "citation" in narrate.COMPONENT_DETAILS["policies"]["what"]
+
+
+def test_an_observation_without_its_policy_check_says_why():
+    obs = {
+        "round": 1,
+        "packet": 2,
+        "rule_id": "R",
+        "rule_version": 1,
+        "outcome": "fail",
+        "assessment": "agree",
+        "explanation": "x",
+        "critique_error": "GPU at 65C: too hot to load a model",
+    }
+    assert narrate.narrate_observation(obs)["critic_error"] == "GPU at 65C: too hot to load a model"
+    assert narrate.narrate_observation({**obs, "critique_error": None})["critic_error"] is None
