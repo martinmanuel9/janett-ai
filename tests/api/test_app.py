@@ -1448,7 +1448,7 @@ def test_standard_requirements_endpoint_paginates(make):
     client = make()
     _import_standard(client)
     page = client.get("/standard-requirements?limit=3&offset=2").json()
-    assert page["total"] == 7
+    assert page["total"] == 7 and page["ranked"] is False
     assert [r["requirement_id"] for r in page["rows"]] == ["S-2", "S-3", "S-4"]
     assert client.get("/standard-requirements?level=may").json()["total"] == 3
     found = client.get("/standard-requirements?q=sentence 4&limit=2").json()
@@ -1468,3 +1468,30 @@ def test_related_and_passages_endpoints(make):
     assert 0 < len(found) <= 3
     assert set(found[0]) == {"chunk_id", "page", "text"}
     assert client.get("/passages?corpus=other&q=x").status_code == 422
+
+
+def test_standard_requirements_search_pages_past_the_first_candidates(make):
+    from janett_ai.core.standard import StandardRequirement
+
+    client = make()
+    client.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"M-{i:02d}",
+                revision=1,
+                text=f"Invented marble sentence {i}.",
+                level="shall",
+                status="ok",
+            )
+            for i in range(60)
+        ]
+    )
+    first = client.get("/standard-requirements?q=marble&limit=25&offset=0").json()
+    second = client.get("/standard-requirements?q=marble&limit=25&offset=25").json()
+    assert first["ranked"] is True and second["ranked"] is True
+    assert len(first["rows"]) == 25 and len(second["rows"]) == 25
+    ids = [r["requirement_id"] for r in first["rows"] + second["rows"]]
+    assert len(set(ids)) == 50
+    assert second["total"] >= 50
+    past = client.get("/standard-requirements?q=marble&limit=25&offset=500").json()
+    assert past["rows"] == []

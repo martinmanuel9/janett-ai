@@ -400,14 +400,16 @@ def create_app(
     ) -> dict:
         """Lists the imported standard requirements as `{total, rows}`.
 
-        Without `q`, rows come ordered by `requirement_id`. With it, the best matches come first, by words and meaning.
+        Without `q`, rows come ordered by `requirement_id` and `total` is exact (`ranked` is false). With it, the best
+        matches come first, by words and meaning, `total` is the length of the fused ranking, and `ranked` is true.
         `level` and `status` filter either way. `limit` and `offset` page the result.
         """
         if not q.strip():
             total, rows = store.standard_requirements(level=level, status=status, limit=limit, offset=offset)
-            return {"total": total, "rows": rows}
-        found = search_standard(store, embedder, q, level=level, status=status, k=limit + offset)
-        return {"total": len(found), "rows": found[offset:]}
+            return {"total": total, "rows": rows, "ranked": False}
+        depth = offset + limit
+        found = search_standard(store, embedder, q, level=level, status=status, k=2 * depth, candidates=depth)
+        return {"total": len(found), "rows": found[offset : offset + limit], "ranked": True}
 
     @app.get("/requirements/{req_id}/related")
     def related_requirements(req_id: str, k: Annotated[int, Query(ge=1, le=20)] = 5) -> list[dict]:

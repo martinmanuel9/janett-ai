@@ -53,20 +53,24 @@ def search_standard(
     level: str | None = None,
     status: str | None = None,
     k: int = 10,
+    candidates: int = CANDIDATES,
 ) -> list[dict]:
     """Returns up to `k` current standard requirements for `query`, best first.
+
+    Each ranking contributes `max(CANDIDATES, candidates)` rows to the fusion, so deep paging needs a larger `candidates`.
 
     Each row has `requirement_id`, `revision`, `level`, `status`, `context`, `text`, `pdu_types`, `fields`, and
     `not_checkable`. Fuses keyword and vector rankings like `search_passages`, and falls back to keywords alone in the
     same cases. `level` and `status` filter the rows.
     """
+    depth = max(CANDIDATES, candidates)
     words = re.findall(r"[A-Za-z0-9]+", query)
-    keyword = store.search_standard_fts(query.strip(), words, CANDIDATES, level, status) if words else []
+    keyword = store.search_standard_fts(query.strip(), words, depth, level, status) if words else []
     if embedder is None or not _standard_vectors(store, embedder):
         return keyword[:k]
     try:
         nearest = store.nearest_standard(
-            embedder.embed([query])[0], CANDIDATES, model=embedder.name, level=level, status=status
+            embedder.embed([query])[0], depth, model=embedder.name, level=level, status=status
         )
     except (EmbeddingError, psycopg.Error) as exc:
         _log.warning("standard vector search failed; using keywords only: %s", exc)
