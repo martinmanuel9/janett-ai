@@ -13,7 +13,17 @@ def test_labels_cover_every_component():
 @pytest.mark.parametrize(
     ("kind", "content", "expected"),
     [
-        *[("tool", {"name": n}, "monitoring") for n in ("list_requirements", "capture_summary", "query_packets")],
+        *[
+            ("tool", {"name": n}, "monitoring")
+            for n in (
+                "list_requirements",
+                "capture_summary",
+                "query_packets",
+                "list_packets",
+                "get_packet",
+                "field_stats",
+            )
+        ],
         *[("tool", {"name": n}, "rag") for n in ("search_spec", "search_requirements")],
         ("tool", {"name": "propose_rule"}, "planning"),
         *[("tool", {"name": n}, "execution") for n in ("trial_run", "finish")],
