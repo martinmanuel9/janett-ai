@@ -28,7 +28,7 @@ def run(ctx, turns, **kwargs):
 
 
 def test_limits():
-    assert (MAX_STEPS, TIME_LIMIT_S) == (15, 300)
+    assert (MAX_STEPS, TIME_LIMIT_S) == (25, 300)
 
 
 def test_happy_path(ctx, planted):

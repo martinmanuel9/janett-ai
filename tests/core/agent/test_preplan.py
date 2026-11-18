@@ -1,5 +1,14 @@
 from janett_ai.core.agent import preplan
-from janett_ai.core.agent.preplan import BRIEF_HEADING, EVIDENCE_CHARS, EXPECTATION_CHARS, NO_EXPECTATION, pre_plan
+from janett_ai.core.agent.preplan import (
+    BRIEF_CHARS,
+    BRIEF_HEADING,
+    EVIDENCE_CHARS,
+    EXPECTATION_CHARS,
+    NO_EXPECTATION,
+    PASSAGE_CHARS,
+    SUMMARY_CHARS,
+    pre_plan,
+)
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.embeddings import EmbeddingError, embed_pending
 from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
@@ -57,6 +66,7 @@ def test_preplan_order(ctx):
     assert steps[7][1]["text"] == EXPECTATION
     assert brief.startswith(BRIEF_HEADING)
     assert '"dis_packets"' in brief and "p1#1" in brief and EXPECTATION in brief
+    assert "Invented spec text for tests:" in brief and "DIS p. 1" in brief
     ((system, messages, tools, _),) = model.calls
     assert tools == [] and "BAU" in system
     assert "[p1#1] Invented spec text for tests:" in messages[0]["content"]
@@ -76,7 +86,7 @@ def test_preplan_includes_standard_requirements(ctx):
     _, steps, brief = run(ctx, [expect()])
     (evidence,) = [c for k, c in steps if k == "evidence"]
     assert [(i["id"], i["source"]) for i in evidence["items"]] == [("REQ-9", "standard")]
-    assert "REQ-9" in brief
+    assert "REQ-9" in brief and "(shall)" in brief and "declare the length of each protocol unit" in brief
 
 
 def test_preplan_of_an_ipv6_run_has_no_standard_requirements(ctx6):
@@ -114,7 +124,8 @@ def test_preplan_survives_embedder_down(ctx):
     assert [c for k, c in transitions(steps) if k == "component_end"] == ["monitoring", "bau"]
     assert len(model.calls) == 1
     assert "RAG Knowledge found no evidence" in model.calls[0][1][0]["content"]
-    assert "evidence found" not in brief and EXPECTATION in brief
+    assert '"dis_packets"' in brief and EXPECTATION in brief
+    assert "cite those chunk_id" not in brief
 
 
 def test_preplan_stops_when_halted(ctx):
@@ -183,3 +194,97 @@ def test_every_part_failing_returns_none(ctx, monkeypatch):
     assert brief is None
     assert [c for k, c in transitions(steps) if k == "component_error"] == ["monitoring", "rag", "bau"]
     assert "connection refused" in [c for k, c in steps if k == "component_error"][2]["message"]
+
+
+def many_passages(count=20, words=100):
+    return [Chunk("dis", f"p{i}#1", i, 1, 0, 500, f"Invented passage {i}. " + "word " * words) for i in range(count)]
+
+
+def test_brief_limits_are_stated():
+    assert (SUMMARY_CHARS, PASSAGE_CHARS, preplan.BRIEF_PASSAGES) == (1500, 4000, 5)
+    assert BRIEF_CHARS >= SUMMARY_CHARS + PASSAGE_CHARS + EXPECTATION_CHARS
+
+
+def test_brief_has_the_capture_summary_within_the_cap(ctx, monkeypatch):
+    big = {"dis_packets": 3, "pad": ["x" * 50 for _ in range(100)]}
+    monkeypatch.setattr(preplan, "call_tool", lambda *_args: big)
+    _, _, brief = run(ctx, [expect()])
+    (line,) = [ln for ln in brief.splitlines() if ln.startswith("- Monitoring")]
+    prefix = "- Monitoring, capture summary: "
+    assert '"dis_packets":3' in line
+    assert 0 < len(line) - len(prefix) <= SUMMARY_CHARS
+
+
+def test_brief_has_each_passage_id_label_and_text(ctx, monkeypatch):
+    chunks = [
+        Chunk("dis", "p7#1", 7, 1, 0, 40, "Invented seven text."),
+        Chunk("dis", "p9#2", 9, 2, 0, 40, "Invented nine   text."),
+    ]
+    monkeypatch.setattr(preplan, "search_passages", lambda *_args: chunks)
+    _, _, brief = run(ctx, [expect()])
+    assert "[p7#1] (DIS p. 7) Invented seven text." in brief
+    assert "[p9#2] (DIS p. 9) Invented nine text." in brief
+
+
+def test_brief_has_at_most_five_passages_and_four_thousand_characters(ctx, monkeypatch):
+    monkeypatch.setattr(preplan, "search_passages", lambda *_args: many_passages())
+    _, _, brief = run(ctx, [expect()])
+    assert all(f"[p{i}#1]" in brief for i in range(5))
+    assert "[p5#1]" not in brief
+    shown = [ln for ln in brief.splitlines() if ln.startswith("  [p")]
+    assert len(shown) == 5
+    # Five passages of about 600 characters fit; shrink the cap pressure with larger ones.
+    monkeypatch.setattr(preplan, "search_passages", lambda *_args: many_passages(count=5, words=400))
+    _, _, brief = run(ctx, [expect()])
+    shown = [ln for ln in brief.splitlines() if ln.startswith("  [p")]
+    texts = [ln.split(") ", 1)[1] for ln in shown]
+    assert 1 < len(shown) < 5
+    assert sum(len(t) for t in texts) <= PASSAGE_CHARS
+    assert texts[-1].endswith("…")
+
+
+def test_brief_tells_planning_the_evidence_is_gathered(ctx):
+    index_invented_spec(ctx.store)
+    _, _, brief = run(ctx, [expect()])
+    assert "already gathered" in brief
+    assert "cite those chunk_id" in brief and "search_spec only" in brief
+
+
+def test_brief_without_passages_does_not_claim_them(ctx, monkeypatch):
+    monkeypatch.setattr(preplan, "search_passages", lambda *_args: [])
+    _, _, brief = run(ctx, [ChatTurn(text="Expect plain.")])
+    assert "cite those chunk_id" not in brief and "these passages" not in brief
+    assert "search_spec" in brief
+
+
+def test_brief_of_an_ipv6_run_has_no_standard_requirements_section(ctx6):
+    _, _, brief = run(ctx6, [expect()])
+    assert "standard requirements" not in brief.lower()
+
+
+def test_brief_survives_a_rag_failure(ctx, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("search broke")
+
+    monkeypatch.setattr(preplan, "search_passages", broken)
+    _, _, brief = run(ctx, [ChatTurn(text="Expect plain.")])
+    assert '"dis_packets"' in brief and "Expect plain." in brief
+    assert "[p1#1]" not in brief
+
+
+def test_brief_stays_within_its_total(ctx, monkeypatch):
+    rows = [
+        StandardRequirement(
+            requirement_id=f"REQ-{i}",
+            revision=1,
+            text="The invented system shall do things. " * 60,
+            level="shall",
+            status="approved",
+        )
+        for i in range(8)
+    ]
+    ctx.store.upsert_standard_requirements(rows)
+    monkeypatch.setattr(preplan, "search_passages", lambda *_args: many_passages(count=5, words=400))
+    monkeypatch.setattr(preplan, "call_tool", lambda *_args: {"pad": "x" * 5000})
+    _, _, brief = run(ctx, [ChatTurn(text="Expect this. " * 500)])
+    assert len(brief) <= BRIEF_CHARS

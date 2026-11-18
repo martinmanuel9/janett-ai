@@ -37,7 +37,7 @@ def status_line(run: dict, now: datetime | None = None, stopping: bool = False) 
     if status == "running" and stopping:
         return STOPPING
     if status == "running":
-        # The 15-step limit applies to each round, so the count restarts when a round begins.
+        # The 25-step limit applies to each round, so the count restarts when a round begins.
         controller = [s for s in run.get("steps") or [] if s.get("role", "controller") == "controller"]
         latest = max((s.get("round", 1) for s in controller), default=1)
         elapsed = _elapsed(run["created"], now or datetime.now(UTC))

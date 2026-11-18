@@ -15,7 +15,7 @@ def test_status_line():
     created = "2026-11-16 12:00:00"
     steps = [model_step(1), model_step(2), {"step": 3, "kind": "tool", "content": {}}, model_step(4)]
     running = {"status": "running", "created": created, "steps": steps}
-    assert agent.status_line(running, NOW) == "Running: step 3 of 15 · 37 s"
+    assert agent.status_line(running, NOW) == "Running: step 3 of 25 · 37 s"
     done = {"status": "done", "seconds": 82.4567, "findings": [{}, {}]}
     assert agent.status_line(done) == "Done in 82 s · 2 findings"
     assert agent.status_line({"status": "done", "seconds": 5.0, "findings": [{}]}) == "Done in 5 s · 1 finding"
@@ -32,7 +32,7 @@ def test_status_line_during_a_rerun_observer_round():
     assert agent.status_line(running, NOW) == "Running: round 2, BAU reviews the disputed packets again · 37 s"
     revise = {**rerun, "content": {"action": "revise_rule"}}
     running = {"status": "running", "created": created, "steps": [*first, revise, {**model_step(5), "round": 2}]}
-    assert agent.status_line(running, NOW) == "Running: step 1 of 15 · 37 s"
+    assert agent.status_line(running, NOW) == "Running: step 1 of 25 · 37 s"
 
 
 def test_start_conflict_becomes_alert():

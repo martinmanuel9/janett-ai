@@ -190,7 +190,7 @@ person working by hand with the agent.
   shows the agent's trace live by polling the API once a second. **Compare**
   shows both modes for one capture side by side. The slice 1 **Results** tab
   merges into **AI analysis** and **Compare**.
-- **D24. Agent limits and local first.** Each agent run is capped at 15 steps
+- **D24. Agent limits and local first.** Each agent run is capped at 25 steps
   and 5 minutes and may call only the tools its skill allows. Only
   `propose_rule` writes to the database, and it writes drafts. Each run's full
   trace is stored for replay. Ornith's thinking mode is off by default, with a

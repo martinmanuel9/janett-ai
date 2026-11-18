@@ -13,7 +13,7 @@ from janett_ai.core.records import fields_for
 from janett_ai.core.score import Finding
 from janett_ai.core.search import STANDARD_PROTOCOL, related_standard
 
-MAX_STEPS = 15
+MAX_STEPS = 25
 TIME_LIMIT_S = 300
 START_MESSAGE = "Start. Check the capture against the target requirement."
 NUDGE_MESSAGE = "Call a tool, or call finish to end the run."
