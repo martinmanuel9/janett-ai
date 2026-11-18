@@ -29,6 +29,11 @@ BAD_ARGUMENTS = {"error": "arguments must be a JSON object"}
 # definitions, the system prompt, and the start message with its brief take about 20,000; the history gets 8,000,
 # which leaves about 1,000 tokens for the reply.
 HISTORY_CHARS = 8000
+# A larger window gives the history what's left after the same fixed parts, at 4 characters per token, up to a cap
+# that keeps each turn's prompt, and so its latency, bounded.
+WINDOW_TOKENS = 8192
+FIXED_CHARS = 24000
+LARGE_HISTORY_CHARS = 60000
 TOOL_RESULT_CHARS = 1500
 # Search results hold passages to quote, so they get more room and lose whole passages rather than text.
 SEARCH_RESULT_CHARS = 3000
@@ -123,6 +128,14 @@ def tool_content(result: dict, name: str = "") -> str:
     return shorter
 
 
+def history_budget(provider: object) -> int:
+    """Returns the history budget in characters for `provider`'s context window (`context_tokens`, default 8,192)."""
+    tokens = getattr(provider, "context_tokens", WINDOW_TOKENS)
+    if not isinstance(tokens, int) or tokens <= WINDOW_TOKENS:
+        return HISTORY_CHARS
+    return min(LARGE_HISTORY_CHARS, tokens * 4 - FIXED_CHARS)
+
+
 def fit_history(messages: list[dict], budget: int = HISTORY_CHARS) -> tuple[list[dict], int]:
     """Returns the messages to send, within `budget` characters after the start message, and how many it trimmed.
 
@@ -185,6 +198,7 @@ def run_agent(
     tools = tools_for(ctx.skill, ctx.protocol)
     messages: list[dict] = [{"role": "user", "content": start_message}]
     start = clock()
+    budget = history_budget(provider)
 
     def stopped(reason: str) -> AgentResult:
         if ctx.findings is None and ctx.clauses:
@@ -200,7 +214,7 @@ def run_agent(
         if clock() - start > time_limit_s:
             return stopped("time limit reached")
         try:
-            sent, trimmed = fit_history(messages)
+            sent, trimmed = fit_history(messages, budget)
             turn = provider.chat(system, sent, tools, think)
         except ProviderError as e:
             record("error", {"message": str(e)})

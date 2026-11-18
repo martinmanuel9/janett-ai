@@ -16,6 +16,7 @@ from janett_ai.core.agent.loop import (
     AgentResult,
     first_message,
     fit_history,
+    history_budget,
     run_agent,
     system_prompt,
     tool_content,
@@ -321,3 +322,16 @@ def test_a_stop_without_a_checklist_keeps_no_findings(ctx):
     turns = [call("propose_rule", {"rule": DRAFT}), call("trial_run", {"rule_id": "AI-uc14-len"})]
     result = run_agent(FakeChatProvider(turns), ctx, record=lambda k, c: None, max_steps=2)
     assert result.status == "stopped" and result.findings == []
+
+
+def test_history_budget_follows_the_context_window():
+    class Window:
+        def __init__(self, tokens):
+            self.context_tokens = tokens
+
+    assert history_budget(FakeChatProvider([])) == HISTORY_CHARS == 8000
+    assert history_budget(Window(8192)) == HISTORY_CHARS
+    assert history_budget(Window(16384)) == 16384 * 4 - 24000
+    assert history_budget(Window(32768)) == 60000
+    assert OllamaChat("ornith-1.5:35b-32k", "http://x").context_tokens == 32768
+    assert OllamaChat("ornith-1.5:35b", "http://x").context_tokens == 8192

@@ -521,9 +521,12 @@ ollama pull ornith-1.5:35b
 
 Its Modelfile pins an 8,192-token context window, and Ollama ignores a larger
 window sent with a request, so a long agent run can lose the end of a tool call.
-A 32,768-token variant, `ornith-1.5:35b-32k`, fixes that, but it isn't offered
-yet. On a host where a GPU gate fronts Ollama, the gate refuses any model it
-hasn't calibrated, and the variant hasn't been calibrated.
+A 32,768-token variant, `ornith-1.5:35b-32k`, fixes that, and the model list
+offers it. Build it from the base model with `PARAMETER num_ctx 32768`. On a
+host where a GPU gate fronts Ollama, the gate refuses any model it hasn't
+calibrated, so calibrate the variant first. An agent run keeps its history
+within the model's window: 8,000 characters at 8,192 tokens, and up to 60,000
+at 32,768.
 
 The `api` container reaches Ollama through two variables:
 
