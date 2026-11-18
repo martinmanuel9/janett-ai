@@ -20,6 +20,7 @@ from janett_ai.core.db.backfill import backfill_manual_verdicts, backfill_step_c
 from janett_ai.core.db.migrate import apply_migrations
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
+from janett_ai.core.manual import ManualVerdict
 from janett_ai.core.records import Protocol
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
@@ -672,20 +673,28 @@ class Store:
 
     # Manual reviews
 
-    def add_manual_review(self, capture_id: int, seconds: int, flags: list[Finding]) -> int:
-        """Stores a manual review of a capture with its flags and returns its ID."""
+    def add_manual_review(self, capture_id: int, seconds: int, verdicts: list[ManualVerdict]) -> int:
+        """Stores a manual review of a capture with one verdict row per packet and returns its ID.
+
+        Raises `psycopg.errors.UniqueViolation` when two verdicts name the same requirement and packet.
+        """
         with self._tx() as conn:
             review_id = conn.execute(
                 "INSERT INTO manual_reviews (capture_id, seconds) VALUES (%s, %s) RETURNING id", (capture_id, seconds)
             ).fetchone()["id"]
             conn.cursor().executemany(
-                "INSERT INTO manual_flags (review_id, requirement, packets, note) VALUES (%s, %s, %s, %s)",
-                [(review_id, f.requirement, Jsonb(f.packets), f.note) for f in flags],
+                "INSERT INTO manual_verdicts (review_id, requirement, packet, verdict, reason, field) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                [(review_id, v.requirement, p, v.verdict, v.reason, v.field) for v in verdicts for p in v.packets],
             )
         return int(review_id)
 
     def manual_review(self, review_id: int) -> dict:
-        """Returns a manual review as `{id, capture_id, seconds, submitted, flags}`."""
+        """Returns a manual review as `{id, capture_id, seconds, submitted, verdicts, flags}`.
+
+        `verdicts` groups the rows back into `ManualVerdict`s by requirement, verdict, reason, and field.
+        `flags` holds the fails as `Finding`s, for older clients.
+        """
         with self._tx() as conn:
             head = conn.execute(
                 f"SELECT id, capture_id, seconds, {_ts('submitted')} FROM manual_reviews WHERE id = %s", (review_id,)
@@ -693,16 +702,30 @@ class Store:
             if head is None:
                 raise KeyError(f"no manual review {review_id}")
             rows = conn.execute(
-                "SELECT requirement, packets, note FROM manual_flags WHERE review_id = %s ORDER BY id", (review_id,)
+                "SELECT requirement, packet, verdict, reason, field FROM manual_verdicts WHERE review_id = %s "
+                "ORDER BY requirement, packet",
+                (review_id,),
             ).fetchall()
-        flags = [Finding(requirement=r["requirement"], packets=r["packets"], note=r["note"]) for r in rows]
-        return {**head, "flags": flags}
+        groups: dict[tuple, list[int]] = {}
+        for r in rows:
+            groups.setdefault((r["requirement"], r["verdict"], r["reason"], r["field"]), []).append(r["packet"])
+        verdicts = [
+            ManualVerdict(requirement=req, packets=packets, verdict=verdict, reason=reason, field=field)
+            for (req, verdict, reason, field), packets in groups.items()
+        ]
+        flags = [
+            Finding(requirement=v.requirement, packets=v.packets, note=v.reason)
+            for v in verdicts
+            if v.verdict == "fail"
+        ]
+        return {**head, "verdicts": verdicts, "flags": flags}
 
     def manual_reviews(self, capture_id: int | None = None) -> list[dict]:
-        """Lists manual reviews with `flag_count` and no flags, newest first, optionally for one capture."""
+        """Lists manual reviews with `flag_count` (the fails, grouped by requirement, reason, and field) and no flags, newest first, optionally for one capture."""
         query = (
             f"SELECT m.id, m.capture_id, m.seconds, {_ts('m.submitted')}, "
-            "(SELECT count(*) FROM manual_flags f WHERE f.review_id = m.id) AS flag_count FROM manual_reviews m"
+            "(SELECT count(DISTINCT (v.requirement, v.reason, coalesce(v.field, ''))) FROM manual_verdicts v "
+            "WHERE v.review_id = m.id AND v.verdict = 'fail') AS flag_count FROM manual_reviews m"
         )
         args: tuple = ()
         if capture_id is not None:

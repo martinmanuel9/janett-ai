@@ -740,6 +740,94 @@ def test_manual_review_rejects_unknown_requirement(make):
     assert "UC9.9" in r.text
 
 
+def _verdict(packets, verdict="fail", reason="x", requirement="UC1.4", **extra):
+    return {"requirement": requirement, "packets": packets, "verdict": verdict, "reason": reason, **extra}
+
+
+def test_fail_needs_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="   ")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422
+    assert "A fail needs a reason." in r.text
+
+
+def test_verdicts_round_trip_with_flags_and_score(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    clean = next(i for i in range(50) if i not in packets)
+    verdicts = [_verdict(packets, reason=" long ", field="length"), _verdict([clean], "pass", "")]
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 3, "verdicts": verdicts})
+    assert r.status_code == 200, r.text
+    review = r.json()
+    assert sorted(review["verdicts"], key=lambda v: v["verdict"]) == [
+        {**_verdict(packets, reason="long", field="length")},
+        {**_verdict([clean], "pass", ""), "field": None},
+    ]
+    assert review["flags"] == [
+        {
+            "requirement": "UC1.4",
+            "packets": packets,
+            "note": "long",
+            "rule_id": None,
+            "rule_version": None,
+            "status": "confirmed",
+            "reason": "",
+        }
+    ]
+    row = next(s for s in review["score"] if s["requirement"] == "UC1.4")
+    assert (row["recall"], row["passed_clean"], row["passed_faulty"]) == (1.0, 1, 0)
+    assert client.get(f"/manual-reviews/{review['id']}").json() == review
+
+
+def test_packet_outside_capture_422(make):
+    client = make()
+    capture_id, _ = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict([10**6], "pass", "")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and str(10**6) in r.text
+
+
+def test_unknown_field_422(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, field="no_such_field")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and "no_such_field" in r.text
+
+
+def test_duplicate_packet_verdict_422(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets), _verdict(packets[:1], "pass", "")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and "two verdicts" in r.text
+    assert client.get(f"/captures/{capture_id}/manual-reviews").json() == []
+
+
+def test_old_flags_body_still_works(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 200, r.text
+    assert r.json()["verdicts"][0]["reason"] == "No reason recorded"
+    assert r.json()["flags"][0]["packets"] == packets
+
+
+def test_compare_shows_manual_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="wrong size")]}
+    client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    rows = client.get(f"/captures/{capture_id}/compare").json()["rows"]
+    row = next(r for r in rows if r["requirement"] == "UC1.4")
+    assert row["manual"]["manual_reason"] == {str(p): "wrong size" for p in packets}
+    other = next(r for r in rows if r["requirement"] != "UC1.4")
+    assert other["manual"]["manual_reason"] == {}
+
+
 def test_manual_review_without_ground_truth(make):
     client = make()
     pcap = client.get(f"/captures/{_generate(client)['id']}/pcap").content

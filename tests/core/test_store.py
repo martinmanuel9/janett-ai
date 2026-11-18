@@ -4,6 +4,7 @@ from psycopg.types.json import Jsonb
 
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
+from janett_ai.core.manual import ManualVerdict
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
 from janett_ai.core.skills import load_builtin_skills, render_skill
@@ -186,13 +187,18 @@ def test_edit_retired_rule_adds_a_draft_version(store):
 
 def test_manual_review_round_trip(store):
     capture_id = store.add_capture("a", b"x", None)
-    flags = [
-        Finding(requirement="UC1.4", packets=[0, 2], note="bad length"),
-        Finding(requirement="UC1.5", packets=[1]),
+    verdicts = [
+        ManualVerdict(requirement="UC1.4", packets=[0, 2], verdict="fail", reason="bad length", field="length"),
+        ManualVerdict(requirement="UC1.5", packets=[1], verdict="fail", reason="late"),
+        ManualVerdict(requirement="UC1.5", packets=[3], verdict="pass"),
     ]
-    review_id = store.add_manual_review(capture_id, 90, flags)
+    review_id = store.add_manual_review(capture_id, 90, verdicts)
     review = store.manual_review(review_id)
-    assert review["flags"] == flags
+    assert review["verdicts"] == verdicts
+    assert review["flags"] == [
+        Finding(requirement="UC1.4", packets=[0, 2], note="bad length"),
+        Finding(requirement="UC1.5", packets=[1], note="late"),
+    ]
     assert (review["capture_id"], review["seconds"]) == (capture_id, 90)
     assert review["submitted"]
     listed = store.manual_reviews(capture_id)

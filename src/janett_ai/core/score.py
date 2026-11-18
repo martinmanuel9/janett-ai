@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
+from janett_ai.core.manual import ManualVerdict
 from janett_ai.core.rules.model import Rule, Verdict
 
 LABELS_REQUIREMENT = "IP6.*"  # the one row that scores a labeled capture against every IPv6 requirement
@@ -24,6 +25,8 @@ class RequirementScore(BaseModel):
     precision: float | None = None
     recall: float | None = None
     inconclusive: int = 0
+    passed_clean: int = 0
+    passed_faulty: int = 0
 
 
 class Finding(BaseModel):
@@ -57,7 +60,9 @@ def score(verdicts: list[Verdict], rules: list[Rule], planted: list[PlantedFault
     return _rows(failing, planted)
 
 
-def score_findings(findings: list[Finding], planted: list[PlantedFault] | None) -> list[RequirementScore] | None:
+def score_findings(
+    findings: list[Finding], planted: list[PlantedFault] | None, passed: dict[str, set[int]] | None = None
+) -> list[RequirementScore] | None:
     """Compares the packets that findings flag, per requirement, with planted packets.
 
     A packet that only inconclusive findings flag is left out of planted, detected, and false alarms,
@@ -70,20 +75,53 @@ def score_findings(findings: list[Finding], planted: list[PlantedFault] | None) 
     unsure: dict[str, set[int]] = {}
     for f in findings:
         (unsure if f.status == "inconclusive" else flagged).setdefault(f.requirement, set()).update(f.packets)
-    return _rows(flagged, planted, unsure)
+    return _rows(flagged, planted, unsure, passed)
 
 
-def score_labels(flagged: set[int], labels: Labels, inconclusive: set[int] | None = None) -> RequirementScore:
+def score_labels(
+    flagged: set[int], labels: Labels, inconclusive: set[int] | None = None, passed: set[int] | None = None
+) -> RequirementScore:
     """Compares flagged packets, across every IPv6 requirement, with a CSV's labels.
 
     `planted` is the number of noncompliant packets. A flagged packet that has no label
     counts as neither detected nor a false alarm. A labeled packet in `inconclusive` that
-    isn't in `flagged` is left out of every count but `inconclusive`.
+    isn't in `flagged` is left out of every count but `inconclusive`. A packet in `passed`
+    counts in `passed_clean` when it is labeled compliant and in `passed_faulty` when it is
+    labeled noncompliant; an unlabeled one counts in neither.
     """
     labeled = set(labels.labeled)
     flagged = flagged & labeled
     unsure = ((inconclusive or set()) - flagged) & labeled
-    return _score(LABELS_REQUIREMENT, set(labels.noncompliant), flagged, unsure)
+    row = _score(LABELS_REQUIREMENT, set(labels.noncompliant), flagged, unsure)
+    passed = (passed or set()) & labeled
+    noncompliant = set(labels.noncompliant)
+    row.passed_clean, row.passed_faulty = len(passed - noncompliant), len(passed & noncompliant)
+    return row
+
+
+def score_manual(verdicts: list[ManualVerdict], info: dict) -> list[RequirementScore] | None:
+    """Scores a manual review against a capture's ground truth, or returns `None` when it has none.
+
+    A fail scores like a flag. A pass on a packet with no planted fault for that requirement counts
+    in `passed_clean`; a pass on a planted packet counts in `passed_faulty`. Packets the review leaves
+    out count nothing. A labeled capture gets one `IP6.*` row over every verdict.
+
+    `info` is a capture's `capture_info`: its `planted` faults and its `labels`.
+    """
+    fails = [
+        Finding(requirement=v.requirement, packets=v.packets, note=v.reason) for v in verdicts if v.verdict == "fail"
+    ]
+    passes: dict[str, set[int]] = {}
+    for v in verdicts:
+        if v.verdict == "pass":
+            passes.setdefault(v.requirement, set()).update(v.packets)
+    if info["labels"] is not None:
+        return [score_labels(_packets(fails), info["labels"], passed=set().union(*passes.values()))]
+    return score_findings(fails, info["planted"], passes)
+
+
+def _packets(findings: list[Finding]) -> set[int]:
+    return {p for f in findings for p in f.packets}
 
 
 def _score(requirement: str, want: set[int], got: set[int], unsure: set[int]) -> RequirementScore:
@@ -103,17 +141,24 @@ def _score(requirement: str, want: set[int], got: set[int], unsure: set[int]) ->
 
 
 def _rows(
-    flagged: dict[str, set[int]], planted: list[PlantedFault], unsure: dict[str, set[int]] | None = None
+    flagged: dict[str, set[int]],
+    planted: list[PlantedFault],
+    unsure: dict[str, set[int]] | None = None,
+    passed: dict[str, set[int]] | None = None,
 ) -> list[RequirementScore]:
     unsure = unsure or {}
+    passed = passed or {}
     expected: dict[str, set[int]] = {}
     for p in planted:
         expected.setdefault(p.requirement, set()).update(p.packets)
 
     rows = []
-    for requirement in sorted(expected.keys() | flagged.keys() | unsure.keys()):
+    for requirement in sorted(expected.keys() | flagged.keys() | unsure.keys() | passed.keys()):
         want, got = expected.get(requirement, set()), flagged.get(requirement, set())
-        if not want and not got and not unsure.get(requirement):
+        ok = passed.get(requirement, set())
+        if not want and not got and not unsure.get(requirement) and not ok:
             continue
-        rows.append(_score(requirement, want, got, unsure.get(requirement, set())))
+        row = _score(requirement, want, got, unsure.get(requirement, set()))
+        row.passed_clean, row.passed_faulty = len(ok - want), len(ok & want)
+        rows.append(row)
     return rows

@@ -23,18 +23,28 @@ from janett_ai.core.agent.tools import AgentContext, effective_tools
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
+from janett_ai.core.db.backfill import NO_REASON
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.embeddings import Embedder, EmbeddingWorker
 from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
 from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
 from janett_ai.core.ipv6.packets import ipv6_records
+from janett_ai.core.manual import ManualVerdict
 from janett_ai.core.provider import ChatProvider, Provider, ProviderError
 from janett_ai.core.records import Protocol, capture_records, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
-from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
+from janett_ai.core.score import (
+    LABELS_REQUIREMENT,
+    Finding,
+    RequirementScore,
+    score,
+    score_findings,
+    score_labels,
+    score_manual,
+)
 from janett_ai.core.search import related_standard, search_passages, search_standard
 from janett_ai.core.sections import packet_sections
 from janett_ai.core.skills import parse_skill
@@ -81,8 +91,11 @@ class AgentRunRequest(BaseModel):
 
 
 class ManualReviewRequest(BaseModel):
+    """A manual review: `verdicts`, or the older `flags`, which the server stores as fails."""
+
     seconds: int = Field(ge=0)
-    flags: list[Finding]
+    verdicts: list[ManualVerdict] = []
+    flags: list[Finding] = []
 
 
 SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall", "inconclusive")
@@ -543,9 +556,10 @@ def create_app(
         }
 
     def review_view(review: dict) -> dict:
-        scored = findings_score(get_info(review["capture_id"]), review["flags"])
+        scored = score_manual(review["verdicts"], get_info(review["capture_id"]))
         return {
             **review,
+            "verdicts": [v.model_dump() for v in review["verdicts"]],
             "flags": [f.model_dump() for f in review["flags"]],
             "score": None if scored is None else [s.model_dump() for s in scored],
         }
@@ -554,24 +568,46 @@ def create_app(
     def create_manual_review(capture_id: int, body: ManualReviewRequest) -> dict:
         """Stores a manual review; returns it with a `score`, or null without planted faults.
 
-        Returns 422 for a flag that names an unknown requirement, a requirement of another
-        protocol than the capture's, or a packet index that isn't a record of the capture. A manual
-        flag is always confirmed, so a flag with another `status` or with a `reason` gets a 422 too.
+        The body holds `verdicts`. The older `flags` are still accepted and stored as fails, with the note
+        as the reason, or "No reason recorded" when the note is empty.
+
+        Returns 422 for a verdict that names an unknown requirement, a requirement of another
+        protocol than the capture's, a packet index that isn't a record of the capture, or a field
+        that the requirement doesn't list. It also returns 422 when one packet gets two verdicts for
+        one requirement. A manual flag is always confirmed, so a flag with another `status` or with a
+        `reason` gets a 422 too.
         """
         capture = get_capture(capture_id)
         protocol = PROTOCOL_NAMES[capture["protocol"]]
         indexes = {r["index"] for r in records_of(capture)[0]}
+        verdicts = list(body.verdicts)
         for flag in body.flags:
             if flag.status != "confirmed" or flag.reason:
                 raise HTTPException(422, "A manual flag is always confirmed; leave out status and reason.")
-            if flag.requirement not in requirements:
-                raise HTTPException(422, f"no requirement {flag.requirement}")
-            if requirements[flag.requirement].protocol != capture["protocol"]:
-                raise HTTPException(422, f"{flag.requirement} isn't {_article(protocol)} {protocol} requirement")
-            unknown = [p for p in flag.packets if p not in indexes]
+            verdicts.append(
+                ManualVerdict(
+                    requirement=flag.requirement,
+                    packets=flag.packets,
+                    verdict="fail",
+                    reason=flag.note or NO_REASON,
+                )
+            )
+        seen: set[tuple[str, int]] = set()
+        for v in verdicts:
+            if v.requirement not in requirements:
+                raise HTTPException(422, f"no requirement {v.requirement}")
+            if requirements[v.requirement].protocol != capture["protocol"]:
+                raise HTTPException(422, f"{v.requirement} isn't {_article(protocol)} {protocol} requirement")
+            if v.field is not None and v.field not in requirements[v.requirement].fields:
+                raise HTTPException(422, f"{v.requirement} has no field {v.field}")
+            unknown = [p for p in v.packets if p not in indexes]
             if unknown:
                 raise HTTPException(422, f"no {protocol} packet with index {unknown[0]} in capture {capture_id}")
-        return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, body.flags)))
+            for p in v.packets:
+                if (v.requirement, p) in seen:
+                    raise HTTPException(422, f"packet {p} has two verdicts for {v.requirement}")
+                seen.add((v.requirement, p))
+        return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, verdicts)))
 
     @app.get("/captures/{capture_id}/manual-reviews")
     def list_manual_reviews(capture_id: int) -> list[dict]:
@@ -581,7 +617,10 @@ def create_app(
 
     @app.get("/manual-reviews/{review_id}")
     def read_manual_review(review_id: int) -> dict:
-        """Returns a manual review with its flags and a `score`, or null without planted faults."""
+        """Returns a manual review with its `verdicts`, its `flags` (the fails, for older clients), and a `score`.
+
+        The score is null without planted faults.
+        """
         try:
             review = store.manual_review(review_id)
         except KeyError:
@@ -616,10 +655,21 @@ def create_app(
                 counts = {k: row[k] for k in SCORE_FIELDS}
             return {**counts, **extra}
 
+        def manual_reasons(requirement_id: str) -> dict[str, str]:
+            """Maps each failed packet to the reviewer's reason. A labeled row spans every requirement."""
+            reasons: dict[str, list[str]] = {}
+            for v in manual_verdicts:
+                if v.verdict == "fail" and (info["labels"] is not None or v.requirement == requirement_id):
+                    for p in v.packets:
+                        reasons.setdefault(str(p), []).append(v.reason)
+            return {p: "; ".join(dict.fromkeys(r)) for p, r in reasons.items()}
+
         reviews = store.manual_reviews(capture_id)
+        manual_verdicts: list[ManualVerdict] = []
         manual_rows = None
         if reviews:
-            scored = findings_score(info, store.manual_review(reviews[0]["id"])["flags"])
+            manual_verdicts = store.manual_review(reviews[0]["id"])["verdicts"]
+            scored = score_manual(manual_verdicts, info)
             manual_rows = [s.model_dump() for s in scored or []]
         capture_runs = [r for r in store.runs() if r["capture_id"] == capture_id]
         rules_view = run_view(store.run(capture_runs[0]["id"])) if capture_runs else None
@@ -661,7 +711,13 @@ def create_app(
                     "title": title,
                     "manual": None
                     if manual_rows is None
-                    else side(manual_rows, target_id, seconds=reviews[0]["seconds"], review_id=reviews[0]["id"]),
+                    else side(
+                        manual_rows,
+                        target_id,
+                        seconds=reviews[0]["seconds"],
+                        review_id=reviews[0]["id"],
+                        manual_reason=manual_reasons(target_id),
+                    ),
                     "ai": ai,
                     "rules": None
                     if rules_view is None
