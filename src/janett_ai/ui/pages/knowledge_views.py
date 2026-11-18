@@ -10,6 +10,7 @@ from janett_ai.ui.pages.ai_views import empty_note
 
 PAGE_SIZE = 50
 LEVELS = ["shall", "should", "may"]
+STATUSES = ["approved", "draft"]
 NO_STANDARD_REQUIREMENTS = (
     "No standard requirements yet. Run `scripts/import-standard-requirements.sh` on the host to import them."
 )
@@ -66,11 +67,6 @@ def range_label(offset: int, shown: int, total: int, ranked: bool) -> str:
 def page_buttons(offset: int, shown: int, total: int, limit: int = PAGE_SIZE) -> tuple[bool, bool]:
     """Returns whether the Previous and Next buttons are disabled."""
     return offset <= 0, shown < limit or offset + shown >= total
-
-
-def status_options(rows: list[dict]) -> list[str]:
-    """Lists the distinct statuses of `rows`, sorted."""
-    return sorted({r["status"] for r in rows})
 
 
 def passage_cards(passages: list[dict], q: str) -> html.Div:

@@ -1634,3 +1634,23 @@ def test_new_check_related_failure_leaves_only_that_card_empty():
     client = ApiClient("http://api", "k", transport=httpx.MockTransport(handler))
     strips = nc.related_for(client, ["UC1.1", "UC1.4"])
     assert strips[1] == [] and "R-1" in text_of(html.Div(strips[0]))
+
+
+def test_knowledge_a_new_search_or_filter_resets_paging():
+    from janett_ai.ui.pages.knowledge import PAGE_SIZE, next_offset
+
+    for trigger in ("knowledge-q", "knowledge-level", "knowledge-status"):
+        assert next_offset(trigger, True, 2 * PAGE_SIZE) == 0
+    assert next_offset("knowledge-next", True, PAGE_SIZE) == 2 * PAGE_SIZE
+    assert next_offset("knowledge-prev", True, PAGE_SIZE) == 0
+    assert next_offset("knowledge-prev", True, 0) == 0
+    assert next_offset("knowledge-next", False, 0) is None
+
+
+def test_knowledge_status_dropdown_offers_every_status_whatever_the_first_page_holds():
+    from janett_ai.ui.pages import knowledge
+
+    one = {"total": 1, "ranked": False, "rows": KNOWLEDGE_ROWS[:1]}
+    page = knowledge.layout(_knowledge_client(standard_requirements=one), tab="requirements")
+    (status,) = [d for d in _find(page, "Dropdown") if d.id == "knowledge-status"]
+    assert status.options == ["approved", "draft"]

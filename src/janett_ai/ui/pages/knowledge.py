@@ -15,12 +15,12 @@ from janett_ai.ui.pages.knowledge_views import (
     LEVELS,
     NO_STANDARD_REQUIREMENTS,
     PAGE_SIZE,
+    STATUSES,
     grid_rows,
     page_buttons,
     passage_cards,
     range_label,
     requirement_columns,
-    status_options,
 )
 
 TABS = {"passages": "Standard passages", "requirements": "Standard requirements"}
@@ -151,7 +151,7 @@ def _requirement_controls(first: dict, empty: bool) -> list:
                     "Status",
                     dcc.Dropdown(
                         id="knowledge-status",
-                        options=status_options(first["rows"]),
+                        options=STATUSES,
                         placeholder="All statuses",
                         className=_DROPDOWN,
                     ),
@@ -220,6 +220,19 @@ def search_requirements(
     )
 
 
+def next_offset(trigger: str | None, clicked: bool, offset: int | None) -> int | None:
+    """Returns the offset to fetch: Previous and Next move one page, and a new search or filter starts over.
+
+    Returns None for a Previous or Next trigger that wasn't a real click.
+    """
+    offset = offset or 0
+    if trigger not in ("knowledge-prev", "knowledge-next"):
+        return 0
+    if not clicked:
+        return None
+    return offset + PAGE_SIZE if trigger == "knowledge-next" else max(0, offset - PAGE_SIZE)
+
+
 def register(app, client: ApiClient) -> None:
     @app.callback(
         Output("knowledge-passages", "children"),
@@ -251,15 +264,9 @@ def register(app, client: ApiClient) -> None:
     )
     def requirements(q, level, status, _prev, _next, offset):
         """Refills the grid. A new search or filter starts at the first page; Previous and Next move one page."""
-        offset = offset or 0
-        if ctx.triggered_id == "knowledge-next" and _clicked():
-            offset += PAGE_SIZE
-        elif ctx.triggered_id == "knowledge-prev" and _clicked():
-            offset = max(0, offset - PAGE_SIZE)
-        elif ctx.triggered_id in ("knowledge-prev", "knowledge-next"):
+        offset = next_offset(ctx.triggered_id, _clicked(), offset)
+        if offset is None:
             return (no_update,) * 6
-        else:
-            offset = 0
         found, alert = search_requirements(client, q, level, status, offset)
         if alert:
             return (no_update,) * 5 + (alert,)
