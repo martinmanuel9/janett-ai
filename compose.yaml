@@ -7,12 +7,31 @@ x-image: &image
   restart: unless-stopped
 
 services:
+  # Postgres 17 with pgvector. It publishes no port: only the Compose network reaches it.
+  db:
+    image: supabase/postgres:17.11.0.006
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      POSTGRES_PASSWORD: ${JANETT_DB_PASSWORD:?Set JANETT_DB_PASSWORD in .env}
+    volumes:
+      - janett-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
   api:
     <<: *image
     command: ["uvicorn", "janett_ai.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       JANETT_API_KEY: ${JANETT_API_KEY:?Set JANETT_API_KEY in .env}
-      JANETT_DB: /data/janett.db
+      JANETT_DB_HOST: db
+      JANETT_DB_PASSWORD: ${JANETT_DB_PASSWORD:?Set JANETT_DB_PASSWORD in .env}
+      # Only `janett migrate-sqlite` reads this. The file stays on the volume as a backup.
+      JANETT_SQLITE_PATH: /data/janett.db
       JANETT_SPEC_PDF: ${JANETT_SPEC_PDF:-}
       JANETT_MANIFEST: ${JANETT_MANIFEST:-}
       JANETT_DIS_PORTS: ${JANETT_DIS_PORTS:-3000}
@@ -28,6 +47,9 @@ services:
       - ${JANETT_STANDARDS_DIR:-./standards}:/standards:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -57,5 +79,41 @@ services:
       retries: 5
       start_period: 15s
 
+  # Optional database browser: docker compose --profile studio up -d
+  # Studio listens on loopback only and has no login.
+  meta:
+    image: supabase/postgres-meta:v0.100.0
+    profiles: ["studio"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: ${JANETT_DB_PASSWORD:?Set JANETT_DB_PASSWORD in .env}
+
+  studio:
+    image: supabase/studio:2026.10.19-sha-b375769
+    profiles: ["studio"]
+    restart: unless-stopped
+    depends_on:
+      meta:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${JANETT_STUDIO_PORT:-55443}:3000"
+    environment:
+      STUDIO_PG_META_URL: http://meta:8080
+      POSTGRES_PASSWORD: ${JANETT_DB_PASSWORD:?Set JANETT_DB_PASSWORD in .env}
+      DEFAULT_ORGANIZATION_NAME: janett-ai
+      DEFAULT_PROJECT_NAME: janett-ai
+      # Next.js binds to the container hostname otherwise, and the image health check uses localhost.
+      HOSTNAME: 0.0.0.0
+      NEXT_TELEMETRY_DISABLED: "1"
+
 volumes:
+  janett-db:
   janett-data:

@@ -22,6 +22,9 @@ AGENT_TOOLS: tuple[str, ...] = (
     "finish",
 )
 
+# Tools that every run is offered, whatever its skill lists. They are read-only and never appear in a skill's `tools`.
+PLATFORM_TOOLS: tuple[str, ...] = ("search_requirements",)
+
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
 
 
@@ -48,6 +51,8 @@ class Skill(BaseModel):
     @classmethod
     def _known_tools(cls, v: list[str]) -> list[str]:
         for tool in v:
+            if tool in PLATFORM_TOOLS:
+                raise ValueError(f"{tool!r} is a platform tool that every run gets; remove it from tools")
             if tool not in AGENT_TOOLS:
                 raise ValueError(f"unknown tool {tool!r}; valid tools are {list(AGENT_TOOLS)}")
         return v

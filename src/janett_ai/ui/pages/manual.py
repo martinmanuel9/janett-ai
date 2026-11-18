@@ -1,4 +1,4 @@
-"""The Manual review page: pick a requirement and a capture, flag packets, then score the flags against planted faults.
+"""The Manual review page: pick a requirement and a capture, mark packets pass or fail, then score the verdicts against planted faults.
 
 You pick the requirement first, so the packet table shows the fields that matter for it. Once a capture is chosen, the
 requirements are its protocol's, and the table's columns are that protocol's fields. The table never hints at which
@@ -10,6 +10,7 @@ import time
 import dash_ag_grid as dag
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from janett_ai.core.manual import NO_REASON
 from janett_ai.core.sections import GRID_SECTIONS
 from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
@@ -43,8 +44,11 @@ _PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 START_FIRST = "Choose a capture and start the review first."
 TRUNCATED = "Showing the first 5000 packets."
 SUBMITTED = "Review submitted. Your score is below. Select Start review to begin another."
-NO_FLAGS = "No flags yet. Select packets in the table, and then select Flag selected."
-FLAG_AS_HINT = "A labeled capture scores every IPv6 check, so you can flag a packet under any of them."
+NO_VERDICTS = "No verdicts yet. Select packets in the table, and then select Pass or Fail."
+NO_FAIL_REASON = "Add a reason for the fail."
+FLAG_AS_HINT = "A labeled capture scores every IPv6 check, so you can mark a packet under any of them."
+VERDICT_LABELS = {"pass": "Pass", "fail": "Fail"}
+VERDICT_COLUMN = {"headerName": "Verdict", "field": "verdict", "minWidth": 90, "maxWidth": 110, "flex": 0}
 _FLAG_AS_BOX = "mt-3 flex flex-wrap items-center gap-2 text-sm"
 
 _DROPDOWN = "jn-dropdown"
@@ -108,32 +112,104 @@ def selected_packets(rows: list[dict] | None) -> list[int]:
     return sorted(r["index"] for r in rows or [] if isinstance(r, dict) and "index" in r)
 
 
-def add_flag(
-    flags: list[dict], requirement: str | None, selected: list[int] | None, note: str
+def normalize_verdicts(verdicts: list[dict] | None) -> list[dict]:
+    """Returns the stored verdicts in the current shape.
+
+    A browser can hold a review from before verdicts: its entries have a `note` and no `verdict`. They read as fails,
+    with the note as the reason, or "No reason recorded" when it's empty.
+    """
+    out = []
+    for v in verdicts or []:
+        if not isinstance(v, dict) or not v.get("packets"):
+            continue
+        verdict = v.get("verdict") if v.get("verdict") in VERDICT_LABELS else "fail"
+        reason = (v.get("reason") if "reason" in v else v.get("note")) or ""
+        reason = reason.strip() or (NO_REASON if verdict == "fail" else "")
+        out.append(
+            {
+                "requirement": v.get("requirement"),
+                "packets": list(v["packets"]),
+                "verdict": verdict,
+                "reason": reason,
+                "field": v.get("field") or None,
+            }
+        )
+    return out
+
+
+def fail_disabled(reason: str | None) -> bool:
+    """Returns whether **Fail** is disabled: it needs a reason with text in it."""
+    return not (reason or "").strip()
+
+
+def add_verdict(
+    verdicts: list[dict],
+    requirement: str | None,
+    selected: list[int] | None,
+    verdict: str,
+    reason: str | None,
+    field: str | None = None,
 ) -> tuple[list[dict], str | None]:
-    """Returns the flags with the selected packets added, and a message when nothing was added."""
+    """Returns the verdicts with the selected packets added, and a message when nothing was added.
+
+    A fail needs a reason. A packet takes one verdict for each requirement, so a packet that has one already is refused.
+    """
     if not selected:
-        return flags, NO_SELECTION
+        return verdicts, NO_SELECTION
     if not requirement:
-        return flags, NO_REQUIREMENT
-    return [*flags, {"requirement": requirement, "packets": list(selected), "note": note or ""}], None
+        return verdicts, NO_REQUIREMENT
+    reason = (reason or "").strip()
+    if verdict == "fail" and not reason:
+        return verdicts, NO_FAIL_REASON
+    taken = sorted({p for v in verdicts if v.get("requirement") == requirement for p in v["packets"]} & set(selected))
+    if taken:
+        shown = ", ".join(map(str, taken))
+        return (
+            verdicts,
+            f"{'Packet' if len(taken) == 1 else 'Packets'} {shown} already marked for {requirement}. Remove it first.",
+        )
+    entry = {
+        "requirement": requirement,
+        "packets": list(selected),
+        "verdict": verdict,
+        "reason": reason,
+        "field": field or None,
+    }
+    return [*verdicts, entry], None
 
 
-def flag_requirement(chosen: str | None, flag_as: str | None) -> str | None:
-    """Returns the requirement a new flag goes under: the **Flag as** choice on a labeled capture, else the review's."""
+def verdict_requirement(chosen: str | None, flag_as: str | None) -> str | None:
+    """Returns the requirement a new verdict goes under: the **Mark as** choice on a labeled capture, else the review's."""
     return flag_as or chosen
 
 
-def flag_as_view(capture_id: int | None, labeled: list[int] | None):
-    """Returns `(className, value)` for **Flag as**: shown only for a labeled capture, and cleared otherwise."""
+def verdict_as_view(capture_id: int | None, labeled: list[int] | None):
+    """Returns `(className, value)` for **Mark as**: shown only for a labeled capture, and cleared otherwise."""
     if capture_id is not None and capture_id in (labeled or []):
         return _FLAG_AS_BOX, no_update
     return HIDDEN, None
 
 
-def remove_flag(flags: list[dict], position: int) -> list[dict]:
-    """Returns the flags without the one at `position`."""
-    return [f for i, f in enumerate(flags) if i != position]
+def remove_verdict(verdicts: list[dict], position: int) -> list[dict]:
+    """Returns the verdicts without the one at `position`."""
+    return [v for i, v in enumerate(verdicts) if i != position]
+
+
+def field_options(requirements: list[dict], requirement_id: str | None) -> list[str]:
+    """Returns the fields of a requirement, for the **Field** picker; none before you choose one."""
+    req = next((r for r in requirements if r["id"] == requirement_id), None)
+    return list((req or {}).get("fields") or [])
+
+
+def rows_with_verdicts(rows: list[dict] | None, verdicts: list[dict] | None, requirement: str | None) -> list[dict]:
+    """Returns the packet rows with a `verdict` of "Pass", "Fail", or "" for the requirement in view."""
+    marks = {
+        p: VERDICT_LABELS[v["verdict"]]
+        for v in normalize_verdicts(verdicts)
+        if v["requirement"] == requirement
+        for p in v["packets"]
+    }
+    return [{**r, "verdict": marks.get(r.get("index"), "")} for r in rows or []]
 
 
 def score_view(score: list[dict] | None) -> html.Div:
@@ -143,18 +219,18 @@ def score_view(score: list[dict] | None) -> html.Div:
     return score_blocks(score, "you")
 
 
-def submit(client: ApiClient, session: dict | None, flags: list[dict], now: float):
-    """Posts the flags to the session's capture with the elapsed seconds.
+def submit(client: ApiClient, session: dict | None, verdicts: list[dict], now: float):
+    """Posts the verdicts to the session's capture with the elapsed seconds.
 
-    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, flags,
-    review ID)`. A successful submit clears the session and the flags, so the next review starts fresh, and the
-    view says so. On an error, the score view is empty, the session and flags are `no_update`, and the review ID
+    `session` is `{capture_id, start}` from **Start review**. Returns `(score view, alert, session, verdicts,
+    review ID)`. A successful submit clears the session and the verdicts, so the next review starts fresh, and the
+    view says so. On an error, the score view is empty, the session and verdicts are `no_update`, and the review ID
     is None.
     """
     if not session:
         return html.Div(), error_alert(START_FIRST), no_update, no_update, None
     capture_id, start = session["capture_id"], session["start"]
-    review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), flags))
+    review, alert = _guarded(lambda: client.submit_review(capture_id, round(now - start), normalize_verdicts(verdicts)))
     if alert:
         return html.Div(), alert, no_update, no_update, None
     note = html.P(SUBMITTED, className="manual-submitted mb-4 text-sm font-medium text-fg")
@@ -172,32 +248,40 @@ def guided_submit(body, wizard: dict | None, capture_id: int, review_id: int):
     return body, record_review(wizard, capture_id, review_id)
 
 
-def flags_view(flags: list[dict]) -> html.Div:
-    """Shows each flag as a chip with its requirement, packets, note, and a remove button."""
-    if not flags:
-        return html.P(NO_FLAGS, className="text-sm text-muted")
+def verdicts_view(verdicts: list[dict]) -> html.Div:
+    """Shows each verdict as a chip with its verdict, requirement, packets, field, reason, and a remove button."""
+    verdicts = normalize_verdicts(verdicts)
+    if not verdicts:
+        return html.P(NO_VERDICTS, className="text-sm text-muted")
     chips = []
-    for i, f in enumerate(flags):
-        packets = f["packets"]
+    for i, v in enumerate(verdicts):
+        packets = v["packets"]
+        passed = v["verdict"] == "pass"
         chips.append(
             html.Span(
                 [
                     html.Span(
-                        f["requirement"], className="font-mono font-semibold text-violet-700 dark:text-violet-300"
+                        VERDICT_LABELS[v["verdict"]],
+                        className="font-semibold "
+                        + ("text-emerald-700 dark:text-emerald-300" if passed else "text-rose-700 dark:text-rose-300"),
+                    ),
+                    html.Span(
+                        v["requirement"], className="font-mono font-semibold text-violet-700 dark:text-violet-300"
                     ),
                     html.Span(
                         f"{'Packet' if len(packets) == 1 else 'Packets'} {', '.join(map(str, packets))}",
                         className="font-mono text-fg",
                     ),
-                    *([html.Span(f"“{f['note']}”", className="text-muted")] if f["note"] else []),
+                    *([html.Span(f"Field {v['field']}", className="font-mono text-muted")] if v["field"] else []),
+                    *([html.Span(f"“{v['reason']}”", className="text-muted")] if v["reason"] else []),
                     html.Button(
                         "×",
                         id={"type": "manual-remove", "index": i},
                         n_clicks=0,
-                        title="Remove this flag",
+                        title="Remove this verdict",
                         className="ml-0.5 flex size-5 items-center justify-center rounded-full text-base leading-none"
                         " text-muted hover:bg-raised hover:text-fg",
-                        **{"aria-label": f"Remove flag {i + 1}"},
+                        **{"aria-label": f"Remove verdict {i + 1}"},
                     ),
                 ],
                 className="manual-flag inline-flex items-center gap-2 rounded-full border border-violet-500/30"
@@ -255,9 +339,9 @@ def start_review(
 def resume_review(client: ApiClient, session: dict | None, rows: list[dict] | None, capture_id: int | None = None):
     """Reloads the packets of a review in progress after you come back to the page.
 
-    Returns `(rows, truncated_text, alert, session, flags)`; all `no_update` when no review is in progress or its
+    Returns `(rows, truncated_text, alert, session, verdicts)`; all `no_update` when no review is in progress or its
     table is loaded. When the capture picker shows another capture, as when the New check wizard opens the page
-    for a new choice, the old review is dropped: the session and the flags clear, so nothing scores against a
+    for a new choice, the old review is dropped: the session and the verdicts clear, so nothing scores against a
     capture you no longer see.
     """
     nothing = (no_update,) * 5
@@ -311,11 +395,16 @@ def requirement_text(requirements: list[dict], requirement_id: str | None) -> st
     return req["text"] if req else "Choose a requirement to see what to look for. The table shows the fields it needs."
 
 
+def with_verdict_column(groups: list[dict]) -> list[dict]:
+    """Puts the **Verdict** column in front of the packet table's column groups."""
+    return [dict(VERDICT_COLUMN), *groups]
+
+
 def _grid() -> dag.AgGrid:
     return dag.AgGrid(
         id="manual-grid",
         rowData=[],
-        columnDefs=grid_columns([], None, False),
+        columnDefs=with_verdict_column(grid_columns([], None, False)),
         defaultColDef={
             "sortable": True,
             "filter": True,
@@ -361,7 +450,7 @@ def layout(
     """Builds the page. `capture_id` and `requirement_id` preselect the choices, as the New check wizard does.
 
     `protocols` maps each capture's ID to its protocol, so the requirements follow the chosen capture. `labeled` lists
-    the labeled captures, where **Flag as** lets a flag go under any IPv6 requirement.
+    the labeled captures, where **Mark as** lets a verdict go under any IPv6 requirement.
     """
     requirements = requirements or []
     capture_options = capture_options or []
@@ -426,7 +515,7 @@ def layout(
     )
     packets = _section(
         "Packets",
-        "Select the packets that break the requirement: click a row, or use its checkbox."
+        "Select packets: click a row, or use its checkbox. Then mark them Pass or Fail."
         " Select a packet number to inspect the packet section by section.",
         [
             html.P(id="manual-truncated", className="mb-2 text-xs text-muted"),
@@ -437,23 +526,39 @@ def layout(
                     html.Div(
                         [
                             dcc.Input(
-                                id="manual-note", type="text", value="", placeholder="Note (optional)", className=_INPUT
+                                id="manual-note",
+                                type="text",
+                                value="",
+                                placeholder="Reason (required for a fail)",
+                                className=_INPUT,
                             ),
+                            html.Div(
+                                dcc.Dropdown(
+                                    id="manual-field",
+                                    options=[],
+                                    value=None,
+                                    placeholder="Field (optional)",
+                                    className=_DROPDOWN,
+                                ),
+                                className="w-48 shrink-0",
+                            ),
+                            html.Button("Pass", id="manual-pass", n_clicks=0, className=BUTTON + " shrink-0"),
                             html.Button(
-                                "Flag selected",
-                                id="manual-flag",
+                                "Fail",
+                                id="manual-fail",
                                 n_clicks=0,
-                                className=BUTTON_PRIMARY + " shrink-0",
+                                disabled=True,
+                                className=BUTTON_PRIMARY + " shrink-0 disabled:opacity-50",
                             ),
                         ],
-                        className="flex w-full max-w-md items-center gap-2",
+                        className="flex w-full max-w-2xl items-center gap-2",
                     ),
                 ],
                 className="mt-4 flex flex-wrap items-center justify-between gap-3",
             ),
             html.Div(
                 [
-                    html.Label("Flag as", htmlFor="manual-flag-as", className=LABEL + " mb-0"),
+                    html.Label("Mark as", htmlFor="manual-flag-as", className=LABEL + " mb-0"),
                     html.Div(
                         dcc.Dropdown(
                             id="manual-flag-as",
@@ -471,15 +576,15 @@ def layout(
                     html.Span(FLAG_AS_HINT, className="text-xs text-muted"),
                 ],
                 id="manual-flag-as-box",
-                className=flag_as_view(capture_id, labeled)[0],
+                className=verdict_as_view(capture_id, labeled)[0],
             ),
             html.P(id="manual-message", className="mt-2 text-sm text-amber-700 dark:text-amber-300"),
         ],
         extra=show_all,
     )
-    flags = _section(
-        "Your flags",
-        "Each flag names a requirement and the packets you think break it.",
+    verdicts = _section(
+        "Your verdicts",
+        "Each verdict names a requirement and the packets you passed or failed. A packet you don't mark stays not reviewed.",
         [
             html.Div(id="manual-flags-list"),
             html.Div(
@@ -495,15 +600,15 @@ def layout(
                 [
                     html.H1("Manual review", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
-                        "Inspect the packets yourself and flag the faults you find."
-                        " When you submit, your flags are scored against the planted faults.",
+                        "Inspect the packets yourself and mark each one Pass or Fail, with a reason for every fail."
+                        " When you submit, your verdicts are scored against the planted faults.",
                         className="mt-1 max-w-2xl text-sm text-muted",
                     ),
                 ]
             ),
             setup,
             packets,
-            flags,
+            verdicts,
             # Session storage keeps a review in progress when you open another page and come back.
             dcc.Store(id="manual-start-time", storage_type="session"),  # {capture_id, start} of the loaded review
             dcc.Store(id="manual-flags", data=[], storage_type="session"),
@@ -563,10 +668,17 @@ def register(app, client: ApiClient) -> None:
         Input("manual-start-time", "data"),
         State("manual-grid", "rowData"),
         State("manual-capture", "value"),
+        State("manual-flags", "data"),
+        State("manual-requirement", "value"),
+        State("manual-flag-as", "value"),
         prevent_initial_call="initial_duplicate",
     )
-    def resume(session, rows, capture_id):
-        return resume_review(client, session, rows, capture_id)
+    def resume(session, rows, capture_id, verdicts, requirement, flag_as):
+        out = list(resume_review(client, session, rows, capture_id))
+        if isinstance(out[0], list) and out[0]:
+            # Reloaded packets show the verdicts you already marked.
+            out[0] = rows_with_verdicts(out[0], verdicts, verdict_requirement(requirement, flag_as))
+        return tuple(out)
 
     @app.callback(
         Output("manual-requirement", "options"),
@@ -590,9 +702,8 @@ def register(app, client: ApiClient) -> None:
     def columns(requirement_id, show_all, capture_id, requirements, protocols):
         requirements = requirements or []
         protocol = (protocols or {}).get(str(capture_id))
-        return grid_columns(requirements, requirement_id, bool(show_all), protocol), requirement_text(
-            requirements, requirement_id
-        )
+        groups = grid_columns(requirements, requirement_id, bool(show_all), protocol)
+        return with_verdict_column(groups), requirement_text(requirements, requirement_id)
 
     @app.callback(
         Output("manual-flag-as-box", "className"),
@@ -600,8 +711,22 @@ def register(app, client: ApiClient) -> None:
         Input("manual-capture", "value"),
         State("manual-labeled-captures", "data"),
     )
-    def flag_as(capture_id, labeled):
-        return flag_as_view(capture_id, labeled)
+    def mark_as(capture_id, labeled):
+        return verdict_as_view(capture_id, labeled)
+
+    @app.callback(
+        Output("manual-field", "options"),
+        Output("manual-field", "value"),
+        Input("manual-requirement", "value"),
+        Input("manual-flag-as", "value"),
+        State("manual-requirements", "data"),
+    )
+    def fields(requirement, flag_as, requirements):
+        return field_options(requirements or [], verdict_requirement(requirement, flag_as)), None
+
+    @app.callback(Output("manual-fail", "disabled"), Input("manual-note", "value"))
+    def fail_button(reason):
+        return fail_disabled(reason)
 
     @app.callback(Output("manual-selection", "children"), Input("manual-grid", "selectedRows"))
     def selection(rows):
@@ -612,30 +737,48 @@ def register(app, client: ApiClient) -> None:
         Output("manual-message", "children"),
         Output("manual-grid", "selectedRows", allow_duplicate=True),
         Output("manual-note", "value"),
-        Input("manual-flag", "n_clicks"),
+        Input("manual-pass", "n_clicks"),
+        Input("manual-fail", "n_clicks"),
         Input({"type": "manual-remove", "index": ALL}, "n_clicks"),
         State("manual-flags", "data"),
         State("manual-requirement", "value"),
         State("manual-flag-as", "value"),
+        State("manual-field", "value"),
         State("manual-note", "value"),
         State("manual-grid", "selectedRows"),
         prevent_initial_call=True,
     )
-    def change_flags(_flag, _removes, flags, requirement, flag_as, note, rows):
+    def change_verdicts(_pass, _fail, _removes, verdicts, requirement, flag_as, field, note, rows):
         if not _clicked():
             return no_update, no_update, no_update, no_update
-        flags = flags or []
-        if ctx.triggered_id == "manual-flag":
-            new, message = add_flag(flags, flag_requirement(requirement, flag_as), selected_packets(rows), note or "")
+        verdicts = normalize_verdicts(verdicts)
+        if ctx.triggered_id in ("manual-pass", "manual-fail"):
+            verdict = "pass" if ctx.triggered_id == "manual-pass" else "fail"
+            new, message = add_verdict(
+                verdicts, verdict_requirement(requirement, flag_as), selected_packets(rows), verdict, note, field
+            )
             if message:
                 return new, message, no_update, no_update
-            # A new flag clears the selection and the note, so the next flag starts from nothing.
+            # A new verdict clears the selection and the reason, so the next one starts from nothing.
             return new, "", [], ""
-        return remove_flag(flags, ctx.triggered_id["index"]), "", no_update, no_update
+        return remove_verdict(verdicts, ctx.triggered_id["index"]), "", no_update, no_update
 
     @app.callback(Output("manual-flags-list", "children"), Input("manual-flags", "data"))
-    def show_flags(flags):
-        return flags_view(flags or [])
+    def show_verdicts(verdicts):
+        return verdicts_view(verdicts)
+
+    @app.callback(
+        Output("manual-grid", "rowData", allow_duplicate=True),
+        Input("manual-flags", "data"),
+        Input("manual-requirement", "value"),
+        Input("manual-flag-as", "value"),
+        State("manual-grid", "rowData"),
+        prevent_initial_call=True,
+    )
+    def show_marks(verdicts, requirement, flag_as, rows):
+        if not rows:
+            return no_update
+        return rows_with_verdicts(rows, verdicts, verdict_requirement(requirement, flag_as))
 
     @app.callback(
         Output("manual-score", "children"),
@@ -652,12 +795,12 @@ def register(app, client: ApiClient) -> None:
         State("wizard", "data"),
         prevent_initial_call=True,
     )
-    def submit_review(_clicks, session, flags, wizard):
+    def submit_review(_clicks, session, verdicts, wizard):
         if not _clicked():
             return (no_update,) * 8
-        body, alert, new_session, new_flags, review_id = submit(client, session, flags or [], time.time())
+        body, alert, new_session, new_verdicts, review_id = submit(client, session, verdicts or [], time.time())
         if alert:
             return no_update, alert, no_update, no_update, no_update, no_update, no_update, no_update
         # The review is over: empty the table, so the page no longer looks mid-review. A guided check moves on.
         body, guided = guided_submit(body, wizard, session["capture_id"], review_id)
-        return body, None, new_session, new_flags, [], [], "", guided
+        return body, None, new_session, new_verdicts, [], [], "", guided

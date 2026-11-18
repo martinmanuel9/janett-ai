@@ -5,30 +5,88 @@ from janett_ai.ui.pages import manual
 from tests.ui.test_callbacks import FakeClient, text_of
 
 
-def test_add_flag_needs_selection():
-    flags, message = manual.add_flag([], "UC1.1", [], "")
-    assert flags == []
+def test_add_verdict_needs_selection():
+    verdicts, message = manual.add_verdict([], "UC1.1", [], "pass", "")
+    assert verdicts == []
     assert message == "Select one or more packets first."
-    assert manual.add_flag([], "UC1.1", None, "")[1] == "Select one or more packets first."
+    assert manual.add_verdict([], "UC1.1", None, "pass", "")[1] == "Select one or more packets first."
 
 
-def test_add_flag_needs_requirement():
-    flags, message = manual.add_flag([], None, [1], "")
-    assert flags == []
+def test_add_verdict_needs_requirement():
+    verdicts, message = manual.add_verdict([], None, [1], "pass", "")
+    assert verdicts == []
     assert message == "Choose a requirement first."
 
 
-def test_add_flag_appends():
-    old = [{"requirement": "UC1.2", "packets": [9], "note": ""}]
-    flags, message = manual.add_flag(old, "UC1.1", [1, 2], "odd")
+def test_add_verdict_appends_a_pass_and_a_fail():
+    old = [{"requirement": "UC1.2", "packets": [9], "verdict": "pass", "reason": "", "field": None}]
+    verdicts, message = manual.add_verdict(old, "UC1.1", [1, 2], "fail", "  too long ", "length")
     assert message is None
-    assert flags == [*old, {"requirement": "UC1.1", "packets": [1, 2], "note": "odd"}]
+    assert verdicts == [
+        *old,
+        {"requirement": "UC1.1", "packets": [1, 2], "verdict": "fail", "reason": "too long", "field": "length"},
+    ]
     assert len(old) == 1
+    verdicts, message = manual.add_verdict([], "UC1.1", [3], "pass", None)
+    assert message is None and verdicts[0]["verdict"] == "pass" and verdicts[0]["reason"] == ""
 
 
-def test_remove_flag():
-    flags = [{"requirement": "a"}, {"requirement": "b"}]
-    assert manual.remove_flag(flags, 0) == [{"requirement": "b"}]
+def test_add_verdict_rejects_a_fail_without_a_reason():
+    for reason in ("", "   ", None):
+        verdicts, message = manual.add_verdict([], "UC1.1", [1], "fail", reason)
+        assert verdicts == [] and message == "Add a reason for the fail."
+
+
+def test_add_verdict_refuses_a_packet_that_has_a_verdict_for_the_requirement():
+    old = [{"requirement": "UC1.1", "packets": [1, 2], "verdict": "pass", "reason": "", "field": None}]
+    verdicts, message = manual.add_verdict(old, "UC1.1", [2, 3], "fail", "bad")
+    assert verdicts == old and "Packet 2 already marked for UC1.1" in message
+    # Another requirement takes its own verdict for the same packet.
+    assert manual.add_verdict(old, "UC1.2", [2], "fail", "bad")[1] is None
+
+
+def test_fail_is_disabled_until_the_reason_has_text():
+    assert manual.fail_disabled("  ") is True
+    assert manual.fail_disabled("") is True
+    assert manual.fail_disabled(None) is True
+    assert manual.fail_disabled(" odd ") is False
+
+
+def test_remove_verdict():
+    verdicts = [{"requirement": "a"}, {"requirement": "b"}]
+    assert manual.remove_verdict(verdicts, 0) == [{"requirement": "b"}]
+
+
+def test_verdict_column_values_follow_the_verdicts():
+    rows = [{"index": 1}, {"index": 2}, {"index": 3}]
+    verdicts = [
+        {"requirement": "UC1.1", "packets": [2], "verdict": "fail", "reason": "odd", "field": None},
+        {"requirement": "UC1.1", "packets": [3], "verdict": "pass", "reason": "", "field": None},
+        {"requirement": "UC1.2", "packets": [1], "verdict": "fail", "reason": "odd", "field": None},
+    ]
+    marked = manual.rows_with_verdicts(rows, verdicts, "UC1.1")
+    assert [r["verdict"] for r in marked] == ["", "Fail", "Pass"]
+    assert [r["verdict"] for r in manual.rows_with_verdicts(rows, verdicts[:1], "UC1.1")] == ["", "Fail", ""]
+    assert rows == [{"index": 1}, {"index": 2}, {"index": 3}]
+    assert manual.with_verdict_column([{"groupId": "header"}])[0]["headerName"] == "Verdict"
+
+
+def test_an_old_stored_flag_reads_as_a_fail():
+    old = [
+        {"requirement": "UC1.1", "packets": [4], "note": "odd"},
+        {"requirement": "UC1.1", "packets": [5], "note": ""},
+    ]
+    verdicts = manual.normalize_verdicts(old)
+    assert [(v["verdict"], v["reason"]) for v in verdicts] == [("fail", "odd"), ("fail", "No reason recorded")]
+    assert "Fail" in text_of(manual.verdicts_view(old)) and "odd" in text_of(manual.verdicts_view(old))
+    assert manual.normalize_verdicts(None) == [] and manual.normalize_verdicts(["junk"]) == []
+    assert manual.rows_with_verdicts([{"index": 4}], old, "UC1.1")[0]["verdict"] == "Fail"
+
+
+def test_field_options_list_the_requirements_fields():
+    reqs = [{"id": "UC1.1", "fields": ["pdu_type", "length"]}, {"id": "UC1.2"}]
+    assert manual.field_options(reqs, "UC1.1") == ["pdu_type", "length"]
+    assert manual.field_options(reqs, "UC1.2") == [] and manual.field_options(reqs, None) == []
 
 
 def test_score_view_explains_your_score():
@@ -46,12 +104,12 @@ def test_score_view_without_ground_truth():
 
 def test_submit_rounds_seconds():
     client = FakeClient(submit_review={"id": 1, "score": None})
-    flags = [{"requirement": "UC1.1", "packets": [1], "note": ""}]
-    body, alert, session, cleared, review_id = manual.submit(client, {"capture_id": 3, "start": 100.0}, flags, 142.2)
+    verdicts = [{"requirement": "UC1.1", "packets": [1], "verdict": "fail", "reason": "odd", "field": "length"}]
+    body, alert, session, cleared, review_id = manual.submit(client, {"capture_id": 3, "start": 100.0}, verdicts, 142.2)
     assert alert is None
     # A successful submit clears the session start time and the flags, and names the review for the wizard.
     assert session is None and cleared == [] and review_id == 1
-    assert client.calls == [("submit_review", (3, 42, flags))]
+    assert client.calls == [("submit_review", (3, 42, verdicts))]
     assert "no planted faults" in text_of(body) and manual.SUBMITTED in text_of(body)
 
 
@@ -101,13 +159,16 @@ def test_selected_packets_reads_the_grid_rows():
     assert manual.selection_text([{"index": 1}]) == "1 packet selected."
 
 
-def test_flags_show_as_chips():
-    flags = [{"requirement": "UC1.4", "packets": [3, 5], "note": "too long"}]
-    view = manual.flags_view(flags)
-    text = text_of(view)
-    assert "manual-flag" in text and "Packets 3, 5" in text and "too long" in text
-    assert '"type": "manual-remove", "index": 0' in text
-    assert manual.NO_FLAGS in text_of(manual.flags_view([]))
+def test_verdicts_show_as_chips():
+    verdicts = [
+        {"requirement": "UC1.4", "packets": [3, 5], "verdict": "fail", "reason": "too long", "field": "length"},
+        {"requirement": "UC1.4", "packets": [6], "verdict": "pass", "reason": "", "field": None},
+    ]
+    text = text_of(manual.verdicts_view(verdicts))
+    assert "Fail" in text and "Packets 3, 5" in text and "too long" in text and "Field length" in text
+    assert "Pass" in text and "Packet 6" in text
+    assert '"type": "manual-remove", "index": 1' in text
+    assert manual.NO_VERDICTS in text_of(manual.verdicts_view([]))
 
 
 def test_resume_review_reloads_the_packets_of_a_review_in_progress():
@@ -160,9 +221,26 @@ def test_start_review_refuses_a_use_case_of_the_other_protocol():
     assert client.calls == []
 
 
-def test_flag_as_shows_only_for_a_labeled_capture_and_wins():
-    assert manual.flag_as_view(4, [4]) == (manual._FLAG_AS_BOX, manual.no_update)
-    assert manual.flag_as_view(5, [4]) == (manual.HIDDEN, None)
-    assert manual.flag_as_view(None, [4]) == (manual.HIDDEN, None)
-    assert manual.flag_requirement("IP6.1", "IP6.3") == "IP6.3"
-    assert manual.flag_requirement("IP6.1", None) == "IP6.1"
+def test_mark_as_shows_only_for_a_labeled_capture_and_wins():
+    assert manual.verdict_as_view(4, [4]) == (manual._FLAG_AS_BOX, manual.no_update)
+    assert manual.verdict_as_view(5, [4]) == (manual.HIDDEN, None)
+    assert manual.verdict_as_view(None, [4]) == (manual.HIDDEN, None)
+    assert manual.verdict_requirement("IP6.1", "IP6.3") == "IP6.3"
+    assert manual.verdict_requirement("IP6.1", None) == "IP6.1"
+
+
+def test_score_view_shows_passes_on_clean_and_faulty_packets():
+    score = [
+        {
+            "requirement": "UC1.1",
+            "planted": 2,
+            "detected": 1,
+            "false_alarms": 0,
+            "precision": 1.0,
+            "recall": 0.5,
+            "passed_clean": 4,
+            "passed_faulty": 1,
+        }
+    ]
+    text = text_of(manual.score_view(score))
+    assert "Passes on clean packets" in text and "Passes on faulty packets" in text

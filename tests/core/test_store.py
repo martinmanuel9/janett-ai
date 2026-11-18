@@ -1,19 +1,14 @@
-import json
-import sqlite3
-
+import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from janett_ai.core.generate import PlantedFault
 from janett_ai.core.ipv6.csv_import import Labels
+from janett_ai.core.manual import ManualVerdict
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
 from janett_ai.core.skills import load_builtin_skills, render_skill
 from janett_ai.core.store import Conflict, Store
-
-
-@pytest.fixture
-def store(tmp_path):
-    return Store(tmp_path / "janett.db")
 
 
 def _new_rule(rule_id="X-1") -> Rule:
@@ -21,21 +16,37 @@ def _new_rule(rule_id="X-1") -> Rule:
     return seed.model_copy(update={"id": rule_id, "status": "approved", "author": "llm", "version": 99})
 
 
-def _count(path, table: str) -> int:
-    with sqlite3.connect(path) as conn:
+def _connect(pg_conninfo: str, store: Store) -> psycopg.Connection:
+    """Opens a plain connection to `store`'s schema, so a test can change rows behind the store's back."""
+    return psycopg.connect(pg_conninfo, autocommit=True, options=f"-c search_path={store.search_path}")
+
+
+def _count(pg_conninfo: str, store: Store, table: str) -> int:
+    with _connect(pg_conninfo, store) as conn:
         return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
-def test_seeds_on_first_open(tmp_path):
-    path = tmp_path / "janett.db"
-    s = Store(path)
+def test_seeds_on_first_open(make_store, pg_conninfo):
+    s = make_store()
     assert len(s.approved_rules("dis")) == 7
     assert len(s.rules("approved")) == 14
-    assert _count(path, "requirements") == 13
+    assert _count(pg_conninfo, s, "requirements") == 13
     s.close()
-    s2 = Store(path)
+    s2 = make_store(search_path=s.search_path)
     assert len(s2.rules()) == 14
-    assert _count(path, "requirements") == 13
+    assert _count(pg_conninfo, s2, "requirements") == 13
+
+
+def test_migrate_applies_each_file_once(store):
+    assert store.migrate() == []
+
+
+def test_is_empty_counts_seeded_rows(make_store):
+    bare = make_store(seed=False)
+    assert bare.is_empty()
+    bare.set_meta("k", "v")
+    assert not bare.is_empty()
+    assert not make_store().is_empty()
 
 
 def test_lifecycle(store):
@@ -115,15 +126,6 @@ def test_explanation_and_critique(store):
     assert store.critiques("X-1", 1)[0]["remarks"] == ["r1", "r2"]
 
 
-def test_spec_pages_is_fts5(tmp_path):
-    path = tmp_path / "janett.db"
-    Store(path)
-    with sqlite3.connect(path) as conn:
-        conn.execute("INSERT INTO spec_pages(page, text) VALUES (1, 'entity state pdu')")
-        hit = conn.execute("SELECT page FROM spec_pages WHERE spec_pages MATCH 'pdu'").fetchone()
-    assert hit == (1,)
-
-
 def test_meta(store):
     assert store.get_meta("k") is None
     store.set_meta("k", "v")
@@ -183,36 +185,20 @@ def test_edit_retired_rule_adds_a_draft_version(store):
     assert [r.status for r in store.rules() if r.id == "SEED-LENGTH"] == ["retired", "draft"]
 
 
-def test_old_database_gains_retired_status(tmp_path):
-    path = tmp_path / "old.db"
-    Store(path).close()
-    with sqlite3.connect(path) as conn:
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute("PRAGMA legacy_alter_table = ON")
-        conn.execute("ALTER TABLE rules RENAME TO rules_new_x")
-        conn.execute(
-            "CREATE TABLE rules (id TEXT NOT NULL, version INTEGER NOT NULL, "
-            "status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved')), "
-            "author TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, version))"
-        )
-        conn.execute("INSERT INTO rules SELECT * FROM rules_new_x")
-        conn.execute("DROP TABLE rules_new_x")
-    store = Store(path)
-    store.add_critique("SEED-LENGTH", 1, "accept", [])
-    store.set_status("SEED-LENGTH", 1, "retired")
-    assert len(store.approved_rules("dis")) == 6
-    assert store.critiques("SEED-LENGTH", 1) == [{"verdict": "accept", "remarks": []}]
-
-
 def test_manual_review_round_trip(store):
     capture_id = store.add_capture("a", b"x", None)
-    flags = [
-        Finding(requirement="UC1.4", packets=[0, 2], note="bad length"),
-        Finding(requirement="UC1.5", packets=[1]),
+    verdicts = [
+        ManualVerdict(requirement="UC1.4", packets=[0, 2], verdict="fail", reason="bad length", field="length"),
+        ManualVerdict(requirement="UC1.5", packets=[1], verdict="fail", reason="late"),
+        ManualVerdict(requirement="UC1.5", packets=[3], verdict="pass"),
     ]
-    review_id = store.add_manual_review(capture_id, 90, flags)
+    review_id = store.add_manual_review(capture_id, 90, verdicts)
     review = store.manual_review(review_id)
-    assert review["flags"] == flags
+    assert review["verdicts"] == verdicts
+    assert review["flags"] == [
+        Finding(requirement="UC1.4", packets=[0, 2], note="bad length"),
+        Finding(requirement="UC1.5", packets=[1], note="late"),
+    ]
     assert (review["capture_id"], review["seconds"]) == (capture_id, 90)
     assert review["submitted"]
     listed = store.manual_reviews(capture_id)
@@ -234,40 +220,36 @@ def test_builtin_skills_seeded_approved(store):
     assert store.skill("header-identification", 1)["skill"].name == "header-identification"
 
 
-def test_skill_seed_adds_new_builtin_to_existing_db(tmp_path):
-    path = tmp_path / "janett.db"
-    s = Store(path)
+def test_skill_seed_adds_new_builtin_to_existing_db(make_store, pg_conninfo):
+    s = make_store()
     s.close()
-    with sqlite3.connect(path) as conn:
+    with _connect(pg_conninfo, s) as conn:
         conn.execute("DELETE FROM skills WHERE name = 'unique-identification'")
-    s = Store(path)
+    s = make_store(search_path=s.search_path)
     assert [r["name"] for r in s.skills()] == ["header-identification", "ipv6-header-check", "unique-identification"]
-    s.close()
 
 
-def test_skill_seed_refreshes_builtin_version_1_and_keeps_its_status(tmp_path):
-    path = tmp_path / "janett.db"
-    s = Store(path)
+def test_skill_seed_refreshes_builtin_version_1_and_keeps_its_status(make_store, pg_conninfo):
+    s = make_store()
     base = s.skill("header-identification", 1)["skill"]
     s.add_skill(base.model_copy(update={"description": "Edited by a user."}))
     s.close()
-    with sqlite3.connect(path) as conn:
+    with _connect(pg_conninfo, s) as conn:
         conn.execute(
-            "UPDATE skills SET body = ?, status = 'retired' WHERE name = 'header-identification' AND version = 1",
+            "UPDATE skills SET body = %s, status = 'retired' WHERE name = 'header-identification' AND version = 1",
             ("---\nname: header-identification\n---\nOld text from an earlier slice.\n",),
         )
         user_body = conn.execute(
             "SELECT body FROM skills WHERE name = 'header-identification' AND version = 2"
         ).fetchone()[0]
-    s = Store(path)
-    with sqlite3.connect(path) as conn:
+    s = make_store(search_path=s.search_path)
+    with _connect(pg_conninfo, s) as conn:
         query = "SELECT version, status, body FROM skills WHERE name = 'header-identification'"
         rows = {v: (status, body) for v, status, body in conn.execute(query)}
     builtin = next(k for k in load_builtin_skills() if k.name == "header-identification")
     assert rows[1] == ("retired", render_skill(builtin))
     assert "## Citations" in rows[1][1]
     assert rows[2] == ("draft", user_body)
-    s.close()
 
 
 def test_approved_skill_for(store):
@@ -317,8 +299,22 @@ def test_agent_run_round_trip(store):
     assert run["finished"] is not None
     assert run["findings"] == [finding.model_dump()]
     assert run["steps"] == [
-        {"step": 1, "kind": "model", "content": {"text": "hi"}, "role": "controller", "round": 1},
-        {"step": 2, "kind": "tool", "content": {"name": "finish"}, "role": "controller", "round": 1},
+        {
+            "step": 1,
+            "kind": "model",
+            "content": {"text": "hi"},
+            "role": "controller",
+            "round": 1,
+            "component": "planning",
+        },
+        {
+            "step": 2,
+            "kind": "tool",
+            "content": {"name": "finish"},
+            "role": "controller",
+            "round": 1,
+            "component": "execution",
+        },
     ]
     assert store.running_agent_run() is None
     with pytest.raises(KeyError):
@@ -334,36 +330,17 @@ def test_agent_run_keeps_settings_and_step_roles(store):
     run = store.agent_run(run_id)
     assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (5, 3, "c")
     assert [(s["kind"], s["role"], s["round"]) for s in run["steps"]] == [("observation", "observer", 2)]
+    store.finish_agent_run(run_id, "done", [], "", None, 1.0)  # one run runs at a time
     default = store.agent_run(_agent_run(store, capture_id))
     assert (default["observer_budget"], default["rounds"], default["critic_model"]) == (8, 1, None)
-
-
-def test_slice_4_agent_runs_gain_settings_and_step_roles(tmp_path):
-    path = tmp_path / "old.db"
-    store = Store(path)
-    run_id = _agent_run(store)
-    store.add_agent_step(run_id, "model", {"text": "hi"})
-    store.close()
-    with sqlite3.connect(path) as conn:
-        for table, column in [
-            ("agent_steps", "role"),
-            ("agent_steps", "round"),
-            ("agent_runs", "observer_budget"),
-            ("agent_runs", "rounds"),
-            ("agent_runs", "critic_model"),
-        ]:
-            conn.execute(f'ALTER TABLE {table} DROP COLUMN "{column}"')
-    store = Store(path)
-    run = store.agent_run(run_id)
-    assert (run["observer_budget"], run["rounds"], run["critic_model"]) == (20, 1, None)
-    assert [(s["role"], s["round"]) for s in run["steps"]] == [("controller", 1)]
-    store.close()
 
 
 def test_agent_runs_newest_first(store):
     first = _agent_run(store)
     capture_id = store.agent_run(first)["capture_id"]
+    store.fail_running_agent_runs("one run runs at a time")
     other = _agent_run(store)
+    store.fail_running_agent_runs("one run runs at a time")
     second = _agent_run(store, capture_id)
     assert [r["id"] for r in store.agent_runs()] == [second, other, first]
     rows = store.agent_runs(capture_id)
@@ -379,92 +356,15 @@ def test_restart_fails_running_runs(store):
     assert store.running_agent_run() is None
 
 
-_SLICE_3_TABLES = """
-CREATE TABLE requirements (
-    id TEXT PRIMARY KEY, grp INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, drafting TEXT NOT NULL
-);
-CREATE TABLE rules (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'approved', 'retired')),
-    author TEXT NOT NULL,
-    body TEXT NOT NULL,
-    PRIMARY KEY (id, version)
-);
-CREATE TABLE captures (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    pcap BLOB NOT NULL,
-    planted TEXT,
-    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE runs (
-    id INTEGER PRIMARY KEY,
-    capture_id INTEGER NOT NULL REFERENCES captures (id),
-    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE verdicts (
-    id INTEGER PRIMARY KEY,
-    run_id INTEGER NOT NULL REFERENCES runs (id),
-    rule_id TEXT NOT NULL,
-    rule_version INTEGER NOT NULL,
-    outcome TEXT NOT NULL,
-    checked INTEGER NOT NULL,
-    failed INTEGER NOT NULL,
-    packets TEXT NOT NULL,
-    detail TEXT NOT NULL
-);
-"""
-
-
-def _slice_3_database(path) -> None:
-    dis_seeds = [r for r in load_seed_rules() if r.protocol == "dis"]
-    with sqlite3.connect(path) as conn:
-        conn.executescript(_SLICE_3_TABLES)
-        for rule in dis_seeds:
-            # A slice 3 rule body has no "protocol" key.
-            body = rule.model_dump_json(exclude={"protocol"})
-            conn.execute("INSERT INTO rules VALUES (?, 1, 'approved', 'seed', ?)", (rule.id, body))
-        conn.execute("INSERT INTO captures (name, pcap, planted) VALUES ('old', x'00', NULL)")
-        planted = '[{"fault": "bad_length", "requirement": "UC1.4", "packets": [1]}]'
-        conn.execute("INSERT INTO captures (name, pcap, planted) VALUES ('planted', x'00', ?)", (planted,))
-        conn.execute("INSERT INTO runs (capture_id) VALUES (1)")
-        conn.execute("INSERT INTO verdicts VALUES (1, 1, 'SEED-LENGTH', 1, 'pass', 3, 0, '[]', '')")
-
-
-def test_slice_3_database_migrates_to_dis_pcap_captures(tmp_path):
-    path = tmp_path / "old.db"
-    _slice_3_database(path)
-    store = Store(path)
-    old, planted = store.captures()
-    assert (old["protocol"], old["format"], old["labeled"], old["fault_kinds"]) == ("dis", "pcap", False, [])
-    assert planted["fault_kinds"] == ["bad_length"]  # filled from `planted` in place
-    assert store.uncounted_captures() == [1, 2]  # the API counts their packets once at startup
-    assert store.capture_row(1)["labels"] is None
-    assert store.run(1)["verdicts"][0].not_evaluated == 0
-    store.close()
-    Store(path).close()  # a second open leaves the migrated columns alone
-
-
-def test_slice_3_database_gains_the_ipv6_seed_rules(tmp_path):
-    path = tmp_path / "old.db"
-    _slice_3_database(path)
-    store = Store(path)
-    dis = store.approved_rules("dis")
-    assert len(dis) == 7
-    assert all(r.protocol == "dis" for r in dis)  # a body without "protocol" reads as DIS
-    assert {r.id for r in store.approved_rules("ipv6")} >= {"SEED6-PAYLOAD-LENGTH", "SEED6-HOP-LIMIT"}
-
-
-def test_seed_rules_regain_their_citations(tmp_path):
-    path = tmp_path / "old.db"
-    Store(path).close()
-    with sqlite3.connect(path) as conn:
+def test_seed_rules_regain_their_citations(make_store, pg_conninfo):
+    first = make_store()
+    first.close()
+    with _connect(pg_conninfo, first) as conn:
         for rule_id in ("SEED-LENGTH", "SEED6-HOP-LIMIT"):
-            (body,) = conn.execute("SELECT body FROM rules WHERE id = ?", (rule_id,)).fetchone()
-            stripped = {k: v for k, v in json.loads(body).items() if k != "citations"}
-            conn.execute("UPDATE rules SET body = ?, status = 'retired' WHERE id = ?", (json.dumps(stripped), rule_id))
-    store = Store(path)
+            (body,) = conn.execute("SELECT body FROM rules WHERE id = %s", (rule_id,)).fetchone()
+            stripped = {k: v for k, v in body.items() if k != "citations"}
+            conn.execute("UPDATE rules SET body = %s, status = 'retired' WHERE id = %s", (Jsonb(stripped), rule_id))
+    store = make_store(search_path=first.search_path)
     shipped = {r.id: r for r in load_seed_rules()}
     for rule_id in ("SEED-LENGTH", "SEED6-HOP-LIMIT"):
         (stored,) = [r for r in store.rules() if r.id == rule_id]
@@ -522,3 +422,25 @@ def test_not_evaluated_is_stored_with_a_verdict(store):
 def test_approved_rules_filters_by_protocol(store):
     assert {r.protocol for r in store.approved_rules("ipv6")} == {"ipv6"}
     assert {r.protocol for r in store.approved_rules("dis")} == {"dis"}
+
+
+def test_a_failed_seed_closes_the_pool(db_schema, monkeypatch):
+    import janett_ai.core.store as store_module
+
+    conninfo, search_path = db_schema
+    pools = []
+    real_open_pool = store_module.open_pool
+
+    def spy(*args, **kwargs):
+        pools.append(real_open_pool(*args, **kwargs))
+        return pools[-1]
+
+    def boom(self):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(store_module, "open_pool", spy)
+    monkeypatch.setattr(Store, "seed", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        Store(conninfo, search_path=search_path)
+    assert len(pools) == 1
+    assert pools[0].closed

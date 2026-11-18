@@ -7,23 +7,20 @@ from janett_ai.core.generate import hello_world
 from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.skills import load_builtin_skills
-from janett_ai.core.store import Store
 from janett_ai.testing import ScriptedChat, rule_template
 
 HELLO = [r.id for r in load_requirements("dis") if r.hello_world is not None]
 
 
 @pytest.mark.parametrize("requirement_id", HELLO)
-def test_scripted_chat_finds_each_hello_world_fault(tmp_path, requirement_id):
+def test_scripted_chat_finds_each_hello_world_fault(store, requirement_id):
     req = next(r for r in load_requirements() if r.id == requirement_id)
     skill = next(s for s in load_builtin_skills() if requirement_id in s.covers)
     _, pcap, planted = hello_world(requirement_id)
     records, non_dis = capture_records(read_pcap(pcap))
-    store = Store(tmp_path / "t.db")
     ctx = AgentContext(store=store, capture_id=1, records=records, non_dis=non_dis, requirement=req, skill=skill)
     steps = []
     result = run_agent(ScriptedChat(delay_s=0), ctx, lambda kind, content: steps.append((kind, content)))
-    store.close()
     assert result.status == "done", result
     (finding,) = result.findings
     assert set(planted[0].packets) <= set(finding.packets)
@@ -85,3 +82,23 @@ def test_scripted_dis_run_cites_an_indexed_passage(ctx):
     assert tools[1]["arguments"]["citations"][0]["chunk_id"] == "p1#1"
     (finding,) = result.findings
     assert finding.status == "confirmed"
+
+
+def test_scripted_chat_answers_the_expectation_turn(ctx):
+    from janett_ai.core.agent.roles import RunSettings, run_roles
+    from janett_ai.testing import EXPECTATION
+    from tests.agent_turns import index_invented_spec
+
+    index_invented_spec(ctx.store)
+    steps = []
+    result = run_roles(
+        ScriptedChat(delay_s=0),
+        None,
+        ctx,
+        RunSettings(observer_budget=1),
+        record=lambda kind, content, role, round: steps.append((kind, content)),
+    )
+    assert result.status == "done" and result.findings
+    (expectation,) = [c for k, c in steps if k == "expectation"]
+    assert expectation["text"] == f"{EXPECTATION} See [p1#1]."
+    assert "component_error" not in [k for k, _ in steps]

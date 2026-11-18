@@ -2,17 +2,19 @@
 
 The `/new` page hosts the first three steps: **Capture**, **Requirement (use case)**, and **Mode**. **Capture** asks for the
 protocol first, DIS or IPv6, and the captures and requirements that follow are that protocol's. The later steps open the
-existing pages in guided mode: **Run** opens Manual review, AI analysis, or both in turn; **Review** stays on the
+existing pages in guided mode: **Run** opens Manual review, AI Enabler, or both in turn; **Review** stays on the
 agent run; and **Compare** opens Compare. A banner in the shell shows the wizard's progress on those pages, with
 **Back** and **Next step**.
 
 The state machine and the banner live in `janett_ai.ui.wizard`.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui import narrate
-from janett_ai.ui.client import ApiClient
+from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.common import (
     BUTTON,
     BUTTON_PRIMARY,
@@ -26,6 +28,7 @@ from janett_ai.ui.common import (
     query_int,
 )
 from janett_ai.ui.pages.ai_views import empty_note
+from janett_ai.ui.pages.knowledge_views import related_strip
 from janett_ai.ui.wizard import (
     HIDDEN,
     MODES,
@@ -337,6 +340,9 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
                 )
             ]
         )
+        # Filled after the page renders, so a slow or failing API leaves the card as it was. The standard
+        # requirements are DIS requirements, so an IPv6 card has no related section.
+        related = [html.Span(id={"type": "new-related", "req": r["id"]})] if protocol_of(r) == "dis" else []
         cards.append(
             html.Button(
                 [
@@ -347,6 +353,7 @@ def _usecase_panel(requirements: list[dict], skills: list[dict]) -> html.Section
                     html.Span(r["text"], className="text-sm text-muted"),
                     skill_line,
                     *badge,
+                    *related,
                 ],
                 id={"type": "new-usecase", "req": r["id"]},
                 n_clicks=0,
@@ -514,6 +521,7 @@ def layout(
                 ],
                 className=f"{CARD} p-5",
             ),
+            dcc.Interval(id="new-related-load", interval=100, max_intervals=1),
             dcc.Store(id="new-state", data=state),
             dcc.Store(id="new-data", data=data),
         ],
@@ -615,7 +623,32 @@ def view(state: dict, data: dict, outputs: dict) -> dict:
 # Wiring
 
 
+RELATED_COUNT = 5
+
+
+def related_for(client: ApiClient, requirement_ids: list[str]) -> list[list]:
+    """Builds each requirement card's related-requirements strip. A card whose lookup fails shows nothing."""
+
+    def one(requirement_id: str) -> list:
+        try:
+            return related_strip(client.related_requirements(requirement_id, RELATED_COUNT))
+        except ApiError:
+            return []
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(one, requirement_ids))
+
+
 def register(app, client: ApiClient) -> None:
+    @app.callback(
+        Output({"type": "new-related", "req": ALL}, "children"),
+        Input("new-related-load", "n_intervals"),
+        prevent_initial_call=True,
+    )
+    def new_related(_ticks):
+        """Fills the cards' related standard requirements once, after the page has rendered."""
+        return related_for(client, [o["id"]["req"] for o in ctx.outputs_list])
+
     # The stepper is both an input (a click on a done step) and an output (the current step), so the callback
     # that reads its clicks also sets it; a separate render callback would make a circular dependency.
     @app.callback(

@@ -114,8 +114,8 @@ class ApiClient:
         """Returns one spec page or RFC section as `{corpus, page, label, text}`, for the citation panel."""
         return self._request("GET", f"/spec/{corpus}/pages/{quote(str(page), safe='')}").json()
 
-    def submit_review(self, capture_id: int, seconds: int, flags: list[dict]) -> dict:
-        body = {"seconds": seconds, "flags": flags}
+    def submit_review(self, capture_id: int, seconds: int, verdicts: list[dict]) -> dict:
+        body = {"seconds": seconds, "verdicts": verdicts}
         return self._request("POST", f"/captures/{capture_id}/manual-reviews", json=body).json()
 
     def manual_review(self, review_id: int) -> dict:
@@ -137,7 +137,6 @@ class ApiClient:
         model: str,
         think: bool,
         observer_budget: int = 8,
-        rounds: int = 1,
         critic: str = "auto",
     ) -> dict:
         """Starts an agent run. `critic` is "auto", "none", or a model ID."""
@@ -147,7 +146,6 @@ class ApiClient:
             "model": model,
             "think": think,
             "observer_budget": observer_budget,
-            "rounds": rounds,
             "critic": critic,
         }
         return self._request("POST", "/agent-runs", json=body).json()
@@ -180,3 +178,22 @@ class ApiClient:
     def skill_action(self, action: str, name: str, version: int) -> dict:
         """Moves a skill version along its lifecycle. `action` is `review`, `approve`, or `retire`."""
         return self._request("POST", f"/skills/{name}/{version}/{action}").json()
+
+    def standard_requirements(
+        self, q: str = "", level: str | None = None, status: str | None = None, limit: int = 50, offset: int = 0
+    ) -> dict:
+        """Returns `{total, ranked, rows}`. With `q`, `ranked` is true and `total` is a lower bound over the best matches."""
+        params = {"q": q, "limit": limit, "offset": offset}
+        if level:
+            params["level"] = level
+        if status:
+            params["status"] = status
+        return self._request("GET", "/standard-requirements", params=params).json()
+
+    def related_requirements(self, requirement_id: str, k: int = 5) -> list[dict]:
+        """Returns the standard requirements nearest to one of Janett's requirements, closest first."""
+        return self._request("GET", f"/requirements/{quote(requirement_id, safe='')}/related", params={"k": k}).json()
+
+    def passages(self, corpus: str, q: str = "", k: int = 10) -> list[dict]:
+        """Returns up to `k` passages of the corpus, "dis" or "ipv6", that match `q`."""
+        return self._request("GET", "/passages", params={"corpus": corpus, "q": q, "k": k}).json()

@@ -1,6 +1,6 @@
 """Browser fixtures: the API and the Dash dev server in threads, and a Chromium page that fails on any error.
 
-The servers run once per session over a temporary database, with the scripted demo model. Each test gets a fresh
+The servers run once per session over a temporary Postgres schema, with the scripted demo model. Each test gets a fresh
 browser context, so the wizard's session storage starts empty.
 """
 
@@ -14,15 +14,18 @@ import httpx
 import pytest
 import uvicorn
 from playwright.sync_api import expect
+from psycopg.conninfo import make_conninfo
 from werkzeug.serving import make_server
 
 from janett_ai.api.app import create_app
 from janett_ai.core.chunks import index_chunks
-from janett_ai.core.embeddings import HashEmbedder, embed_corpus
+from janett_ai.core.db import conninfo_from_env
+from janett_ai.core.embeddings import HashEmbedder, embed_pending
 from janett_ai.core.provider import FakeProvider
 from janett_ai.core.store import Store
 from janett_ai.ui.app import create_dash
 from janett_ai.ui.client import ApiClient
+from tests.conftest import _create_schema, _drop_schema
 
 API_KEY = "e2e-secret"
 # Invented text that stands in for the licensed DIS standard, so scripted DIS runs have a passage to cite.
@@ -61,13 +64,27 @@ def _wait_until_up(url: str, headers: dict | None = None) -> None:
 
 
 @pytest.fixture(scope="session")
-def api_url(tmp_path_factory):
+def e2e_store(pg_conninfo):
+    """The store behind the e2e API, over a temporary schema, so a test can seed it. It has no standard requirements."""
     os.environ["JANETT_SCRIPTED_MODEL"] = "1"
-    store = Store(tmp_path_factory.mktemp("e2e") / "janett.db")
+    schema = _create_schema(pg_conninfo)
+    # The API reads its database from the environment, as the deployed service does.
+    os.environ["JANETT_DATABASE_URL"] = make_conninfo(pg_conninfo, options=f"-c search_path={schema},extensions")
+    store = Store(conninfo_from_env())
+    yield store
+    store.close()
+    _drop_schema(pg_conninfo, schema)
+    os.environ.pop("JANETT_DATABASE_URL", None)
+    os.environ.pop("JANETT_SCRIPTED_MODEL", None)
+
+
+@pytest.fixture(scope="session")
+def api_url(e2e_store):
+    store = e2e_store
     store.replace_spec_pages([(1, INVENTED_DIS_PAGE)], "dis")
     index_chunks(store, "dis")
     embedder = HashEmbedder()
-    embed_corpus(store, embedder, "dis")
+    embed_pending(store, embedder, "dis")
     app = create_app(store, FakeProvider([]), API_KEY, set(), embedder=embedder)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -78,8 +95,6 @@ def api_url(tmp_path_factory):
     yield url
     server.should_exit = True
     thread.join(10)
-    store.close()
-    os.environ.pop("JANETT_SCRIPTED_MODEL", None)
 
 
 @pytest.fixture(scope="session")

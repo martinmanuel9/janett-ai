@@ -126,8 +126,15 @@ def index_chunks(store: "Store", corpus: str) -> int:
 
 
 def keyword_chunks(store: "Store", query: str, corpus: str, k: int) -> list[Chunk]:
-    """Returns up to `k` passages of `corpus` that match any word of `query`, best match first."""
+    """Returns up to `k` passages of `corpus` that match `query`, best match first.
+
+    Passages that contain the query verbatim, such as an exact section number or requirement ID, come first.
+    Then come passages that match any word of the query.
+    """
     words = re.findall(r"[A-Za-z0-9]+", query)
     if not words:
         return []
-    return store.search_chunks_fts(" OR ".join(f'"{w}"' for w in words), k, corpus)
+    exact = store.chunks_containing(query.strip(), k, corpus)
+    seen = {c.chunk_id for c in exact}
+    fuzzy = store.search_chunks_fts(" OR ".join(f'"{w}"' for w in words), k, corpus)
+    return [*exact, *(c for c in fuzzy if c.chunk_id not in seen)][:k]

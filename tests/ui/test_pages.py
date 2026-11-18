@@ -1,17 +1,19 @@
-"""The app shell, the page registry, and the AI analysis page."""
+"""The app shell, the page registry, and the AI Enabler page."""
 
 import json
 
 import dash
+import httpx
+from dash import html
 
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import app as ui
 from janett_ai.ui import common, narrate, shell
 from janett_ai.ui import wizard as wz
-from janett_ai.ui.client import ApiError
+from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.pages import ai, ai_views
 from janett_ai.ui.pages import new_check as nc
-from tests.agent_turns import happy_turns
+from tests.agent_turns import expect, happy_turns
 from tests.api.test_app import _generate, _start_agent, _wait_agent, make  # noqa: F401
 from tests.ui.test_callbacks import FakeClient, text_of
 
@@ -37,15 +39,72 @@ def _paths():
 def test_pages_registered():
     ui.create_dash(FakeClient())
     paths = _paths()
-    for path in ("/", "/new", "/ai", "/runs/<run_id>", "/captures", "/manual", "/compare", "/skills", "/rules"):
+    for path in (
+        "/",
+        "/new",
+        "/ai",
+        "/runs/<run_id>",
+        "/captures",
+        "/manual",
+        "/compare",
+        "/policies",
+        "/knowledge",
+    ):
         assert path in paths, path
     assert paths["/"]["name"] == "Home"
-    assert paths["/ai"]["name"] == "AI analysis"
+    assert paths["/ai"]["name"] == "AI Enabler"
 
 
 def test_sidebar_order():
-    labels = [label for label, _ in shell.NAV]
-    assert labels == ["Home", "New check", "Captures", "Manual review", "AI analysis", "Compare", "Skills", "Rules"]
+    assert shell.NAV_GROUPS == [
+        ("JANETT Module", [("Home", "/"), ("New check", "/new"), ("Captures", "/captures"),
+                           ("Manual review", "/manual"), ("Compare", "/compare")]),
+        ("AI Enabler", [("AI Enabler", "/ai"), ("RAG Knowledge", "/knowledge"), ("Policies", "/policies")]),
+    ]  # fmt: skip
+    assert [label for label, _ in shell.NAV] == [
+        "Home", "New check", "Captures", "Manual review", "Compare", "AI Enabler", "RAG Knowledge", "Policies",
+    ]  # fmt: skip
+
+
+def test_sidebar_renders_both_headings_in_order():
+    text = text_of(shell._sidebar())
+    assert 0 <= text.index("JANETT Module") < text.index("Home") < text.index("AI Enabler")
+    assert text.index("Compare") < text.index("AI Enabler") < text.index("RAG Knowledge") < text.index("Policies")
+    assert "Skills" not in text and "Rules" not in text
+
+
+def test_old_skills_and_rules_urls_redirect_to_policies():
+    client = ui.create_dash(FakeClient()).server.test_client()
+    moved = client.get("/skills?skill=x")
+    assert moved.status_code == 302 and moved.headers["Location"] == "/policies?tab=skills&skill=x"
+    assert client.get("/rules").headers["Location"] == "/policies?tab=rules"
+    assert client.get("/rules?protocol=ipv6").headers["Location"] == "/policies?tab=rules&protocol=ipv6"
+    assert client.get("/policies?tab=rules").status_code == 200
+
+
+def test_policies_page_shows_one_tab_at_a_time():
+    from janett_ai.ui.pages import policies
+
+    client = FakeClient(requirements=[UC14], rules=[SEED_LENGTH], skills=[])
+    skills_tab = text_of(policies.layout(client))
+    assert "skills-text" in skills_tab and "rules-body" not in skills_tab
+    rules_tab = text_of(policies.layout(client, tab="rules"))
+    assert "rules-body" in rules_tab and "skills-text" not in rules_tab
+
+
+def test_no_ui_copy_says_ai_analysis():
+    import pathlib
+
+    root = pathlib.Path(ui.__file__).parent
+    hits = [str(p) for p in root.rglob("*.py") if "AI analysis" in p.read_text()]
+    assert hits == []
+
+
+def test_run_page_uses_the_diagram_names():
+    text = text_of(ai_views.run_view(ai_views.run_state(_run(), [REQUIREMENT])))
+    assert "Planning, Policies, and Execution" in text
+    assert "Monitoring, RAG Knowledge, and Behavioral Analysis Unit (BAU)" in text
+    assert "AI analysis" not in text
 
 
 def test_page_of_maps_paths():
@@ -74,8 +133,8 @@ def test_empty_page_before_any_run():
         captures=[], requirements=[REQUIREMENT], models=[{"id": "m", "label": "M", "default": True}], agent_runs=[]
     )
     page = ai.layout(client)
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert canvas.active == "capture" and canvas.done == []
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.active is None and canvas.done == [] and canvas.counts == {}
     (timeline,) = _find(page, "StepTimeline")
     assert timeline.steps == []
     assert ai_views.NO_RUN_YET in text_of(page)
@@ -104,7 +163,7 @@ def _run(**over):
 def test_done_run_without_proposals_shows_a_note_not_an_error():
     state = ai_views.run_state(_run(), [REQUIREMENT])
     assert state["active"] is None
-    assert state["done"] == ["capture", "skill", "controller"]
+    assert state["done"] == []
     assert ai_views.NO_PROPOSALS in text_of(state["canvas_note"])
     assert "The agent reported no findings." in text_of(state["findings"])
     assert narrate.NO_GROUND_TRUTH in text_of(state["scores"])
@@ -121,20 +180,59 @@ def test_scores_only_for_a_done_run():
     assert "The agent found 1 of the 2 planted faults." in text_of(done["scores"])
 
 
-def test_failed_run_keeps_the_agent_active_and_says_why():
-    state = ai_views.run_state(_run(status="failed", error="Ollama is down"), [REQUIREMENT])
-    assert state["active"] == "controller" and not state["running"]
+def test_failed_run_marks_the_component_and_says_why():
+    steps = [
+        {
+            "step": 1,
+            "kind": "component_start",
+            "role": "controller",
+            "round": 1,
+            "component": "rag",
+            "content": {"component": "rag"},
+        },
+    ]
+    state = ai_views.run_state(_run(status="failed", error="Ollama is down", steps=steps), [REQUIREMENT])
+    assert state["active"] is None and not state["running"]
     assert "Ollama is down" in text_of(state["status"])
+    assert "Ollama is down" in text_of(state["canvas_note"])
 
 
-def test_stage_card_shows_the_actor():
-    text = text_of(ai_views.stage_card("verdicts"))
-    assert "Code decides" in text and narrate.STAGE_DETAILS["verdicts"]["what"] in text
-    assert ai_views.PICK_STAGE in text_of(ai_views.stage_card(None))
+def _component_step(n, kind, component, content):
+    return {"step": n, "kind": kind, "role": "controller", "round": 1, "component": component, "content": content}
+
+
+FILTER_STEPS = [
+    _component_step(1, "evidence", "rag", {"items": [{"id": "p1"}]}),
+    _component_step(2, "model", "planning", {"tool_calls": []}),
+    _component_step(3, "tool", "rag", {"name": "search_spec", "arguments": {"query": "x"}, "result": {}}),
+]
+
+
+def test_selecting_a_component_filters_the_timeline():
+    run = _run(steps=FILTER_STEPS)
+    every = ai_views.run_state(run, [REQUIREMENT])
+    assert len(every["steps"]) == 4
+    rag = ai_views.run_state(run, [REQUIREMENT], component="rag")
+    assert [s["key"] for s in rag["steps"]] == ["4:round-1", "4:1", "4:3"]
+    assert "RAG Knowledge" in text_of(rag["timeline_empty"])
+    none = ai_views.run_state(run, [REQUIREMENT], component="execution")
+    assert none["steps"] == [] and "Execution" in text_of(none["timeline_empty"])
+
+
+def test_show_run_filters_by_the_selected_component():
+    app = ui.create_dash(_page_client(agent_runs=[], agent_run=_run(steps=FILTER_STEPS)))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "show_run"]
+    assert {"id": "ai-canvas", "property": "selected"} in app.callback_map[key]["inputs"]
+    show_run = app.callback_map[key]["callback"].__wrapped__
+    out = show_run(4, 0, 0, None, 0, "rag", [REQUIREMENT], None)
+    assert [s["key"] for s in out[0]] == ["4:round-1", "4:1", "4:3"]
+    # Selecting the component again clears `selected`, which shows every step.
+    out = show_run(4, 0, 0, None, 0, None, [REQUIREMENT], None)
+    assert len(out[0]) == 4
 
 
 def test_ai_page_renders_real_payload(make):  # noqa: F811
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "done", run
@@ -145,8 +243,10 @@ def test_ai_page_renders_real_payload(make):  # noqa: F811
     # Each round adds a header and, when the controller decided, a decision card.
     assert len(timeline.steps) > len(controller)
     assert timeline.steps[0]["headline"] == "Round 1"
-    (canvas,) = _find(body, "WorkflowCanvas")
-    assert canvas.active == "approval"
+    (canvas,) = _find(body, "ArchitectureCanvas")
+    assert canvas.active is None
+    assert {"monitoring", "rag", "planning", "policies", "execution"} <= set(canvas.done)
+    assert canvas.counts["planning"] == "1 draft" and canvas.counts["execution"].endswith(("trial run", "trial runs"))
     cards = [c for c in _find(body, "Div") if getattr(c, "className", "") and "why-card" in c.className]
     assert len(cards) == 6
     text = text_of(body)
@@ -478,11 +578,10 @@ def test_home_lists_recent_captures_runs_and_skills():
     assert [c for c in client.calls if c[0] == "agent_run"] == [("agent_run", (12,))]
     # Skills show their newest version, and link to the Skills page.
     assert "header-identification" in text and "v2" in text and "Draft" in text
-    assert any(getattr(c, "href", None) == "/skills" for c in _find(page, "BentoCard"))
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert canvas.nodes == narrate.WORKFLOW_NODES
-    for label in ("AI proposes", "Code decides", "You approve"):
-        assert label in text
+    assert any(getattr(c, "href", None) == "/policies?tab=skills" for c in _find(page, "BentoCard"))
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.active is None and canvas.done == [] and canvas.counts == {}
+    assert not _find(page, "WorkflowCanvas")
     (new_check,) = [b for b in _find(page, "ShimmerButton") if b.id == "home-new"]
     assert "New check" in text_of(new_check)
 
@@ -797,11 +896,11 @@ def test_guided_pages_preselect_the_capture_and_use_case():
     client = FakeClient(captures=[{"id": 9, "name": "hello"}], requirements=[UC14])
     page = manual.page_layout(client, capture="9", usecase="UC1.4")
     values = {d.id: d.value for d in _find(page, "Dropdown")}
-    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9, "manual-flag-as": None}
+    assert values == {"manual-requirement": "UC1.4", "manual-capture": 9, "manual-flag-as": None, "manual-field": None}
     assert UC14["text"] in text_of(page)
     # An unknown choice is ignored rather than shown as a bad value.
     values = {d.id: d.value for d in _find(manual.page_layout(client, capture="77", usecase="UC9"), "Dropdown")}
-    assert values == {"manual-requirement": None, "manual-capture": None, "manual-flag-as": None}
+    assert values == {"manual-requirement": None, "manual-capture": None, "manual-flag-as": None, "manual-field": None}
     (picker,) = [
         d
         for d in _find(compare.layout([{"label": "9: hello", "value": 9}], 9), "Dropdown")
@@ -823,7 +922,7 @@ def test_shell_keeps_the_wizard_in_a_session_store_and_wires_the_banner():
     assert [s.id for s in _find(root, "Stepper")] == ["wizard-stepper"]
     app = ui.create_dash(FakeClient())
     writers = [k for k in app.callback_map if "wizard.data" in k]
-    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI analysis's Run agent, replay,
+    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI Enabler's Run agent, replay,
     # and run outcome.
     assert len(writers) == 7
 
@@ -867,7 +966,7 @@ def test_home_skill_rows_link_to_skills_and_show_full_names():
     from janett_ai.ui.pages import home
 
     page = home.layout(_home_client())
-    rows = [c for c in _find(page, "Link") if c.href == "/skills"]
+    rows = [c for c in _find(page, "Link") if c.href == "/policies?tab=skills"]
     assert len(rows) == 1 and "header-identification" in text_of(rows[0])
     assert "truncate" not in text_of(rows[0])
 
@@ -1300,7 +1399,7 @@ def test_observer_lane_cards():
     text = text_of(lane)
     assert "Disputes" in text and "Agrees" in text
     assert "Rule says fail" in text
-    assert "Critic" in text and "Challenges" in text and "Quote the spec." in text
+    assert "Policy check" in text and "Challenges" in text and "Quote the spec." in text
     assert "Revised answer" in text and "First look." in text
     assert "the model's words" in text.lower()
     # Packet chips open the inspector; citation chips use the page's citation panel.
@@ -1379,33 +1478,24 @@ def test_score_tiles_show_inconclusive():
     assert "Inconclusive" in text and "3 packets" in text
 
 
-def test_canvas_has_controller_and_observer_nodes():
+def test_run_page_draws_the_architecture():
     page = ai.layout(_page_client(agent_runs=[]))
-    (canvas,) = _find(page, "WorkflowCanvas")
-    assert [n["id"] for n in canvas.nodes] == [
-        "capture",
-        "skill",
-        "controller",
-        "rules",
-        "observer",
-        "approval",
-        "verdicts",
-        "compare",
-    ]
+    (canvas,) = _find(page, "ArchitectureCanvas")
+    assert canvas.id == "ai-canvas"
+    assert not _find(page, "WorkflowCanvas")
     assert "ai-observer" in text_of(page)
-    for node in ("controller", "observer"):
-        assert ai_views.stage_card(node).children[0].children[0].children == narrate.STAGE_DETAILS[node]["title"]
 
 
 def test_run_form_has_settings_with_defaults():
     page = ai.layout(_page_client(agent_runs=[]))
     fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
-    budget, rounds = fields["agent-observer-budget"], fields["agent-rounds"]
+    budget = fields["agent-observer-budget"]
     assert (budget.type, budget.min, budget.max, budget.value) == ("number", 0, 50, 8)
-    assert (rounds.type, rounds.min, rounds.max, rounds.value) == ("number", 1, 3, 1)
-    assert "jn-number" in budget.className and "jn-number" in rounds.className
+    assert "jn-number" in budget.className
+    assert "agent-rounds" not in fields  # rounds are automatic (D49)
     hints = {c.children for c in _find(page, "P")}
-    assert {"Packets the observer reviews, 0–50", "Times the controller can revise, 1–3"} <= hints
+    assert "Packets the observer reviews, 0–50" in hints
+    assert not any("revise" in str(h) for h in hints)
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "auto"
     assert [o["label"] for o in critic.options][:2] == ["Automatic", "None"]
@@ -1416,26 +1506,25 @@ def test_run_form_shows_the_settings_of_the_run_it_opens():
     run = _run(observer_budget=5, rounds=3, critic_model=None, steps=[])
     page = ai.layout(_page_client(agent_run=run, agent_runs=[]), run_id="4")
     fields = {c.id: c for c in _find(page, "Input") if str(c.id).startswith("agent-")}
-    assert (fields["agent-observer-budget"].value, fields["agent-rounds"].value) == (5, 3)
+    assert fields["agent-observer-budget"].value == 5
     (critic,) = [c for c in _find(page, "Dropdown") if c.id == "agent-critic"]
     assert critic.value == "none"
 
 
 def test_run_form_sends_settings():
     client = FakeClient(start_agent={"id": 9})
-    assert agent_start(client, observer_budget=7, rounds=2, critic="none") == (9, None)
-    assert client.calls == [
-        ("start_agent", (3, "UC1.4", "m", False), {"observer_budget": 7, "rounds": 2, "critic": "none"})
-    ]
+    assert agent_start(client, observer_budget=7, critic="none") == (9, None)
+    assert client.calls == [("start_agent", (3, "UC1.4", "m", False), {"observer_budget": 7, "critic": "none"})]
     client = FakeClient(start_agent={"id": 9})
-    agent_start(client, observer_budget=None, rounds=99, critic=None)
-    assert client.calls[0][2] == {"observer_budget": 8, "rounds": 3, "critic": "auto"}
-    agent_start(client, observer_budget=-4, rounds=0, critic="m")
-    assert client.calls[1][2] == {"observer_budget": 0, "rounds": 1, "critic": "m"}
+    agent_start(client, observer_budget=None, critic=None)
+    assert client.calls[0][2] == {"observer_budget": 8, "critic": "auto"}
+    agent_start(client, observer_budget=-4, critic="m")
+    assert client.calls[1][2] == {"observer_budget": 0, "critic": "m"}
     app = ui.create_dash(_page_client(agent_runs=[]))
     (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "run_agent"]
     states = {i["id"] for i in app.callback_map[key]["state"]}
-    assert {"agent-observer-budget", "agent-rounds", "agent-critic"} <= states
+    assert {"agent-observer-budget", "agent-critic"} <= states
+    assert "agent-rounds" not in states
 
 
 def agent_start(client, **settings):
@@ -1461,3 +1550,224 @@ def test_disputed_count_ignores_observations_of_another_rule_version():
     assert ai_views.disputed_packets(finding, [old]) == 0
     assert ai_views.disputed_packets(finding, [old, _observation(packet=7, rule_version=2)]) == 1
     assert "Disputed on" not in text_of(ai_views.findings_view(_run(findings=[finding], observations=[old]), 0))
+
+
+# RAG Knowledge
+
+KNOWLEDGE_ROWS = [
+    {
+        "requirement_id": "R-1",
+        "revision": 1,
+        "level": "shall",
+        "status": "approved",
+        "context": None,
+        "text": "An invented unit keeps one tag.",
+        "pdu_types": [1, 2],
+        "fields": ["tag", "size"],
+        "not_checkable": False,
+    },
+    {
+        "requirement_id": "R-2",
+        "revision": 1,
+        "level": "may",
+        "status": "draft",
+        "context": None,
+        "text": "An invented unit may carry a note.",
+        "pdu_types": [],
+        "fields": [],
+        "not_checkable": False,
+    },
+]
+
+
+def _knowledge_client(**over):
+    base = {"standard_requirements": {"total": 2, "ranked": False, "rows": KNOWLEDGE_ROWS}}
+    return FakeClient(**{**base, **over})
+
+
+def test_knowledge_layout_has_both_tabs():
+    from janett_ai.ui.pages import knowledge
+
+    page = knowledge.layout(_knowledge_client())
+    text = text_of(page)
+    assert "RAG Knowledge" in text and "Standard passages" in text and "Standard requirements" in text
+    assert [link.href for link in _find(page, "Link")] == ["/knowledge?tab=passages", "/knowledge?tab=requirements"]
+    assert [d.id for d in _find(page, "Dropdown")] == ["knowledge-corpus", "knowledge-level", "knowledge-status"]
+    assert knowledge.active_tab("nonsense") == "passages"
+
+
+def test_knowledge_requirements_tab_fills_the_grid_from_the_client():
+    from janett_ai.ui.pages import knowledge
+
+    client = _knowledge_client()
+    page = knowledge.layout(client, tab="requirements")
+    assert client.calls == [("standard_requirements", (), {"limit": 50})]
+    (grid,) = _find(page, "AgGrid")
+    assert [c["headerName"] for c in grid.columnDefs] == [
+        "ID",
+        "Revision",
+        "Level",
+        "Status",
+        "PDU types",
+        "Fields",
+        "Text",
+    ]
+    assert grid.rowData[0]["requirement_id"] == "R-1" and grid.rowData[0]["pdu_types"] == "1, 2"
+    assert grid.rowData[0]["text"] == "An invented unit keeps one tag."
+    dropdowns = {d.id: d for d in _find(page, "Dropdown")}
+    assert dropdowns["knowledge-level"].options == ["shall", "should", "may"]
+    assert dropdowns["knowledge-status"].options == ["approved", "draft"]
+    (label,) = [x for x in _find(page, "Span") if getattr(x, "id", None) == "knowledge-range"]
+    assert label.children == "Showing 1\u20132 of 2"
+
+
+def test_knowledge_requirements_tab_explains_an_empty_store():
+    from janett_ai.ui.pages import knowledge, knowledge_views
+
+    page = knowledge.layout(
+        _knowledge_client(standard_requirements={"total": 0, "ranked": False, "rows": []}), tab="requirements"
+    )
+    assert knowledge_views.NO_STANDARD_REQUIREMENTS in text_of(page)
+    assert "No standard requirements yet. Run `scripts/import-standard-requirements.sh` on the host" in text_of(page)
+    (empty,) = [d for d in _find(page, "Div") if getattr(d, "id", None) == "knowledge-empty"]
+    assert "No standard requirements yet." in text_of(empty)
+
+
+def test_knowledge_ranked_range_says_best_matches():
+    from janett_ai.ui.pages import knowledge_views as kv
+
+    assert kv.range_label(0, 50, 140, True) == "Showing 1\u201350 of the best matches"
+    assert kv.range_label(50, 50, 200, False) == "Showing 51\u2013100 of 200"
+    assert kv.range_label(0, 0, 0, True) == kv.NO_MATCHES
+    assert kv.page_buttons(0, 50, 140) == (True, False)
+    assert kv.page_buttons(100, 40, 140) == (False, True)
+
+
+def test_knowledge_search_passes_filters_and_pages():
+    from janett_ai.ui.pages import knowledge
+
+    client = _knowledge_client()
+    found, alert = knowledge.search_requirements(client, " tag ", "shall", None, 50)
+    assert alert is None and found["total"] == 2
+    assert client.calls == [
+        ("standard_requirements", (), {"q": "tag", "level": "shall", "status": None, "limit": 50, "offset": 50})
+    ]
+    _, alert = knowledge.search_requirements(
+        _knowledge_client(standard_requirements=ApiError(0, "could not reach the API")), "", None, None, 0
+    )
+    assert "could not reach the API" in text_of(alert)
+
+
+def test_knowledge_passage_cards():
+    from janett_ai.ui.pages import knowledge_views as kv
+
+    cards = kv.passage_cards([{"chunk_id": 1, "page": 12, "text": "An invented passage."}], "tag")
+    assert "Page 12" in text_of(cards) and "An invented passage." in text_of(cards)
+    assert kv.ENTER_QUERY in text_of(kv.passage_cards([], " "))
+    assert kv.NO_PASSAGES in text_of(kv.passage_cards([], "tag"))
+
+
+RELATED = [
+    {"requirement_id": f"R-{i}", "revision": 1, "level": "shall", "text": f"Invented sentence {i}."}
+    for i in range(1, 6)
+]
+
+
+def test_new_check_cards_render_five_related_ids_with_hover_text():
+    page = nc.layout(_new_client(), step="usecase")
+    placeholders = [
+        s.id["req"]
+        for s in _find(page, "Span")
+        if isinstance(getattr(s, "id", None), dict) and s.id["type"] == "new-related"
+    ]
+    assert placeholders == ["UC1.1", "UC1.4", "UC2.3"]
+    client = _new_client(related_requirements=RELATED)
+    strips = nc.related_for(client, ["UC1.1"])
+    text = text_of(html.Div(strips[0]))
+    assert "Related standard requirements" in text
+    for i in range(1, 6):
+        assert f"R-{i}" in text and f"Invented sentence {i}." in text
+    assert text.count("shall") == 5
+    assert client.calls == [("related_requirements", ("UC1.1", 5))]
+
+
+def test_new_check_ipv6_cards_have_no_related_section():
+    ipv6 = {
+        "id": "IP6.2",
+        "title": "Hop limit",
+        "text": "Invented text.",
+        "protocol": "ipv6",
+        "hello_world": "x",
+        "drafting": "now",
+    }
+    page = nc.layout(_new_client(requirements=[*WIZARD_REQUIREMENTS, ipv6]), step="usecase")
+    cards = [b.id["req"] for b in _find(page, "Button") if isinstance(b.id, dict) and b.id.get("type") == "new-usecase"]
+    placeholders = [
+        s.id["req"]
+        for s in _find(page, "Span")
+        if isinstance(getattr(s, "id", None), dict) and s.id["type"] == "new-related"
+    ]
+    assert "IP6.2" in cards and placeholders == ["UC1.1", "UC1.4", "UC2.3"]
+
+
+def test_new_check_related_failure_leaves_only_that_card_empty():
+    def handler(request):
+        if "UC1.4" in request.url.path:
+            return httpx.Response(500, json={"detail": "boom"})
+        return httpx.Response(200, json=RELATED[:1])
+
+    client = ApiClient("http://api", "k", transport=httpx.MockTransport(handler))
+    strips = nc.related_for(client, ["UC1.1", "UC1.4"])
+    assert strips[1] == [] and "R-1" in text_of(html.Div(strips[0]))
+
+
+def test_knowledge_a_new_search_or_filter_resets_paging():
+    from janett_ai.ui.pages.knowledge import PAGE_SIZE, next_offset
+
+    for trigger in ("knowledge-q", "knowledge-level", "knowledge-status"):
+        assert next_offset(trigger, True, 2 * PAGE_SIZE) == 0
+    assert next_offset("knowledge-next", True, PAGE_SIZE) == 2 * PAGE_SIZE
+    assert next_offset("knowledge-prev", True, PAGE_SIZE) == 0
+    assert next_offset("knowledge-prev", True, 0) == 0
+    assert next_offset("knowledge-next", False, 0) is None
+
+
+def test_knowledge_status_dropdown_offers_every_status_whatever_the_first_page_holds():
+    from janett_ai.ui.pages import knowledge
+
+    one = {"total": 1, "ranked": False, "rows": KNOWLEDGE_ROWS[:1]}
+    page = knowledge.layout(_knowledge_client(standard_requirements=one), tab="requirements")
+    (status,) = [d for d in _find(page, "Dropdown") if d.id == "knowledge-status"]
+    assert status.options == ["approved", "draft"]
+
+
+def test_running_canvas_note_says_the_round_and_the_dispute():
+    steps = [
+        _component_step(1, "model", "planning", {"tool_calls": []}),
+        {
+            "step": 2,
+            "kind": "round",
+            "role": "controller",
+            "round": 2,
+            "component": "planning",
+            "content": {"action": "revise_rule", "disputes": [{"packet": 7}]},
+        },
+    ]
+    note = text_of(ai_views.run_state(_run(status="running", steps=steps), [REQUIREMENT])["canvas_note"])
+    assert "Round 2 of up to 3: BAU disputed packet 7." in note and "The run is in Planning." in note
+
+
+def test_selecting_a_component_shows_its_details_card():
+    page = ai.layout(_page_client(agent_runs=[]))
+    (hint,) = [d for d in _find(page, "Div") if getattr(d, "id", None) == "ai-component"]
+    assert ai_views.PICK_COMPONENT in text_of(hint)
+    app = ui.create_dash(_page_client(agent_runs=[]))
+    (key,) = [k for k, v in app.callback_map.items() if getattr(v.get("callback"), "__name__", "") == "show_component"]
+    assert key == "ai-component.children"
+    show = app.callback_map[key]["callback"].__wrapped__
+    card = text_of(show("rag"))
+    detail = narrate.COMPONENT_DETAILS["rag"]
+    assert "RAG Knowledge" in card and "Code decides" in card and detail["what"] in card and detail["outputs"] in card
+    # Clearing the selection takes the card away and brings back the hint.
+    cleared = text_of(show(None))
+    assert ai_views.PICK_COMPONENT in cleared and detail["what"] not in cleared

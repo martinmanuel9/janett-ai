@@ -397,3 +397,27 @@ def test_compare_cells_mention_inconclusive_only_above_zero():
     assert any("2 packets" in t and "inconclusive" in t for t in _titles(table))
     titled = [c for c in _walk(table) if getattr(c, "title", None)]
     assert all(getattr(c, "tabIndex", None) == 0 for c in titled)
+
+
+def test_manual_cell_shows_your_reason_for_each_failed_packet():
+    manual = {**SIDE, "seconds": 140, "review_id": 3, "manual_reason": {"12": "wrong length", "3": "bad PDU"}}
+    table = compare_views.comparison_table(_data(_row(manual=manual)))
+    text = text_of(table)
+    assert text.count("Your reason:") == 2
+    assert text.index("bad PDU") < text.index("wrong length")
+    assert "Your reason:" not in text_of(compare_views.comparison_table(_data()))
+
+
+def test_manual_cell_shows_the_agents_reason_beside_yours():
+    manual = {**SIDE, "seconds": 140, "review_id": 3, "manual_reason": {"12": "wrong length", "3": "bad PDU"}}
+    ai = {**SIDE, "seconds": 9, "run_id": 5, "model": "fake:m", "agent_reason": {"12": "invented agent text"}}
+    text = text_of(compare_views.comparison_table(_data(_row(manual=manual, ai=ai))))
+    assert text.count("Agent's reason:") == 1
+    assert text.index("wrong length") < text.index("invented agent text")
+
+
+def test_manual_cell_explains_its_pass_counts():
+    manual = {**SIDE, "seconds": 140, "review_id": 3, "passed_clean": 4, "passed_faulty": 1}
+    text = text_of(compare_views.comparison_table(_data(_row(manual=manual))))
+    assert "You passed 4 clean packets and 1 faulty packet." in text
+    assert "You passed" not in text_of(compare_views.comparison_table(_data()))

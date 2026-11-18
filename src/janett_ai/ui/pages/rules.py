@@ -134,13 +134,18 @@ def layout(client: ApiClient, **_query) -> html.Div:
     requirements, req_alert = _guarded(client.requirements)
     rules, rules_alert = _guarded(client.rules)
     alerts = [a for a in (req_alert, rules_alert) if a is not None]
-    body = rules_view(requirements or [], rules or []) if not alerts else html.Div()
+    # The same defaults as the filter controls below, so the first paint matches what the callback renders next.
+    body = (
+        rules_view(requirements or [], rules or [], rules_views.ALL, rules_views.CURRENT, "", rules_views.ALL)
+        if not alerts
+        else html.Div()
+    )
     return html.Div(
         [
             *alerts,
             html.Div(
                 [
-                    html.H1("Rules", className="text-2xl font-semibold tracking-tight text-fg"),
+                    html.H2("Rules", className="text-xl font-semibold tracking-tight text-fg"),
                     html.P(
                         "The rules that decide verdicts, in plain language and grouped by requirement."
                         " Code runs only the approved ones.",

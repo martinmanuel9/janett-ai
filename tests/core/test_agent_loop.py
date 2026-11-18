@@ -2,11 +2,22 @@ import json
 
 import httpx
 
-from janett_ai.core.agent.loop import MAX_STEPS, TIME_LIMIT_S, AgentResult, run_agent, system_prompt
+from janett_ai.core.agent.loop import (
+    MAX_STEPS,
+    RELATED_LIMIT,
+    START_MESSAGE,
+    TIME_LIMIT_S,
+    AgentResult,
+    first_message,
+    run_agent,
+    system_prompt,
+)
+from janett_ai.core.embeddings import HashEmbedder, embed_pending
 from janett_ai.core.provider import ChatTurn, FakeChatProvider, ProviderError
 from janett_ai.core.records import FIELDS
+from janett_ai.core.standard import StandardRequirement
 from janett_ai.llm import OllamaChat
-from tests.agent_turns import call, finish, happy_turns
+from tests.agent_turns import DRAFT, call, finish, happy_turns
 
 
 def run(ctx, turns, **kwargs):
@@ -26,7 +37,18 @@ def test_happy_path(ctx, planted):
     assert result.status == "done"
     assert result.error is None
     assert result.findings[0].packets == planted[0].packets
-    assert [k for k, _ in steps] == ["model", "tool", "model", "tool", "model", "tool"]
+    assert [k for k, _ in steps] == [
+        "model",
+        "tool",
+        "policy_check",
+        "model",
+        "component_start",
+        "tool",
+        "component_end",
+        "model",
+        "tool",
+    ]
+    assert steps[4][1] == steps[6][1] == {"component": "execution"}
 
 
 def test_unknown_tool_goes_back_to_model(ctx):
@@ -154,3 +176,61 @@ def test_unparsable_ollama_tool_call_is_retried(ctx):
 
 def _ollama_finish():
     return {"function": {"name": "finish", "arguments": {"findings": [], "summary": "clean"}}}
+
+
+def test_brief_without_vectors_is_the_plain_start_message(ctx):
+    assert first_message(ctx) == START_MESSAGE
+
+
+def test_brief_lists_related_capped(ctx):
+    ctx.embedder = HashEmbedder()
+    filler = " ".join(["invented length header words"] * 30)
+    ctx.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i}", revision=1, text=f"{filler} sentence {i}.", level="shall", status="approved"
+            )
+            for i in range(8)
+        ]
+    )
+    embed_pending(ctx.store, ctx.embedder, "standard")
+    message = first_message(ctx)
+    head, section = message.split("\n\n", 1)
+    assert head == START_MESSAGE
+    assert section.startswith("Related standard requirements")
+    assert len(section) <= RELATED_LIMIT
+    assert section.count("(revision 1), shall:") <= 5
+    assert "S-" in section
+
+
+def test_brief_lists_five_related_when_short(ctx):
+    ctx.embedder = HashEmbedder()
+    ctx.store.upsert_standard_requirements(
+        [
+            StandardRequirement(requirement_id=f"S-{i}", revision=1, text=f"Short {i}.", level="may", status="approved")
+            for i in range(8)
+        ]
+    )
+    embed_pending(ctx.store, ctx.embedder, "standard")
+    section = first_message(ctx).split("\n\n", 1)[1]
+    assert section.count("(revision 1), may:") == 5
+
+
+def test_brief_of_an_ipv6_run_has_no_related_section(ctx6):
+    ctx6.embedder = HashEmbedder()
+    ctx6.store.upsert_standard_requirements(
+        [StandardRequirement(requirement_id="S-1", revision=1, text="Short.", level="may", status="approved")]
+    )
+    embed_pending(ctx6.store, ctx6.embedder, "standard")
+    assert first_message(ctx6) == START_MESSAGE
+
+
+def test_policy_check_recorded_after_propose_rule(ctx):
+    bad = {**DRAFT, "cites": ["UC1.2"]}
+    _, steps, _ = run(ctx, [call("propose_rule", {"rule": bad}), *happy_turns()])
+    checks = [c for k, c in steps if k == "policy_check"]
+    assert [c["passed"] for c in checks] == [False, True]
+    assert checks[0]["rule_id"] is None and 'set cites to ["UC1.4"]' in checks[0]["problems"][0]
+    assert checks[1] == {"rule_id": "AI-uc14-len", "passed": True, "problems": []}
+    kinds = [k for k, _ in steps]
+    assert kinds[kinds.index("tool") + 1] == "policy_check"

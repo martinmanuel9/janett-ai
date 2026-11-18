@@ -18,23 +18,33 @@ from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
 
 from janett_ai import llm
 from janett_ai.core.agent.loop import AgentResult
-from janett_ai.core.agent.roles import RunSettings, run_roles
-from janett_ai.core.agent.tools import AgentContext
+from janett_ai.core.agent.roles import MAX_ROUNDS, RunSettings, run_roles
+from janett_ai.core.agent.tools import AgentContext, effective_tools
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
-from janett_ai.core.embeddings import Embedder, embed_corpus
+from janett_ai.core.embeddings import Embedder, EmbeddingWorker
 from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
 from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
 from janett_ai.core.ipv6.packets import ipv6_records
+from janett_ai.core.manual import ManualVerdict, merge_flags
 from janett_ai.core.provider import ChatProvider, Provider, ProviderError
 from janett_ai.core.records import Protocol, capture_records, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
 from janett_ai.core.rules.evaluate import evaluate
 from janett_ai.core.rules.model import Rule, RuleDraft
-from janett_ai.core.score import LABELS_REQUIREMENT, Finding, RequirementScore, score, score_findings, score_labels
+from janett_ai.core.score import (
+    LABELS_REQUIREMENT,
+    Finding,
+    RequirementScore,
+    score,
+    score_findings,
+    score_labels,
+    score_manual,
+)
+from janett_ai.core.search import related_standard, search_passages, search_standard
 from janett_ai.core.sections import packet_sections
 from janett_ai.core.skills import parse_skill
 from janett_ai.core.spec import index_pdf, index_rfcs, search, spec_indexed
@@ -68,23 +78,31 @@ class SkillRequest(BaseModel):
 
 
 class AgentRunRequest(BaseModel):
-    """`critic` is `auto` for the default critic of `model`, `none` for no critic, or a model ID."""
+    """`critic` is `auto` for the default critic of `model`, `none` for no critic, or a model ID.
+
+    `rounds` is ignored: rounds are automatic, up to `MAX_ROUNDS` (D49). Older clients may still send it.
+    """
 
     capture_id: int
     requirement_id: str
     model: str
     think: bool = False
     observer_budget: int = Field(8, ge=0, le=50)
-    rounds: int = Field(1, ge=1, le=3)
+    rounds: int | None = None
     critic: str = "auto"
 
 
 class ManualReviewRequest(BaseModel):
+    """A manual review: `verdicts`, or the older `flags`, which the server stores as fails."""
+
     seconds: int = Field(ge=0)
-    flags: list[Finding]
+    verdicts: list[ManualVerdict] = []
+    flags: list[Finding] = []
 
 
 SCORE_FIELDS = ("planted", "detected", "false_alarms", "precision", "recall", "inconclusive")
+# Only a manual review passes packets, so only Compare's manual side carries these.
+PASS_FIELDS = ("passed_clean", "passed_faulty")
 PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 
 
@@ -148,21 +166,15 @@ def create_app(
     lists the model IDs that agent runs accept. At most one agent run is
     running at a time; runs left running by an earlier process are marked failed.
 
-    When `embedder` is set, a background thread embeds the passages of each corpus once it is chunked, so search can
-    match meaning. Without an embedder, or when it fails, search uses keywords only.
+    When `embedder` is set, an `EmbeddingWorker` embeds the passages of each corpus once it is chunked, so search can
+    match meaning, and `POST /embeddings/refresh` wakes it. Without an embedder, or when it fails, search uses keywords only.
     """
     indexing = threading.Event()  # set while the background index runs
     agent_lock = threading.Lock()  # makes the running check and the insert of a new run atomic
     stop_events: dict[int, threading.Event] = {}  # one per running agent run
     store.fail_running_agent_runs("interrupted by a restart")
 
-    def embed_in_background(corpus: str) -> None:
-        if embedder is None or not store.vectors_available:
-            return
-        try:
-            embed_corpus(store, embedder, corpus)
-        except Exception:  # noqa: BLE001 - a down embedder must not stop the app
-            _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
+    worker = EmbeddingWorker(store, embedder) if embedder is not None and store.vectors_available else None
 
     def index_spec(path: Path) -> None:
         try:
@@ -171,7 +183,8 @@ def create_app(
             _log.exception("could not index %s; running without the spec", path)
         finally:
             indexing.clear()
-        embed_in_background("dis")
+        if worker is not None:
+            worker.wake()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -179,12 +192,16 @@ def create_app(
             index_rfcs(store)  # two small text files; idempotent by sha256
         except Exception:  # noqa: BLE001 - a bad index must not stop the app
             _log.exception("could not index the IPv6 RFCs; running without them")
-        if embedder is not None:
-            threading.Thread(target=embed_in_background, args=("ipv6",), name="embed-ipv6", daemon=True).start()
         if spec_pdf is not None:
             indexing.set()
             threading.Thread(target=index_spec, args=(spec_pdf,), name="spec-index", daemon=True).start()
-        yield
+        if worker is not None:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
 
     def require_key(x_api_key: str | None = Header(default=None)) -> None:
         if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), api_key.encode()):
@@ -355,9 +372,23 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        """Reports liveness, whether the spec PDF is indexed, and the LLM in use."""
+        """Reports liveness, whether the spec PDF is indexed, the LLM in use, and each corpus's embedding state.
+
+        A corpus is `indexing`, `embedding`, `ready`, or `failed`. Without an embedder, `ready` means chunked.
+        """
         indexed = not indexing.is_set() and spec_indexed(store)
-        return {"ok": True, "spec_indexed": indexed, "llm": provider.name}
+        if worker is not None:
+            corpora = worker.status()
+        else:
+            corpora = {c: "ready" if store.chunk_count(c) else "indexing" for c in store.embedding_corpora()}
+        return {"ok": True, "status": "ok", "spec_indexed": indexed, "llm": provider.name, "corpora": corpora}
+
+    @app.post("/embeddings/refresh", status_code=202)
+    def refresh_embeddings() -> dict:
+        """Wakes the embedding worker to embed new or changed passages now. Returns at once."""
+        if worker is not None:
+            worker.wake()
+        return {"status": "accepted"}
 
     @app.get("/requirements")
     def list_requirements(protocol: Protocol | None = None) -> list[dict]:
@@ -374,6 +405,43 @@ def create_app(
             }
             for r in requirements.values()
             if protocol is None or r.protocol == protocol
+        ]
+
+    @app.get("/standard-requirements")
+    def list_standard_requirements(
+        q: str = "",
+        level: Literal["shall", "should", "may"] | None = None,
+        status: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
+        """Lists the imported standard requirements as `{total, rows}`.
+
+        Without `q`, rows come ordered by `requirement_id` and `total` is exact (`ranked` is false). With it, the best
+        matches come first, by words and meaning, `total` is the length of the fused ranking, and `ranked` is true.
+        `level` and `status` filter either way. `limit` and `offset` page the result.
+        """
+        if not q.strip():
+            total, rows = store.standard_requirements(level=level, status=status, limit=limit, offset=offset)
+            return {"total": total, "rows": rows, "ranked": False}
+        depth = offset + limit
+        found = search_standard(store, embedder, q, level=level, status=status, k=2 * depth, candidates=depth)
+        return {"total": len(found), "rows": found[offset : offset + limit], "ranked": True}
+
+    @app.get("/requirements/{req_id}/related")
+    def related_requirements(req_id: str, k: Annotated[int, Query(ge=1, le=20)] = 5) -> list[dict]:
+        """Returns the `k` standard requirements nearest to the requirement, closest first. Empty without vectors."""
+        req = next((r for r in load_requirements("ipv6") if r.id == req_id), None) or requirement(req_id)
+        return related_standard(store, embedder, req, k)
+
+    @app.get("/passages")
+    def search_corpus(
+        corpus: Literal["dis", "ipv6"], q: str = "", k: Annotated[int, Query(ge=1, le=50)] = 10
+    ) -> list[dict]:
+        """Returns up to `k` passages of the corpus that match `q`, each with `chunk_id`, `page`, and `text`."""
+        return [
+            {"chunk_id": c.chunk_id, "page": c.page, "text": c.text}
+            for c in search_passages(store, embedder, q, corpus, k)
         ]
 
     @app.post("/captures")
@@ -492,9 +560,10 @@ def create_app(
         }
 
     def review_view(review: dict) -> dict:
-        scored = findings_score(get_info(review["capture_id"]), review["flags"])
+        scored = score_manual(review["verdicts"], get_info(review["capture_id"]))
         return {
             **review,
+            "verdicts": [v.model_dump() for v in review["verdicts"]],
             "flags": [f.model_dump() for f in review["flags"]],
             "score": None if scored is None else [s.model_dump() for s in scored],
         }
@@ -503,24 +572,43 @@ def create_app(
     def create_manual_review(capture_id: int, body: ManualReviewRequest) -> dict:
         """Stores a manual review; returns it with a `score`, or null without planted faults.
 
-        Returns 422 for a flag that names an unknown requirement, a requirement of another
-        protocol than the capture's, or a packet index that isn't a record of the capture. A manual
-        flag is always confirmed, so a flag with another `status` or with a `reason` gets a 422 too.
+        The body holds `verdicts`. The older `flags` are still accepted and stored as fails, with the note
+        as the reason, or "No reason recorded" when the note is empty.
+
+        Returns 422 for a verdict that names an unknown requirement, a requirement of another
+        protocol than the capture's, a packet index that isn't a record of the capture, or a field
+        that the requirement doesn't list. It also returns 422 when one packet gets two verdicts for
+        one requirement. A manual flag is always confirmed, so a flag with another `status` or with a
+        `reason` gets a 422 too.
         """
         capture = get_capture(capture_id)
         protocol = PROTOCOL_NAMES[capture["protocol"]]
         indexes = {r["index"] for r in records_of(capture)[0]}
+        verdicts = list(body.verdicts)
         for flag in body.flags:
             if flag.status != "confirmed" or flag.reason:
                 raise HTTPException(422, "A manual flag is always confirmed; leave out status and reason.")
-            if flag.requirement not in requirements:
-                raise HTTPException(422, f"no requirement {flag.requirement}")
-            if requirements[flag.requirement].protocol != capture["protocol"]:
-                raise HTTPException(422, f"{flag.requirement} isn't {_article(protocol)} {protocol} requirement")
-            unknown = [p for p in flag.packets if p not in indexes]
+        merged = merge_flags((f.requirement, f.packets, f.note) for f in body.flags)
+        verdicts += [
+            ManualVerdict(requirement=requirement, packets=[packet], verdict="fail", reason=reason)
+            for (requirement, packet), reason in merged.items()
+        ]
+        seen: set[tuple[str, int]] = set()
+        for v in verdicts:
+            if v.requirement not in requirements:
+                raise HTTPException(422, f"no requirement {v.requirement}")
+            if requirements[v.requirement].protocol != capture["protocol"]:
+                raise HTTPException(422, f"{v.requirement} isn't {_article(protocol)} {protocol} requirement")
+            if v.field is not None and v.field not in requirements[v.requirement].fields:
+                raise HTTPException(422, f"{v.requirement} has no field {v.field}")
+            unknown = [p for p in v.packets if p not in indexes]
             if unknown:
                 raise HTTPException(422, f"no {protocol} packet with index {unknown[0]} in capture {capture_id}")
-        return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, body.flags)))
+            for p in v.packets:
+                if (v.requirement, p) in seen:
+                    raise HTTPException(422, f"packet {p} has two verdicts for {v.requirement}")
+                seen.add((v.requirement, p))
+        return review_view(store.manual_review(store.add_manual_review(capture_id, body.seconds, verdicts)))
 
     @app.get("/captures/{capture_id}/manual-reviews")
     def list_manual_reviews(capture_id: int) -> list[dict]:
@@ -530,7 +618,10 @@ def create_app(
 
     @app.get("/manual-reviews/{review_id}")
     def read_manual_review(review_id: int) -> dict:
-        """Returns a manual review with its flags and a `score`, or null without planted faults."""
+        """Returns a manual review with its `verdicts`, its `flags` (the fails, for older clients), and a `score`.
+
+        The score is null without planted faults.
+        """
         try:
             review = store.manual_review(review_id)
         except KeyError:
@@ -542,33 +633,59 @@ def create_app(
         """Compares manual review, AI agent, and approved rules, per requirement.
 
         Each side is null when it has not run. Its score fields are null when the capture has no ground truth.
+        The manual side adds the pass counts, `passed_clean` and `passed_faulty`, and `manual_reason`, your reason for
+        each packet you failed. The AI side adds `agent_reason`, the agent's reason for each packet it flagged.
         A labeled capture has one row, `IP6.*`, that scores each side's flagged packets across every IPv6 requirement.
         Other captures have one row per drafted requirement of the capture's protocol.
         """
         info = get_info(capture_id)
         has_truth = info["planted"] is not None or info["labels"] is not None
 
-        def side(rows: list[dict] | None, requirement_id: str, **extra) -> dict:
+        def side(rows: list[dict] | None, requirement_id: str, fields=SCORE_FIELDS, **extra) -> dict:
             row = next((r for r in rows or [] if r["requirement"] == requirement_id), None)
             if not has_truth:
-                counts = dict.fromkeys(SCORE_FIELDS)
+                counts = dict.fromkeys(fields)
             elif row is None:
-                counts = {
-                    "planted": 0,
-                    "detected": 0,
-                    "false_alarms": 0,
-                    "precision": None,
-                    "recall": None,
-                    "inconclusive": 0,
-                }
+                counts = {k: None if k in ("precision", "recall") else 0 for k in fields}
             else:
-                counts = {k: row[k] for k in SCORE_FIELDS}
+                counts = {k: row[k] for k in fields}
             return {**counts, **extra}
 
+        def manual_reasons(requirement_id: str) -> dict[str, str]:
+            """Maps each failed packet to the reviewer's reason. A labeled row spans every requirement."""
+            reasons: dict[str, list[str]] = {}
+            for v in manual_verdicts:
+                if v.verdict == "fail" and (info["labels"] is not None or v.requirement == requirement_id):
+                    for p in v.packets:
+                        reasons.setdefault(str(p), []).append(v.reason)
+            return {p: "; ".join(dict.fromkeys(r)) for p, r in reasons.items()}
+
+        def agent_reasons(runs: list[dict], requirement_id: str) -> dict[str, str]:
+            """Maps each packet the agent flagged to its reason: the observer's latest explanation for the packet,
+            or else the finding's note. A labeled row spans every requirement."""
+            reasons: dict[str, list[str]] = {}
+            for run in runs:
+                explained: dict[int, str] = {}
+                for step in store.agent_run(run["id"])["steps"]:
+                    obs = step["content"]
+                    if step["kind"] == "observation" and str(obs.get("explanation") or "").strip():
+                        explained[obs["packet"]] = obs["explanation"]
+                for f in run["findings"] or []:
+                    finding = Finding.model_validate(f)
+                    if info["labels"] is None and finding.requirement != requirement_id:
+                        continue
+                    for p in finding.packets:
+                        reason = explained.get(p) or finding.note
+                        if reason.strip():
+                            reasons.setdefault(str(p), []).append(reason)
+            return {p: "; ".join(dict.fromkeys(r)) for p, r in reasons.items()}
+
         reviews = store.manual_reviews(capture_id)
+        manual_verdicts: list[ManualVerdict] = []
         manual_rows = None
         if reviews:
-            scored = findings_score(info, store.manual_review(reviews[0]["id"])["flags"])
+            manual_verdicts = store.manual_review(reviews[0]["id"])["verdicts"]
+            scored = score_manual(manual_verdicts, info)
             manual_rows = [s.model_dump() for s in scored or []]
         capture_runs = [r for r in store.runs() if r["capture_id"] == capture_id]
         rules_view = run_view(store.run(capture_runs[0]["id"])) if capture_runs else None
@@ -603,6 +720,7 @@ def create_app(
                     else ai_runs[0]["seconds"],
                     run_id=ai_runs[0]["id"],
                     model=ai_runs[0]["model"],
+                    agent_reason=agent_reasons(ai_runs, target_id),
                 )
             rows.append(
                 {
@@ -610,7 +728,14 @@ def create_app(
                     "title": title,
                     "manual": None
                     if manual_rows is None
-                    else side(manual_rows, target_id, seconds=reviews[0]["seconds"], review_id=reviews[0]["id"]),
+                    else side(
+                        manual_rows,
+                        target_id,
+                        SCORE_FIELDS + PASS_FIELDS,
+                        seconds=reviews[0]["seconds"],
+                        review_id=reviews[0]["id"],
+                        manual_reason=manual_reasons(target_id),
+                    ),
                     "ai": ai,
                     "rules": None
                     if rules_view is None
@@ -699,7 +824,7 @@ def create_app(
             critic = None if critic_model is None else chat_provider(critic_model)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        settings = RunSettings(observer_budget=body.observer_budget, rounds=body.rounds)
+        settings = RunSettings(observer_budget=body.observer_budget)
         records, non_dis = records_of(capture)
         ctx = AgentContext(
             store=store,
@@ -715,17 +840,21 @@ def create_app(
             running = store.running_agent_run()
             if running is not None:
                 raise HTTPException(409, f"Agent run {running} is still running.")
-            run_id = store.add_agent_run(
-                body.capture_id,
-                req.id,
-                skill.name,
-                skill_version,
-                body.model,
-                body.think,
-                observer_budget=body.observer_budget,
-                rounds=body.rounds,
-                critic_model=critic_model,
-            )
+            try:
+                run_id = store.add_agent_run(
+                    body.capture_id,
+                    req.id,
+                    skill.name,
+                    skill_version,
+                    body.model,
+                    body.think,
+                    observer_budget=body.observer_budget,
+                    rounds=MAX_ROUNDS,
+                    critic_model=critic_model,
+                    tools=effective_tools(skill, ctx.protocol),
+                )
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from exc
             stop_events[run_id] = threading.Event()
         try:
             threading.Thread(
@@ -760,7 +889,7 @@ def create_app(
 
         `score` holds only the row for the run's requirement. `proposed` lists the rules that the run's `propose_rule` calls stored, with their current status and `resolved_citations`.
         `observations` holds the latest observation for each round, packet, and rule, and `decisions` the controller's
-        decisions in order. The run's settings are `observer_budget`, `rounds`, and `critic_model`.
+        decisions in order. The run's settings are `observer_budget`, `rounds` (the most rounds the run may take), and `critic_model`.
         """
         run = get_agent_run(run_id)
         info = get_info(run["capture_id"])

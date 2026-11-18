@@ -83,7 +83,7 @@ def layout(client: ApiClient, **_query) -> html.Div:
             *([alert] if alert is not no_update else []),
             html.Div(
                 [
-                    html.H1("Skills", className="text-2xl font-semibold tracking-tight text-fg"),
+                    html.H2("Skills", className="text-xl font-semibold tracking-tight text-fg"),
                     html.P(
                         "The reviewed instruction sheets that brief the agent. " + COVERAGE_NOTE,
                         className="mt-1 max-w-2xl text-sm text-muted",

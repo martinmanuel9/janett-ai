@@ -13,7 +13,6 @@ from janett_ai.core.records import capture_records
 from janett_ai.core.requirements import load_requirements
 from janett_ai.core.score import score_findings
 from janett_ai.core.skills import load_builtin_skills
-from janett_ai.core.store import Store
 from janett_ai.llm import OllamaChat
 
 HOST = os.environ.get("JANETT_OLLAMA_HOST", "http://localhost:11434")
@@ -38,18 +37,14 @@ def ornith():
         pytest.skip(f"Ollama at {HOST} doesn't list {MODEL}")
 
 
-def test_agent_finishes_on_ornith_9b(tmp_path, ornith):
+def test_agent_finishes_on_ornith_9b(store, ornith):
     skill = next(s for s in load_builtin_skills() if s.name == "header-identification")
     req = next(r for r in load_requirements() if r.id == "UC1.4")
     pcap, planted = generate(Scenario(faults=["bad_length"]))
     records, non_dis = capture_records(read_pcap(pcap))
-    store = Store(tmp_path / "live.db")
-    try:
-        ctx = AgentContext(store=store, capture_id=1, records=records, non_dis=non_dis, requirement=req, skill=skill)
-        steps: list[tuple[str, dict]] = []
-        result = run_agent(OllamaChat(MODEL, HOST), ctx, lambda kind, content: steps.append((kind, content)))
-    finally:
-        store.close()
+    ctx = AgentContext(store=store, capture_id=1, records=records, non_dis=non_dis, requirement=req, skill=skill)
+    steps: list[tuple[str, dict]] = []
+    result = run_agent(OllamaChat(MODEL, HOST), ctx, lambda kind, content: steps.append((kind, content)))
 
     print(f"\nstatus: {result.status}\nerror: {result.error}\nsummary: {result.summary}")
     for f in result.findings:

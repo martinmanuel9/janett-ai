@@ -1,7 +1,8 @@
 # Janett AI
 
 Janett AI checks DIS and IPv6 network captures against a set of requirements (use cases).
-It runs as two services from one image: a FastAPI `api` and a Dash `ui`.
+It runs as three services: a FastAPI `api` and a Dash `ui`, which share one image,
+and a Postgres `db`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
@@ -9,7 +10,7 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
 - Docker with Compose v2 or later.
 - A local Ollama server with `ornith-1.5:35b-32k`, or an Anthropic API key, to
-  draft rules, explain results, and run the AI analysis. The rest of
+  draft rules, explain results, and run the AI Enabler. The rest of
   Janett AI runs without one.
 
 ## Run it with Docker
@@ -20,8 +21,10 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
    cp .env.example .env
    ```
 
-2. Set `JANETT_API_KEY` in `.env` to a long random string. The API refuses to
-   start without it. Optionally set `ANTHROPIC_API_KEY` to add
+2. Set `JANETT_API_KEY` and `JANETT_DB_PASSWORD` in `.env` to long random
+   strings. Compose and the API refuse to start without them. Set the
+   database password before the first start: the database keeps the password
+   it was created with. Optionally set `ANTHROPIC_API_KEY` to add
    Claude. See [Models](#models).
 3. Start the services:
 
@@ -35,9 +38,124 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
    another machine, set `JANETT_UI_BIND` to a private address, such as the
    host's Tailscale IP. Anyone who can reach that address can use the app.
 
-The API doesn't publish a port. The UI reaches it at `http://api:8000` on the
-Compose network. The `janett-data` volume holds the SQLite database. Stop the
-services with `docker compose down`. Add `-v` to delete the data.
+The API and the database don't publish a port. The UI reaches the API at
+`http://api:8000` on the Compose network, and the API reaches Postgres at
+`db:5432`. The `janett-db` volume holds the database. The API starts after the
+database passes its health check, applies the database migrations, and then
+reports healthy. Stop the services with `docker compose down`. Add `-v` to
+delete the data, including the SQLite backup on `janett-data`.
+
+### Browse the database with Studio
+
+Supabase Studio is optional. Start it with the `studio` profile:
+
+```bash
+docker compose --profile studio up -d
+```
+
+Open `http://127.0.0.1:55443`. Change the port with `JANETT_STUDIO_PORT`.
+Studio has no login and can edit any row, so it listens on `127.0.0.1` only.
+
+## Moving from SQLite
+
+Before slice 6, Janett AI kept its data in a SQLite file on the `janett-data`
+volume. The upgrade copies that data into a new, empty Postgres database on the
+`janett-db` volume. The copy refuses a database that already holds data, and
+the new API seeds requirements, rules, and skills the first time it starts. So
+build the new image first, and run the copy before the new API ever starts.
+
+The commands name the Compose project, `janett-ai`, with `-p`. For a stack with
+another project name, use that name in every command, including the volume name
+in the recovery step.
+
+1. Add a database password to `.env`. Use a long random string:
+
+   ```bash
+   echo "JANETT_DB_PASSWORD=$(openssl rand -hex 32)" >> .env
+   ```
+
+   The database keeps the password it was created with, so set it now.
+2. Get the new code, and build the new image. Don't run `docker compose up`
+   yet:
+
+   ```bash
+   git pull
+   docker compose -p janett-ai build api
+   ```
+
+   The `ui` service uses the same image, so this builds both.
+3. Stop the old API and UI, so nothing writes to the SQLite file while you copy
+   it:
+
+   ```bash
+   docker compose -p janett-ai stop ui api
+   ```
+
+4. Start only the database:
+
+   ```bash
+   docker compose -p janett-ai up -d --wait db
+   ```
+
+5. Run the copy in a one-off `api` container. `--no-deps` keeps Compose from
+   starting the API:
+
+   ```bash
+   docker compose -p janett-ai run --rm --no-deps api janett migrate-sqlite
+   ```
+
+   The command reads `/data/janett.db` on the `janett-data` volume. Set
+   `JANETT_SQLITE_PATH` or pass `--from PATH` to read another file. It keeps
+   IDs and prints the row counts of the source and the copy for each table.
+   Check that each pair matches. It doesn't copy the spec index, which the
+   API rebuilds.
+6. Start everything on the new image:
+
+   ```bash
+   docker compose -p janett-ai up -d --wait
+   ```
+
+7. Optionally, [import the standard requirements](#import-the-standard-requirements).
+
+The SQLite file stays on the `janett-data` volume as a backup. Delete it when
+you no longer need it.
+
+### If the copy says the target database isn't empty
+
+The new API started on the new database before the copy, and seeded it. No
+data is lost: the SQLite file is still on `janett-data`. Stop the stack,
+remove only the new database's volume, and start again from step 4:
+
+```bash
+docker compose -p janett-ai down
+docker volume rm janett-ai_janett-db
+```
+
+Never remove the `janett-ai_janett-data` volume, which holds the SQLite file,
+and never add `-v` to `docker compose down`, which removes both volumes.
+
+## Import the standard requirements
+
+The standard requirements are dis-janett's requirements from the DIS
+standard. The **RAG Knowledge** page lists them, and DIS checks and DIS agent
+runs use them as reference material. To import them, start the stack, so that
+the `api` service is running, and run this from the repository root on the
+host:
+
+```bash
+scripts/import-standard-requirements.sh
+```
+
+The script reads dis-janett's database container, `dis-janett-db-1`, and
+writes into the `janett-ai` Compose project. Set either with a flag:
+
+- `-p PROJECT`: the janett-ai Compose project to import into.
+- `-s CONTAINER`: the dis-janett database container to read from.
+
+Running it again updates rows by ID and revision. The requirement texts are
+licensed, so the script pipes them from one container to the other. They stay
+only in janett-ai's database: they never touch other files on disk, git, the
+image, or the logs. The API embeds them in the background.
 
 ## Run it without Docker
 
@@ -52,17 +170,27 @@ To work on the code, run the services on the host.
    npm --prefix frontend ci && npm --prefix frontend run build
    ```
 
-2. Start the API. Outside Docker, Ollama is on `localhost`, so point both
+2. Start a Postgres database that has pgvector, such as the one Compose runs.
+   It publishes no port, so run it on its own and publish a port on loopback:
+
+   ```bash
+   docker run -d --name janett-dev-db -p 127.0.0.1:55432:5432 \
+     -e POSTGRES_PASSWORD=dev-password supabase/postgres:17.11.0.006
+   ```
+
+   The API applies its migrations at startup.
+3. Start the API. Outside Docker, Ollama is on `localhost`, so point both
    Ollama variables at it:
 
    ```bash
-   export JANETT_API_KEY=dev-key JANETT_DB=./janett.db
+   export JANETT_API_KEY=dev-key JANETT_DB_PASSWORD=dev-password
+   export JANETT_DB_HOST=127.0.0.1 JANETT_DB_PORT=55432
    export JANETT_OLLAMA_URL=http://localhost:11434/v1
    export JANETT_OLLAMA_HOST=http://localhost:11434
    uv run uvicorn janett_ai.api.main:app --port 8000
    ```
 
-3. In another terminal, start the UI:
+4. In another terminal, start the UI:
 
    ```bash
    JANETT_API_URL=http://localhost:8000 JANETT_API_KEY=dev-key uv run python -m janett_ai.ui.wsgi
@@ -137,7 +265,7 @@ sidebar, or **Try it** on a hello world.
    - On **Manual review**, click **Start review**, click the rows that break
      the requirement, click **Flag selected**, and then click
      **Submit review**.
-   - On **AI analysis**, click **Run agent**.
+   - On **AI Enabler**, click **Run agent**.
 
    When the banner says the step is done, click **Next step**.
 5. **Review**: under **Proposed rules**, click **Review** and then
@@ -158,11 +286,23 @@ in a section to see its hex. A CSV row has no bytes, so it has no
 planted fault. Clicking a packet number doesn't select the row, so inspecting
 a packet never adds it to a flag.
 
-### Follow the AI analysis
+### Find your way around
 
-![AI analysis, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
+The sidebar follows the AI Enabler architecture diagram in
+`requirements/architecture.png`, with a Mermaid version in
+`docs/architecture/ai-enabler.md`. It has two headings:
 
-**AI analysis** narrates each agent step in plain language as it happens.
+- **JANETT Module**: **Home**, **New check**, **Captures**, **Manual review**,
+  and **Compare**.
+- **AI Enabler**: **AI Enabler**, **RAG Knowledge**, and **Policies**.
+  **Policies** holds the **Skills** and **Rules** tabs. The old `/skills` and
+  `/rules` URLs redirect there.
+
+### Follow the AI Enabler
+
+![AI Enabler, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
+
+**AI Enabler** narrates each agent step in plain language as it happens.
 Each card names who acted: **AI proposes**, **Code decides**, or
 **You approve**. Headlines come from fixed templates. The model's own words
 appear only under **Agent's reasoning**, and **Show raw** shows the step as
@@ -181,22 +321,26 @@ the API stores it.
 An agent run has up to three roles. Code decides every verdict, finding,
 and score. No role changes them.
 
-- The **controller** proposes rules and trial-runs them. It works in rounds.
-  After each round it decides to accept, revise the rule, re-run the
-  observer, or stop.
+- Before the controller plans, **Monitoring** summarizes the capture,
+  **RAG Knowledge** retrieves spec passages and standard requirements, and
+  **BAU** states what it expects compliant and noncompliant packets to look
+  like. That brief starts the controller's round.
+- The **controller** proposes rules and trial-runs them. After each round it
+  decides to accept, revise the rule, re-run the observer, or stop. Rounds
+  are automatic: a run takes another round only when the observer disputes a
+  verdict with a verified citation, and it takes at most 3 rounds.
 - The **observer** reviews the rules' verdicts packet by packet. For each
   packet, it agrees, disputes, or says it can't support an answer, and it
   cites the spec. It never overrides a verdict.
-- The **critic** is optional. It upholds or challenges an observation, and
+- The **Policy check** is optional. It is the critic. It upholds or challenges an observation, and
   cites the spec.
 
-Set these in the run settings on **AI analysis**:
+Set these in the run settings on **AI Enabler**:
 
 | Setting              | What it does                                      | Default | Range |
 | -------------------- | ------------------------------------------------- | ------- | ----- |
 | **Observer packets** | How many packets the observer reviews.            | 8       | 0-50  |
-| **Rounds**           | How many controller rounds the run may use.       | 1       | 1-3   |
-| **Critic**           | **Automatic**, **None**, or a model you choose.   | Automatic |     |
+| **Policy check**     | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks
 `qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b-32k` for any
@@ -204,7 +348,7 @@ other model. A run stops after 900 seconds.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
 decision. **Observer** shows one card for each reviewed packet, with the
-rule's verdict, the observer's words, and the critic's reply. The model's own
+rule's verdict, the observer's words, and the Policy check's reply. The model's own
 words are labeled.
 
 ### Citations
@@ -221,7 +365,7 @@ the spec and gives the citation one status:
 A finding whose rule has no verified citation is **inconclusive**. It stays
 visible, but it counts toward neither recall nor false alarms.
 
-Click a citation chip on **Rules**, **Compare**, or **AI analysis** to open a
+Click a citation chip on **Rules**, **Compare**, or **AI Enabler** to open a
 side panel with the whole page or section and the quote highlighted. Click
 **Close** to dismiss it.
 
@@ -233,7 +377,7 @@ model in `JANETT_EMBED_MODEL`.
 
 ### Read the rules
 
-**Rules** shows each rule as a plain-language sentence, such as "Declared
+On **Policies**, the **Rules** tab shows each rule as a plain-language sentence, such as "Declared
 length (bytes) must equal captured length (bytes).", grouped by requirement.
 Filter by requirement and status, or search by ID, title, or sentence. To see a
 rule as the API stores it, click **Show JSON**.
@@ -250,6 +394,10 @@ edits rules through `PUT /rules/{id}/{version}`.
 side for one capture, with a one-sentence summary for each requirement. Click
 **Run approved rules** to fill the third column. To read what a number means
 for that requirement, hold the pointer over it or open **Why these scores**.
+The manual column lists your reason for each packet you failed, with the
+agent's reason beside it when the agent flagged the same packet. Its **Why
+these scores** also counts your passes: a pass on a clean packet counts as
+correct, and one on a faulty packet as a miss.
 **Export JSON** and **Export CSV** download the verdicts of the selected
 rules run, the one that **Run approved rules** made or that you picked from
 the earlier runs. They don't export the comparison.
@@ -277,7 +425,7 @@ generates a small capture with one planted fault:
 | `IP6.5`     | A Next Header that doesn't match the upper-layer protocol.    |
 
 `IP6.2` is a CSV, because a field's width can't overflow on the wire. The
-others are pcaps. The wizard, **Manual review**, **AI analysis**, and
+others are pcaps. The wizard, **Manual review**, **AI Enabler**, and
 **Compare** work the same as for DIS.
 
 ### Upload a capture
@@ -393,7 +541,7 @@ to `hash` to use a built-in embedder that needs no model, which is useful
 offline and in tests. Search quality is lower with `hash`.
 
 `JANETT_LLM_MODEL` sets the model for drafting and explanations. You choose
-the agent's model on the **AI analysis** tab.
+the agent's model on the **AI Enabler** tab.
 
 Claude is optional. Set `ANTHROPIC_API_KEY` in `.env` to show Claude in the
 model list.
@@ -405,6 +553,6 @@ a built-in skill only when no version of that skill exists, so an existing
 database keeps its versions. To pick up updated built-in skills, do one of
 the following:
 
-- Delete the data volume with `docker compose down -v`. This deletes all
+- Delete the data volumes with `docker compose down -v`. This deletes all
   captures, reviews, and rules.
-- On the **Skills** tab, paste the new text and save it as a new version.
+- On **Policies**, on the **Skills** tab, paste the new text and save it as a new version.

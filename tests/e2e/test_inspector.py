@@ -29,9 +29,9 @@ def test_inspecting_a_packet_doesnt_select_it_for_a_flag(page, api_url):
 
     page.locator("#manual-inspector-close").click()
     expect(panel).to_be_hidden()
-    page.locator("#manual-flag").click()
+    page.locator("#manual-pass").click()
     expect(page.locator("#manual-message")).to_have_text(manual.NO_SELECTION)
-    expect(page.locator("#manual-flags-list")).to_have_text(manual.NO_FLAGS)
+    expect(page.locator("#manual-flags-list")).to_have_text(manual.NO_VERDICTS)
 
     # Any other cell still selects the row, and leaves the inspector closed.
     row.locator('[col-id="src"]').click()

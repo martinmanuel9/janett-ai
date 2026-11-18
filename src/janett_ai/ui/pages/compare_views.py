@@ -180,6 +180,42 @@ def _why(sentences: list[str]) -> html.Details:
     )
 
 
+def _your_reasons(reasons: dict[str, str] | None, agent: dict[str, str] | None = None) -> list:
+    """Lists the reasons you gave for each packet you failed, in packet order.
+
+    When the agent flagged the same packet, its reason shows beside yours.
+    """
+    if not reasons:
+        return []
+    agent = agent or {}
+    return [
+        html.Ul(
+            [
+                html.Li(
+                    [
+                        html.Span(f"Packet {packet}. ", className="font-mono"),
+                        html.Span("Your reason:", className="font-medium"),
+                        f" {reason}",
+                        *(
+                            [
+                                html.Span(
+                                    [html.Span("Agent's reason:", className="font-medium"), f" {agent[packet]}"],
+                                    className="agent-reason block text-muted",
+                                )
+                            ]
+                            if agent.get(packet)
+                            else []
+                        ),
+                    ],
+                    className="your-reason",
+                )
+                for packet, reason in sorted(reasons.items(), key=lambda item: int(item[0]))
+            ],
+            className="mt-2 flex flex-col gap-1 text-xs text-fg",
+        )
+    ]
+
+
 def side_cell(row: dict, key: str, who: str) -> html.Td:
     """Shows one side of a row: recall, precision, and time, or why there's nothing to show."""
     side = row[key]
@@ -203,6 +239,7 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
     time_title = _time_title(key, seconds)
     # The inconclusive count shows only when a finding was inconclusive.
     unsure = said.get("inconclusive")
+    passes = narrate.explain_passes(side, labeled) if key == "manual" else None
     metrics = [
         _metric("Recall", narrate.percent(side.get("recall")), said["recall"]),
         _metric("Precision", narrate.percent(side.get("precision")), precision),
@@ -216,7 +253,13 @@ def side_cell(row: dict, key: str, who: str) -> html.Td:
             _why(
                 ([said["recall"], precision] if side.get("planted") is not None else [])
                 + ([unsure] if unsure else [])
+                + ([passes] if passes else [])
                 + [time_title]
+            ),
+            *(
+                _your_reasons(side.get("manual_reason"), (row.get("ai") or {}).get("agent_reason"))
+                if key == "manual"
+                else []
             ),
         ],
         className=_TD,

@@ -1,6 +1,6 @@
 # Data model
 
-What the SQLite store keeps. A capture holds the uploaded bytes, a pcap or a
+What the Postgres store keeps. A capture holds the uploaded bytes, a pcap or a
 CSV, with its protocol (DIS or IPv6), and its ground truth: the planted
 faults of a demo capture, or the labels of a labeled CSV. It also keeps its
 packet count and planted fault kinds, so a listing never parses the bytes. A run applies the approved rules to one capture
@@ -15,9 +15,9 @@ its not-evaluated records. A manual review holds a person's flags on one capture
 skill version on one capture and records each step of its trace, tagged with its role (controller or observer) and its controller round. A
 decision is a controller step, and an observation, with its optional critique, is an observer step. A run also keeps
 its settings: the observer budget, the rounds, and the critic. Skills are
-versioned with the same lifecycle as rules. The `meta` and `spec_pages` (FTS5) tables
+versioned with the same lifecycle as rules. The `meta` and `spec_pages` tables
 stand apart. `spec_pages` holds two corpora, the DIS standard and the IPv6 RFCs. Each page splits into passages in
-`spec_chunks`, which a keyword index (`chunk_fts`) and a vector index (`chunk_vec`) search together. A rule's
+`spec_chunks`, which a generated `tsvector` column with a GIN index and the `chunk_embeddings` table with an HNSW index (pgvector, cosine distance) search together. A passage stores an embed hash of its text, and each embedding stores the model that made it, so a changed text clears its vectors. A rule's
 citation names a page and a quote, and code checks the quote against `spec_pages`.
 
 ```mermaid
@@ -126,10 +126,15 @@ erDiagram
     int start
     int end_
     text text
+    text embed_hash
+    tsvector tsv "generated, GIN index"
   }
-  chunk_vec {
-    int rowid PK
-    blob embedding "bge-m3"
+  chunk_embeddings {
+    text corpus PK
+    text chunk_id PK
+    text model PK "bge-m3"
+    text embed_hash
+    vector embedding "1024 dims, HNSW index"
   }
 
   captures ||--o{ manual_reviews : "is reviewed by"
@@ -138,7 +143,7 @@ erDiagram
   skills ||--o{ agent_runs : "guides"
   agent_runs ||--o{ agent_steps : "records"
   spec_pages ||--o{ spec_chunks : "splits into"
-  spec_chunks ||--o| chunk_vec : "is embedded as"
+  spec_chunks ||--o{ chunk_embeddings : "is embedded as"
   rules ||--o{ critiques : "is critiqued by"
   captures ||--o{ runs : "is checked by"
   runs ||--o{ verdicts : "yields"

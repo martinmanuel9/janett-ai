@@ -13,14 +13,14 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from janett_ai.ui import narrate
 from janett_ai.ui.client import ApiClient
-from janett_ai.ui.common import BUTTON_PRIMARY, _clicked, _guarded, actor_badge, icon
+from janett_ai.ui.common import BUTTON_PRIMARY, _clicked, _guarded, icon
 from janett_ai.ui.pages.ai_views import _STATUS_DOT, RULE_STATUS_CLASSES, empty_note
-from janett_ui import BentoCard, BentoGrid, NumberTicker, ShimmerButton, WorkflowCanvas
+from janett_ui import ArchitectureCanvas, BentoCard, BentoGrid, NumberTicker, ShimmerButton
 
 RECENT = 5
 COMING_LATER = "Coming later"
 NO_CAPTURES = "No captures yet. Try a hello world, or start a new check."
-NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI analysis."
+NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI Enabler."
 NO_SKILLS = "No skills yet."
 SCORE_FAILED = "Couldn't load this run's score."
 
@@ -306,7 +306,7 @@ def _runs_card(client: ApiClient, runs: list[dict], titles: dict[str, str]) -> B
         name="Latest agent runs",
         description="Recall is the share of planted faults that the agent found.",
         href="/ai",
-        cta="Open AI analysis",
+        cta="Open AI Enabler",
         className="md:col-span-2",
     )
 
@@ -332,7 +332,7 @@ def _skills_card(skills: list[dict]) -> BentoCard:
                     className="mt-1 flex items-center gap-2",
                 ),
             ],
-            href="/skills",
+            href="/policies?tab=skills",
             className=_SKILL_ROW,
         )
         for s in sorted(newest.values(), key=lambda s: s["name"])
@@ -341,37 +341,19 @@ def _skills_card(skills: list[dict]) -> BentoCard:
         _list(rows, NO_SKILLS),
         name="Skills",
         description="The reviewed instruction sheets that brief the agent.",
-        href="/skills",
+        href="/policies?tab=skills",
         cta="Open skills",
     )
 
 
 def _how_card() -> BentoCard:
     return BentoCard(
-        html.Div(
-            [
-                html.Div(
-                    WorkflowCanvas(
-                        id="home-canvas",
-                        nodes=narrate.WORKFLOW_NODES,
-                        edges=narrate.WORKFLOW_EDGES,
-                        active=None,
-                        done=[],
-                        selected=None,
-                        className="min-w-max border-0 bg-transparent p-0 py-2",
-                    ),
-                    className="overflow-x-auto",
-                ),
-                html.Div(
-                    [actor_badge(label) for label in ("AI proposes", "Code decides", "You approve")],
-                    className="mt-3 flex flex-wrap gap-1.5",
-                ),
-            ]
-        ),
+        ArchitectureCanvas(id="home-canvas", active=None, previous=None, done=[], failed=[], counts={}, selected=None),
         name="How it works",
-        description="The AI proposes rules, code decides the verdicts, and you approve every rule before it runs.",
+        description="The JANETT Module hands each capture to the AI Enabler. Its Observer and Controller propose"
+        " rules, code decides the verdicts, and you approve every rule before it runs.",
         href="/ai",
-        cta="See it on AI analysis",
+        cta="See it on AI Enabler",
         className="md:col-span-2 xl:col-span-4",
     )
 

@@ -5,7 +5,8 @@ requirement's hello world fault and cites the first passage found, trial-run it,
 results from the messages, so one instance can serve many runs.
 
 When offered the observer, critic, or decision tool, it agrees with the verdict and cites the first passage listed in the
-prompt, upholds the observation, or accepts the findings.
+prompt, upholds the observation, or accepts the findings. When offered no tools, which is BAU's expectation turn, it
+states a fixed expectation that cites the first evidence ID in the prompt.
 """
 
 import json
@@ -19,6 +20,7 @@ from janett_ai.core.rules.model import load_seed_rules
 DELAY_ENV = "JANETT_SCRIPTED_DELAY_S"
 _TARGET = re.compile(r"^Target requirement (\S+):", re.MULTILINE)
 _PASSAGE = re.compile(r"^\[([^\]]+)\] (.+)$", re.MULTILINE)
+EXPECTATION = "A compliant packet carries the values the requirement asks for; a noncompliant packet breaks them."
 
 # UC1.5 has no seed rule. Its skill's hint checks that each entity keeps one LVC indicator.
 _EXTRA_TEMPLATES = {
@@ -95,6 +97,12 @@ _ROLE_TURNS = {
 }
 
 
+def _expect(messages: list[dict]) -> ChatTurn:
+    """Answers BAU's expectation turn with `EXPECTATION`, citing the first evidence ID in the prompt, if any."""
+    found = _PASSAGE.search(messages[0]["content"]) if messages else None
+    return ChatTurn(text=f"{EXPECTATION} See [{found.group(1)}]." if found else EXPECTATION)
+
+
 def _last_result(messages: list[dict], name: str) -> dict:
     for message in reversed(messages):
         if message.get("role") == "tool" and message.get("name") == name:
@@ -116,6 +124,8 @@ class ScriptedChat:
         self.delay_s = delay_s
 
     def chat(self, system: str, messages: list[dict], tools: list[ToolSpec], think: bool) -> ChatTurn:
+        if not tools:
+            return _expect(messages)
         role = next((t.name for t in tools if t.name in _ROLE_TURNS), None)
         if role is not None:
             return _ROLE_TURNS[role](messages)

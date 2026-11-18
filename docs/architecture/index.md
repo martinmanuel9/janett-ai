@@ -5,6 +5,12 @@ file below. Edit the Mermaid, then render again; never edit the
 `.excalidraw` or `.png` files by hand. Open a `.excalidraw` file by
 dragging it onto excalidraw.com.
 
+## [AI Enabler](ai-enabler.md)
+
+![AI Enabler](ai-enabler.png)
+
+Editable: [ai-enabler.excalidraw](ai-enabler.excalidraw)
+
 ## [Containers](containers.md)
 
 ![Containers](containers.png)

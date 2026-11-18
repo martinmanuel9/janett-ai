@@ -1,9 +1,11 @@
 """Embed spec passages with a local model so that search can match meaning as well as keywords."""
 
 import hashlib
+import logging
 import math
 import os
 import re
+import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Protocol
 
@@ -14,6 +16,7 @@ from janett_ai.llm import DEFAULT_OLLAMA_HOST
 if TYPE_CHECKING:
     from janett_ai.core.store import Store
 
+_log = logging.getLogger(__name__)
 DEFAULT_EMBED_MODEL = "bge-m3"
 BATCH_SIZE = 32
 
@@ -38,7 +41,7 @@ class HashEmbedder:
 
     name = "hash"
 
-    def __init__(self, dimension: int = 256) -> None:
+    def __init__(self, dimension: int = 1024) -> None:
         self.dimension = dimension
 
     def embed(self, texts: list[str]) -> list[list[float]]:
@@ -87,26 +90,104 @@ def embedder_from_env(env: Mapping[str, str] = os.environ) -> Embedder:
     return OllamaEmbedder(model, env.get("JANETT_OLLAMA_HOST") or DEFAULT_OLLAMA_HOST)
 
 
-def embed_corpus(store: "Store", embedder: Embedder, corpus: str) -> int:
-    """Embeds every passage of `corpus` and returns how many it embedded.
+def embed_pending(store: "Store", embedder: Embedder, corpus: str, *, stop: threading.Event | None = None) -> int:
+    """Embeds the passages of `corpus` that lack a current `embedder.name` vector and returns how many it stored.
 
-    Returns 0 without embedding when the stored vectors already match the model, the dimension, and the passages.
+    Works in batches, so an interruption keeps what is done. Stops early when `stop` is set.
     """
-    chunks = store.corpus_chunks(corpus)
-    if not chunks:
-        return 0
-    if embedder.dimension is None:
-        embedder.embed([chunks[0].text])  # learns the dimension from the model
-    dim = embedder.dimension
-    digest = hashlib.sha256("\n".join(f"{c.chunk_id}\t{c.text}" for c in chunks).encode()).hexdigest()
-    marker = f"{embedder.name}:{dim}:{digest}"
-    key = f"vec:{corpus}"
-    if store.get_meta(key) == marker and store.vector_count(corpus) == len(chunks):
-        return 0
-    rows: list[tuple[str, list[float]]] = []
-    for i in range(0, len(chunks), BATCH_SIZE):
-        batch = chunks[i : i + BATCH_SIZE]
-        rows.extend(zip((c.chunk_id for c in batch), embedder.embed([c.text for c in batch]), strict=True))
-    store.replace_vectors(corpus, dim, rows)
-    store.set_meta(key, marker)
-    return len(rows)
+    total = 0
+    while not (stop and stop.is_set()):
+        batch = store.pending_embeddings(corpus, embedder.name, BATCH_SIZE)
+        if not batch:
+            break
+        vectors = embedder.embed([text for _, text, _ in batch])
+        total += store.publish_embeddings(
+            corpus, embedder.name, [(key, digest, v) for (key, _, digest), v in zip(batch, vectors, strict=True)]
+        )
+    return total
+
+
+class EmbeddingWorker:
+    """Keeps passage vectors current in a background thread.
+
+    It runs one pass at `start()`, then again every `interval_s` seconds and whenever `wake()` is called.
+    A failing embedder marks its corpus `failed` and the next pass retries it. The first failure in a row logs a
+    traceback; the ones after it log one line each, until a pass succeeds.
+    """
+
+    def __init__(
+        self,
+        store: "Store",
+        embedder: Embedder,
+        corpora: tuple[str, ...] = ("dis", "ipv6", "standard"),
+        interval_s: float = 60,
+    ) -> None:
+        self._store = store
+        self._embedder = embedder
+        self._corpora = tuple(c for c in corpora if c in store.embedding_corpora())
+        self._interval_s = interval_s
+        self._status = dict.fromkeys(self._corpora, "indexing")
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._failing: set[str] = set()  # corpora whose last pass failed; only the worker thread touches it
+
+    def start(self) -> None:
+        """Starts the thread. Does nothing when it already runs."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="embedding-worker", daemon=True)
+        self._thread.start()
+
+    def wake(self) -> None:
+        """Asks for a pass now, such as after new passages arrive."""
+        self._wake.set()
+
+    def stop(self, timeout_s: float = 5) -> None:
+        """Stops the thread after its current batch and waits up to `timeout_s` seconds for it."""
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout_s)
+
+    def status(self) -> dict[str, str]:
+        """Returns each corpus's state: `indexing` (no passages yet), `embedding`, `ready`, or `failed`."""
+        with self._lock:
+            return dict(self._status)
+
+    def _set(self, corpus: str, state: str) -> None:
+        with self._lock:
+            self._status[corpus] = state
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.clear()  # a wake() during the pass makes the next wait return at once
+            for corpus in self._corpora:
+                self._pass(corpus)
+            if self._stop.is_set():
+                break  # stop() may have set the wake that the clear above erased
+            self._wake.wait(self._interval_s)
+
+    def _pass(self, corpus: str) -> None:
+        try:
+            if not self._store.chunk_count(corpus):
+                self._set(corpus, "indexing")
+                self._failing.discard(corpus)
+                return
+            if self._store.pending_embeddings(corpus, self._embedder.name, 1):
+                self._set(corpus, "embedding")
+                embed_pending(self._store, self._embedder, corpus, stop=self._stop)
+            if not self._stop.is_set():
+                self._set(corpus, "ready")
+            self._failing.discard(corpus)
+        except Exception as exc:  # noqa: BLE001 - a down embedder or database must not kill the worker
+            if corpus in self._failing:
+                _log.warning(
+                    "still can't embed the %s passages (%s); search uses keywords only", corpus, type(exc).__name__
+                )
+            else:
+                _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
+                self._failing.add(corpus)
+            self._set(corpus, "failed")

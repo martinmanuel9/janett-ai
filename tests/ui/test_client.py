@@ -83,7 +83,9 @@ def test_manual_review_client_paths():
 
     client = make_client(handler)
     client.packets(3)
-    client.submit_review(3, 42, [{"requirement": "UC1.1", "packets": [1], "note": ""}])
+    client.submit_review(
+        3, 42, [{"requirement": "UC1.1", "packets": [1], "verdict": "pass", "reason": "", "field": None}]
+    )
     client.manual_review(9)
     client.manual_reviews(3)
     assert [(m, p) for m, p, _ in seen] == [
@@ -92,7 +94,10 @@ def test_manual_review_client_paths():
         ("GET", "/manual-reviews/9"),
         ("GET", "/captures/3/manual-reviews"),
     ]
-    assert json.loads(seen[1][2]) == {"seconds": 42, "flags": [{"requirement": "UC1.1", "packets": [1], "note": ""}]}
+    assert json.loads(seen[1][2]) == {
+        "seconds": 42,
+        "verdicts": [{"requirement": "UC1.1", "packets": [1], "verdict": "pass", "reason": "", "field": None}],
+    }
 
 
 def test_agent_client_paths():
@@ -127,7 +132,6 @@ def test_agent_client_paths():
         "model": "m",
         "think": True,
         "observer_budget": 8,
-        "rounds": 1,
         "critic": "auto",
     }
 
@@ -139,8 +143,9 @@ def test_start_agent_sends_run_settings():
         seen.append(json.loads(request.content))
         return httpx.Response(200, json={})
 
-    make_client(handler).start_agent(3, "UC1.1", "m", False, observer_budget=5, rounds=2, critic="none")
-    assert seen[0]["observer_budget"] == 5 and seen[0]["rounds"] == 2 and seen[0]["critic"] == "none"
+    make_client(handler).start_agent(3, "UC1.1", "m", False, observer_budget=5, critic="none")
+    assert seen[0] == {**seen[0], "observer_budget": 5, "critic": "none"}
+    assert "rounds" not in seen[0]  # rounds are automatic (D49)
 
 
 def test_skill_paths():
@@ -184,3 +189,31 @@ def test_client_hello_world():
 
     assert make_client(handler).hello_world("UC1.4") == {"id": 3}
     assert seen == [("POST", "/captures/hello-world/UC1.4")]
+
+
+def test_client_standard_requirements_sends_filters():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"total": 0, "ranked": False, "rows": []})
+
+    client = make_client(handler)
+    client.standard_requirements()
+    client.standard_requirements("tag", "shall", "approved", 20, 40)
+    assert seen == [
+        {"q": "", "limit": "50", "offset": "0"},
+        {"q": "tag", "level": "shall", "status": "approved", "limit": "20", "offset": "40"},
+    ]
+
+
+def test_client_related_and_passages():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=[])
+
+    client = make_client(handler)
+    assert client.related_requirements("UC1.4") == [] and client.passages("dis", "tag", 3) == []
+    assert seen == [("/requirements/UC1.4/related", {"k": "5"}), ("/passages", {"corpus": "dis", "q": "tag", "k": "3"})]

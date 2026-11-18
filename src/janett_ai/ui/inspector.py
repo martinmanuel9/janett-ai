@@ -1,6 +1,6 @@
 """The packet inspector: a side panel that shows one packet as collapsible protocol sections.
 
-Manual review, AI analysis, and Compare each lay out their own panel with `inspector_panel(prefix)` and wire it with
+Manual review, AI Enabler, and Compare each lay out their own panel with `inspector_panel(prefix)` and wire it with
 `register_inspector`, so every ID belongs to one page and no output has two callbacks. The panel opens from a click on
 a packet grid row or on a packet-number chip from `packet_chips`. It shows values as they are: it never marks,
 colors, or sorts a value to hint at a planted fault (D34, D46).

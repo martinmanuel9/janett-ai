@@ -6,6 +6,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
 
 from janett_ai.api.app import create_app
 from janett_ai.core.citations import Citation
@@ -14,8 +15,7 @@ from janett_ai.core.provider import FakeChatProvider, FakeProvider, ProviderErro
 from janett_ai.core.records import FIELDS, fields_for
 from janett_ai.core.score import Finding
 from janett_ai.core.spec import index_rfcs
-from janett_ai.core.store import Store
-from tests.agent_turns import call, finish, happy_turns, index_invented_spec
+from tests.agent_turns import call, expect, finish, happy_turns, index_invented_spec
 
 KEY = {"X-API-Key": "secret"}
 MODELS = [{"id": "fake:m", "label": "Fake", "default": True}]
@@ -41,12 +41,9 @@ CRITIQUE = {"verdict": "accept", "remarks": ["fine"]}
 
 
 @pytest.fixture
-def make(tmp_path):
-    stores = []
-
+def make(make_store):
     def build(responses=(), manifest=frozenset(), chat=None):
-        store = Store(tmp_path / f"db{len(stores)}")
-        stores.append(store)
+        store = make_store()
         provider = FakeProvider(list(responses))
         fake = chat if chat is not None else FakeChatProvider([])
         app = create_app(
@@ -62,9 +59,7 @@ def make(tmp_path):
         client.store = store
         return client
 
-    yield build
-    for s in stores:
-        s.close()
+    return build
 
 
 def _generate(client, **body):
@@ -89,7 +84,9 @@ def test_requires_key(make):
 
 def test_health_without_spec(make):
     body = make().get("/health").json()
-    assert body == {"ok": True, "spec_indexed": False, "llm": "fake:fake"}
+    assert (
+        body["status"] == "ok" and body["ok"] is True and body["spec_indexed"] is False and body["llm"] == "fake:fake"
+    )
 
 
 def test_requirements(make):
@@ -159,7 +156,7 @@ def test_capture_listing_never_parses_capture_bytes(make, monkeypatch):
     assert items[hello["id"]]["packets"] == hello["packets"] > 0
 
 
-def test_startup_counts_packets_of_captures_stored_without_a_count(make, tmp_path, caplog):
+def test_startup_counts_packets_of_captures_stored_without_a_count(make, caplog):
     client = make()
     dis = _generate(client, seed=1)
     store = client.store
@@ -360,7 +357,7 @@ def test_spec_page_endpoint(make):
 
 
 def test_agent_run_proposed_rules_carry_resolved_citations(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     (rule,) = run["proposed"]
@@ -415,39 +412,50 @@ def test_explain_provider_error(make):
     assert client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain").status_code == 502
 
 
+def _database_url(make_store, pg_conninfo) -> str:
+    """Returns a `JANETT_DATABASE_URL` for a fresh, migrated schema, as `main.py` reads it."""
+    store = make_store(seed=False)
+    return make_conninfo(pg_conninfo, options=f"-c search_path={store.search_path}")
+
+
 def test_app_refuses_without_key(monkeypatch):
     monkeypatch.delenv("JANETT_API_KEY", raising=False)
-    monkeypatch.setenv("JANETT_DB", ":memory:")
     sys.modules.pop("janett_ai.api.main", None)
     with pytest.raises(RuntimeError):
         importlib.import_module("janett_ai.api.main")
 
 
-def test_main_builds_app_from_env(monkeypatch, tmp_path):
+def test_main_builds_app_from_env(monkeypatch, tmp_path, make_store, pg_conninfo):
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_DATABASE_URL", _database_url(make_store, pg_conninfo))
     monkeypatch.setenv("JANETT_SPEC_PDF", str(tmp_path / "missing.pdf"))
     sys.modules.pop("janett_ai.api.main", None)
     main = importlib.import_module("janett_ai.api.main")
-    assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
-    sys.modules.pop("janett_ai.api.main", None)
+    try:
+        assert TestClient(main.app).get("/health", headers={"X-API-Key": "k"}).json()["spec_indexed"] is False
+    finally:
+        main._store.close()
+        sys.modules.pop("janett_ai.api.main", None)
 
 
-def test_main_survives_unreadable_spec(monkeypatch, tmp_path):
+def test_main_survives_unreadable_spec(monkeypatch, tmp_path, make_store, pg_conninfo):
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf")
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
+    monkeypatch.setenv("JANETT_DATABASE_URL", _database_url(make_store, pg_conninfo))
     monkeypatch.setenv("JANETT_SPEC_PDF", str(bad))
     sys.modules.pop("janett_ai.api.main", None)
     main = importlib.import_module("janett_ai.api.main")
-    with TestClient(main.app, headers={"X-API-Key": "k"}) as client:
-        assert client.get("/health").json()["spec_indexed"] is False
-        threads = [t for t in threading.enumerate() if t.name == "spec-index"]
-        for t in threads:
-            t.join(5)
-        assert client.get("/health").json()["spec_indexed"] is False
-    sys.modules.pop("janett_ai.api.main", None)
+    try:
+        with TestClient(main.app, headers={"X-API-Key": "k"}) as client:
+            assert client.get("/health").json()["spec_indexed"] is False
+            threads = [t for t in threading.enumerate() if t.name == "spec-index"]
+            for t in threads:
+                t.join(5)
+            assert client.get("/health").json()["spec_indexed"] is False
+    finally:
+        main._store.close()
+        sys.modules.pop("janett_ai.api.main", None)
 
 
 @pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
@@ -508,22 +516,15 @@ def test_upload_mixed_capture_reports_non_dis_and_passes(make):
     assert [v["rule_id"] for v in run["verdicts"] if v["outcome"] != "pass"] == []
 
 
-def test_dis_ports_are_configurable(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        client = TestClient(
-            create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000})), headers=KEY
-        )
-        pcap = _mixed_pcap(client)
-        body = client.post("/captures", files={"file": ("mixed.pcap", pcap)}).json()
-        assert (body["datagrams"], body["non_dis"]) == (0, 42)
-    finally:
-        store.close()
+def test_dis_ports_are_configurable(store):
+    client = TestClient(create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000})), headers=KEY)
+    pcap = _mixed_pcap(client)
+    body = client.post("/captures", files={"file": ("mixed.pcap", pcap)}).json()
+    assert (body["datagrams"], body["non_dis"]) == (0, 42)
 
 
-def test_main_reads_dis_ports(monkeypatch, tmp_path):
+def test_main_reads_dis_ports(monkeypatch):
     monkeypatch.setenv("JANETT_API_KEY", "k")
-    monkeypatch.setenv("JANETT_DB", str(tmp_path / "db"))
     monkeypatch.setenv("JANETT_DIS_PORTS", "nope")
     sys.modules.pop("janett_ai.api.main", None)
     with pytest.raises(ValueError, match="JANETT_DIS_PORTS"):
@@ -622,7 +623,7 @@ def _wait_for(predicate, seconds=5.0):
     return False
 
 
-def test_spec_indexes_in_background(tmp_path, monkeypatch):
+def test_spec_indexes_in_background(tmp_path, monkeypatch, store):
     release = threading.Event()
     started = threading.Event()
 
@@ -633,7 +634,6 @@ def test_spec_indexes_in_background(tmp_path, monkeypatch):
         return 1
 
     monkeypatch.setattr("janett_ai.api.app.index_pdf", slow_index)
-    store = Store(tmp_path / "db")
     store.replace_spec_pages([(1, "stale page from an earlier start")])
     app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
     try:
@@ -646,22 +646,17 @@ def test_spec_indexes_in_background(tmp_path, monkeypatch):
             assert _wait_for(lambda: client.get("/health").json()["spec_indexed"] is True)
     finally:
         release.set()
-        store.close()
 
 
-def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, caplog):
+def test_spec_index_failure_is_logged_and_app_serves(tmp_path, monkeypatch, caplog, store):
     def broken_index(store, path):
         raise ValueError("not a pdf")
 
     monkeypatch.setattr("janett_ai.api.app.index_pdf", broken_index)
-    store = Store(tmp_path / "db")
     app = create_app(store, FakeProvider([]), "secret", set(), spec_pdf=tmp_path / "spec.pdf")
-    try:
-        with TestClient(app, headers=KEY) as client:
-            assert _wait_for(lambda: "could not index" in caplog.text)
-            assert client.get("/health").json()["spec_indexed"] is False
-    finally:
-        store.close()
+    with TestClient(app, headers=KEY) as client:
+        assert _wait_for(lambda: "could not index" in caplog.text)
+        assert client.get("/health").json()["spec_indexed"] is False
 
 
 class _SdkFailure:
@@ -675,19 +670,15 @@ class _SdkFailure:
         raise ProviderError(raw="overloaded", message="OverloadedError: overloaded")
 
 
-def test_provider_error_message_reaches_502s(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        client = TestClient(create_app(store, _SdkFailure(), "secret", set()), headers=KEY)
-        r = client.post("/requirements/UC1.5/draft")
-        assert r.status_code == 502
-        assert "OverloadedError: overloaded" in r.json()["errors"][0]
-        run = _run(client, _generate(client, faults=["bad_length"])["id"])
-        r = client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain")
-        assert r.status_code == 502
-        assert r.json()["detail"] == "OverloadedError: overloaded"
-    finally:
-        store.close()
+def test_provider_error_message_reaches_502s(store):
+    client = TestClient(create_app(store, _SdkFailure(), "secret", set()), headers=KEY)
+    r = client.post("/requirements/UC1.5/draft")
+    assert r.status_code == 502
+    assert "OverloadedError: overloaded" in r.json()["errors"][0]
+    run = _run(client, _generate(client, faults=["bad_length"])["id"])
+    r = client.post(f"/runs/{run['id']}/verdicts/SEED-LENGTH/explain")
+    assert r.status_code == 502
+    assert r.json()["detail"] == "OverloadedError: overloaded"
 
 
 def test_packets_lists_dis_records(make):
@@ -747,6 +738,139 @@ def test_manual_review_rejects_unknown_requirement(make):
     r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
     assert r.status_code == 422
     assert "UC9.9" in r.text
+
+
+def _verdict(packets, verdict="fail", reason="x", requirement="UC1.4", **extra):
+    return {"requirement": requirement, "packets": packets, "verdict": verdict, "reason": reason, **extra}
+
+
+def test_fail_needs_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="   ")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422
+    assert "A fail needs a reason." in r.text
+
+
+def test_verdicts_round_trip_with_flags_and_score(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    clean = next(i for i in range(50) if i not in packets)
+    verdicts = [_verdict(packets, reason=" long ", field="length"), _verdict([clean], "pass", "")]
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 3, "verdicts": verdicts})
+    assert r.status_code == 200, r.text
+    review = r.json()
+    assert sorted(review["verdicts"], key=lambda v: v["verdict"]) == [
+        {**_verdict(packets, reason="long", field="length")},
+        {**_verdict([clean], "pass", ""), "field": None},
+    ]
+    assert review["flags"] == [
+        {
+            "requirement": "UC1.4",
+            "packets": packets,
+            "note": "long",
+            "rule_id": None,
+            "rule_version": None,
+            "status": "confirmed",
+            "reason": "",
+        }
+    ]
+    row = next(s for s in review["score"] if s["requirement"] == "UC1.4")
+    assert (row["recall"], row["passed_clean"], row["passed_faulty"]) == (1.0, 1, 0)
+    assert client.get(f"/manual-reviews/{review['id']}").json() == review
+
+
+def test_packet_outside_capture_422(make):
+    client = make()
+    capture_id, _ = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict([10**6], "pass", "")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and str(10**6) in r.text
+
+
+def test_unknown_field_422(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, field="no_such_field")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and "no_such_field" in r.text
+
+
+def test_duplicate_packet_verdict_422(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets), _verdict(packets[:1], "pass", "")]}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    assert r.status_code == 422 and "two verdicts" in r.text
+    assert client.get(f"/captures/{capture_id}/manual-reviews").json() == []
+
+
+def test_old_flags_body_still_works(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 200, r.text
+    assert r.json()["verdicts"][0]["reason"] == "No reason recorded"
+    assert r.json()["flags"][0]["packets"] == packets
+
+
+def test_old_flags_overlapping_merge_into_one_fail(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flags = [
+        {"requirement": "UC1.4", "packets": packets, "note": "a"},
+        {"requirement": "UC1.4", "packets": packets[:1], "note": "   "},
+    ]
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": flags})
+    assert r.status_code == 200, r.text
+    by_packet = {v["packets"][0]: v["reason"] for v in r.json()["verdicts"] if len(v["packets"]) == 1}
+    assert by_packet[packets[0]] == "a; No reason recorded"
+
+
+def test_old_flag_with_blank_note_gets_a_default_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets, "note": "   "}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 200, r.text
+    assert r.json()["verdicts"][0]["reason"] == "No reason recorded"
+
+
+def test_compare_shows_manual_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="wrong size")]}
+    client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    rows = client.get(f"/captures/{capture_id}/compare").json()["rows"]
+    row = next(r for r in rows if r["requirement"] == "UC1.4")
+    assert row["manual"]["manual_reason"] == {str(p): "wrong size" for p in packets}
+    other = next(r for r in rows if r["requirement"] != "UC1.4")
+    assert other["manual"]["manual_reason"] == {}
+
+
+def test_compare_shows_the_agents_reason_and_your_pass_counts(make):
+    from janett_ai.core.score import Finding
+
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    clean = next(i for i in range(50) if i not in packets)
+    body = {"seconds": 1, "verdicts": [_verdict(packets, reason="wrong size"), _verdict([clean], verdict="pass")]}
+    client.post(f"/captures/{capture_id}/manual-reviews", json=body)
+    run_id = client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+    base = {"rule_id": "R", "rule_version": 1, "outcome": "fail", "citations": [], "fields": [], "round": 1}
+    for explanation in ("An early invented explanation.", "The latest invented explanation."):
+        obs = {**base, "packet": packets[0], "assessment": "agree", "explanation": explanation}
+        client.store.add_agent_step(run_id, "observation", obs, role="observer", round=1)
+    finding = Finding(requirement="UC1.4", packets=packets, note="An invented finding note.")
+    client.store.finish_agent_run(run_id, "done", [finding], "", None, 1)
+    row = next(r for r in client.get(f"/captures/{capture_id}/compare").json()["rows"] if r["requirement"] == "UC1.4")
+    assert row["ai"]["agent_reason"] == {
+        str(p): "The latest invented explanation." if p == packets[0] else "An invented finding note." for p in packets
+    }
+    assert (row["manual"]["passed_clean"], row["manual"]["passed_faulty"]) == (1, 0)
+    assert "passed_clean" not in row["ai"]
 
 
 def test_manual_review_without_ground_truth(make):
@@ -844,7 +968,7 @@ def test_models_lists_choices(make):
 
 
 def test_agent_run_done_and_scored(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     r = _start_agent(client, capture_id, observer_budget=0)
@@ -852,7 +976,8 @@ def test_agent_run_done_and_scored(make):
     run = _wait_agent(client, r.json()["id"])
     assert run["status"] == "done", run
     assert run["score"][0]["recall"] == 1.0
-    assert [s["role"] for s in run["steps"] if s["kind"] in ("model", "tool")] == ["controller"] * 6
+    # Monitoring's capture summary, then three model turns and their three tool calls.
+    assert [s["role"] for s in run["steps"] if s["kind"] in ("model", "tool")] == ["controller"] * 7
     assert [(p["id"], p["status"]) for p in run["proposed"]] == [("AI-uc14-len", "draft")]
     assert run["seconds"] >= 0
     assert (run["skill_name"], run["skill_version"], run["model"]) == ("header-identification", 1, "fake:m")
@@ -864,16 +989,17 @@ def test_agent_run_done_and_scored(make):
 def test_agent_runs_list_newest_first_with_a_limit(make):
     client = make()
     capture_id = _generate(client, faults=["bad_length"])["id"]
-    ids = [
-        client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False) for _ in range(3)
-    ]
+    ids = []
+    for _ in range(3):
+        ids.append(client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False))
+        client.store.finish_agent_run(ids[-1], "done", [], "", None, 1.0)  # one run runs at a time
     assert [r["id"] for r in client.get("/agent-runs").json()] == ids[::-1]
     assert [r["id"] for r in client.get("/agent-runs?limit=2").json()] == ids[:0:-1]
     assert client.get("/agent-runs?limit=0").status_code == 422
 
 
 def test_agent_run_scores_only_its_requirement(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length", "exercise_zero"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
@@ -883,7 +1009,7 @@ def test_agent_run_scores_only_its_requirement(make):
 
 
 def test_agent_run_provider_failure(make):
-    client = make(chat=FakeChatProvider([ProviderError(message="connection refused")]))
+    client = make(chat=FakeChatProvider([expect(), ProviderError(message="connection refused")]))
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert run["status"] == "failed"
@@ -891,7 +1017,7 @@ def test_agent_run_provider_failure(make):
 
 
 def test_agent_run_unexpected_exception_fails(make):
-    client = make(chat=FakeChatProvider([RuntimeError("boom")]))
+    client = make(chat=FakeChatProvider([expect(), RuntimeError("boom")]))
     capture_id = _generate(client)["id"]
     run = _wait_agent(client, _start_agent(client, capture_id).json()["id"])
     assert (run["status"], run["error"]) == ("failed", "boom")
@@ -947,7 +1073,7 @@ def test_stop_agent_run(make):
 
 
 def test_finish_failure_still_ends_the_run(make, monkeypatch):
-    client = make(chat=FakeChatProvider([finish(), finish()]))
+    client = make(chat=FakeChatProvider([expect(), finish(), expect(), finish()]))
     capture_id = _generate(client)["id"]
     real = client.store.finish_agent_run
     calls = []
@@ -968,7 +1094,7 @@ def test_finish_failure_still_ends_the_run(make, monkeypatch):
 
 
 def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
-    client = make(chat=FakeChatProvider([finish()]))
+    client = make(chat=FakeChatProvider([expect(), finish()]))
     capture_id = _generate(client)["id"]
     real_start = threading.Thread.start
 
@@ -988,7 +1114,7 @@ def test_thread_start_failure_is_500_and_frees_the_slot(make, monkeypatch):
 
 
 def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id = _generate(client, faults=["bad_length"])["id"]
     run_id = _start_agent(client, capture_id).json()["id"]
@@ -996,21 +1122,20 @@ def test_agent_run_poll_skips_the_pcap(make, monkeypatch):
     assert _wait_agent(client, run_id)["score"][0]["recall"] == 1.0
 
 
-def test_restart_fails_a_running_agent_run(tmp_path):
-    store = Store(tmp_path / "restart.db")
-    try:
-        capture_id = store.add_capture("c", b"x", None)
-        run_id = store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
-        client = TestClient(create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS), headers=KEY)
-        run = client.get(f"/agent-runs/{run_id}").json()
-        assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
-        assert store.running_agent_run() is None
-    finally:
-        store.close()
+def test_restart_fails_a_running_agent_run(make_store):
+    before = make_store()
+    capture_id = before.add_capture("c", b"x", None)
+    run_id = before.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+    before.close()
+    store = make_store(search_path=before.search_path)  # the restarted process opens the same database
+    client = TestClient(create_app(store, FakeProvider([]), "secret", set(), models=lambda: MODELS), headers=KEY)
+    run = client.get(f"/agent-runs/{run_id}").json()
+    assert (run["status"], run["error"]) == ("failed", "interrupted by a restart")
+    assert store.running_agent_run() is None
 
 
 def test_compare_three_sides(make):
-    client = make(chat=FakeChatProvider(happy_turns()))
+    client = make(chat=FakeChatProvider([expect(), *happy_turns()]))
     index_invented_spec(client.store)
     capture_id, packets = _planted_flag(client)
     flag = {"requirement": "UC1.4", "packets": packets}
@@ -1367,17 +1492,13 @@ def test_dis_upload_of_an_ipv6_pcap_is_422(make):
     assert client.get("/captures").json() and len(client.get("/captures").json()) == 1  # nothing was stored
 
 
-def test_dis_upload_with_udp_on_other_ports_keeps_its_200(tmp_path):
-    store = Store(tmp_path / "db")
-    try:
-        app = create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000}))
-        client = TestClient(app, headers=KEY)
-        pcap = _mixed_pcap(client)
-        r = client.post("/captures", files={"file": ("mixed.pcap", pcap)})
-        assert r.status_code == 200
-        assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
-    finally:
-        store.close()
+def test_dis_upload_with_udp_on_other_ports_keeps_its_200(store):
+    app = create_app(store, FakeProvider([]), "secret", set(), dis_ports=frozenset({4000}))
+    client = TestClient(app, headers=KEY)
+    pcap = _mixed_pcap(client)
+    r = client.post("/captures", files={"file": ("mixed.pcap", pcap)})
+    assert r.status_code == 200
+    assert (r.json()["datagrams"], r.json()["non_dis"]) == (0, 42)
 
 
 def test_ipv6_agent_run_evaluates_trials_as_ipv6(make):
@@ -1419,3 +1540,92 @@ def test_packet_404s_for_an_unknown_capture_or_index(make):
     assert client.get(f"/captures/{capture_id}/packets/999").status_code == 404
     assert client.get(f"/captures/{capture_id}/packets/-1").status_code == 404
     assert client.get("/captures/12345/packets/0").status_code == 404
+
+
+def test_health_lists_corpora(make):
+    corpora = make().get("/health").json()["corpora"]
+    assert {"dis", "ipv6"} <= set(corpora)
+
+
+def test_refresh_wakes_the_worker_and_health_reports_ready(make_store):
+    from janett_ai.core.embeddings import HashEmbedder
+
+    store = make_store()
+    app = create_app(store, FakeProvider([]), "secret", set(), embedder=HashEmbedder())
+    with TestClient(app, headers=KEY) as client:
+        assert client.post("/embeddings/refresh").status_code == 202
+        deadline = time.monotonic() + 10
+        while client.get("/health").json()["corpora"]["ipv6"] != "ready" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert client.get("/health").json()["corpora"]["ipv6"] == "ready"
+    assert store.vector_count("ipv6", "hash") == store.chunk_count("ipv6") > 0
+
+
+def _import_standard(client, n=7):
+    from janett_ai.core.standard import StandardRequirement
+
+    client.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i}",
+                revision=1,
+                text=f"Invented amber gauge sentence {i}.",
+                level="may" if i % 2 else "shall",
+                status="approved",
+            )
+            for i in range(n)
+        ]
+    )
+
+
+def test_standard_requirements_endpoint_paginates(make):
+    client = make()
+    _import_standard(client)
+    page = client.get("/standard-requirements?limit=3&offset=2").json()
+    assert page["total"] == 7 and page["ranked"] is False
+    assert [r["requirement_id"] for r in page["rows"]] == ["S-2", "S-3", "S-4"]
+    assert client.get("/standard-requirements?level=may").json()["total"] == 3
+    found = client.get("/standard-requirements?q=sentence 4&limit=2").json()
+    assert found["rows"][0]["requirement_id"] == "S-4"
+    assert client.get("/standard-requirements?limit=0").status_code == 422
+    assert client.get("/standard-requirements?level=must").status_code == 422
+
+
+def test_related_and_passages_endpoints(make):
+    client = make()
+    _import_standard(client)
+    assert client.get("/requirements/UC1.4/related").json() == []  # no vectors yet
+    assert client.get("/requirements/NOPE/related").status_code == 404
+    assert client.get("/requirements/IP6.2/related").json() == []  # the standard requirements are DIS only
+    index_rfcs(client.store)
+    found = client.get("/passages?corpus=ipv6&q=hop limit&k=3").json()
+    assert 0 < len(found) <= 3
+    assert set(found[0]) == {"chunk_id", "page", "text"}
+    assert client.get("/passages?corpus=other&q=x").status_code == 422
+
+
+def test_standard_requirements_search_pages_past_the_first_candidates(make):
+    from janett_ai.core.standard import StandardRequirement
+
+    client = make()
+    client.store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"M-{i:02d}",
+                revision=1,
+                text=f"Invented marble sentence {i}.",
+                level="shall",
+                status="ok",
+            )
+            for i in range(60)
+        ]
+    )
+    first = client.get("/standard-requirements?q=marble&limit=25&offset=0").json()
+    second = client.get("/standard-requirements?q=marble&limit=25&offset=25").json()
+    assert first["ranked"] is True and second["ranked"] is True
+    assert len(first["rows"]) == 25 and len(second["rows"]) == 25
+    ids = [r["requirement_id"] for r in first["rows"] + second["rows"]]
+    assert len(set(ids)) == 50
+    assert second["total"] >= 50
+    past = client.get("/standard-requirements?q=marble&limit=25&offset=500").json()
+    assert past["rows"] == []

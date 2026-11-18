@@ -63,12 +63,13 @@ def test_wizard_end_to_end(page, theme):
     for packet in planted.packets:
         page.locator(f'#manual-grid .ag-center-cols-container .ag-row[row-id="{packet}"]').click()
     expect(page.locator("#manual-selection")).not_to_have_text("No packets selected.")
-    page.locator("#manual-flag").click()
+    page.locator("#manual-note").fill("Length is wrong")
+    page.locator("#manual-fail").click()
     page.locator("#manual-submit").click()
     expect(page.locator("#wizard-text")).to_contain_text("Review submitted")
     page.locator("#wizard-next").click()
 
-    # 4. AI analysis: run the scripted agent.
+    # 4. AI Enabler: run the scripted agent.
     page.wait_for_url("**/ai?*")
     expect(page.locator("#agent-model")).to_contain_text("Scripted demo")
     page.locator("#agent-run").click()
@@ -218,3 +219,86 @@ def test_a_failed_run_shows_in_the_guided_banner(page, api_url, monkeypatch):
     note = page.locator("#ai-canvas-note p")
     expect(note).to_contain_text("The run failed")
     assert _contrast(note) >= AA
+
+
+def test_rag_knowledge_searches_and_filters_standard_requirements(page, e2e_store):
+    from janett_ai.core.embeddings import HashEmbedder, embed_pending
+    from janett_ai.core.standard import StandardRequirement
+
+    e2e_store.upsert_standard_requirements(
+        [
+            StandardRequirement(
+                requirement_id=f"S-{i}",
+                revision=1,
+                text=f"Invented amber gauge sentence {i}.",
+                level="may" if i % 2 else "shall",
+                status="approved",
+            )
+            for i in range(6)
+        ]
+        + [
+            StandardRequirement(
+                requirement_id="S-9", revision=1, text="Invented cobalt dial note.", level="should", status="draft"
+            )
+        ]
+    )
+    embed_pending(e2e_store, HashEmbedder(), "standard")
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="RAG Knowledge", exact=True).click()
+    page.wait_for_url("**/knowledge")
+    page.get_by_role("link", name="Standard requirements").click()
+    page.wait_for_url("**tab=requirements")
+    rows = page.locator("#knowledge-grid .ag-center-cols-container .ag-row")
+    expect(rows).to_have_count(7)
+    expect(page.locator("#knowledge-range")).to_have_text(re.compile(r"Showing 1.7 of 7"))
+
+    # Search: the ranked label says "best matches", not an exact count.
+    page.locator("#knowledge-q").fill("cobalt dial")
+    page.locator("#knowledge-q").press("Enter")
+    expect(page.locator("#knowledge-range")).to_contain_text("of the best matches")
+    expect(page.locator("#knowledge-grid")).to_contain_text("S-9")
+
+    # Filter to shall: only the shall rows remain.
+    page.locator("#knowledge-q").fill("")
+    page.locator("#knowledge-q").press("Enter")
+    page.locator("#knowledge-level").click()
+    page.get_by_role("option", name="shall", exact=True).click()
+    expect(rows).to_have_count(3)
+    expect(page.locator("#knowledge-grid")).not_to_contain_text("S-9")
+    page.wait_for_load_state("networkidle")
+    assert_no_dash_errors(page)
+
+    # New check: each requirement card lists related standard requirements, with the text on hover.
+    page.goto("/new?step=usecase")
+    related = page.get_by_text("Related standard requirements").first
+    expect(related).to_be_visible(timeout=15_000)
+    expect(page.locator("[title^='Invented']").first).to_be_attached()
+    page.wait_for_load_state("networkidle")
+    assert_no_dash_errors(page)
+
+
+def test_manual_review_marks_pass_and_fail_with_a_reason(page, api_url):
+    capture_id = _hello_capture(api_url, "UC1.4")
+    page.goto(f"/manual?capture={capture_id}&usecase=UC1.4")
+    page.locator("#manual-start").click()
+    row = '#manual-grid .ag-center-cols-container .ag-row[row-id="{}"]'
+
+    # A fail waits for a reason.
+    page.locator(row.format(2)).click()
+    expect(page.locator("#manual-fail")).to_be_disabled()
+    page.locator("#manual-note").fill("   ")
+    expect(page.locator("#manual-fail")).to_be_disabled()
+    page.locator("#manual-note").fill("Length is wrong")
+    page.locator("#manual-fail").click()
+    expect(page.locator("#manual-flags-list")).to_contain_text("Length is wrong")
+    expect(page.locator(row.format(2)).locator('[col-id="verdict"]')).to_have_text("Fail")
+
+    page.locator(row.format(3)).click()
+    page.locator("#manual-pass").click()
+    expect(page.locator(row.format(3)).locator('[col-id="verdict"]')).to_have_text("Pass")
+
+    page.locator("#manual-submit").click()
+    expect(page.locator("#manual-score")).to_contain_text("Review submitted")
+    expect(page.locator("#manual-score")).to_contain_text("Passes on clean packets")
+
+    page.goto(f"/compare?capture={capture_id}&usecase=UC1.4")
+    expect(page.locator("#compare-table")).to_contain_text("Your reason: Length is wrong")
