@@ -34,6 +34,7 @@ _log = logging.getLogger(__name__)
 OBSERVER_PASSAGES = 4
 MAX_ROUNDS = 3
 NO_DISPUTE = "The run ends here, because the observer disputed no verdict with a verified citation."
+ROUND_LIMIT = f"The run ends here, because it reached the limit of {MAX_ROUNDS} rounds."
 NO_TRIAL = "No rule was trial-run, so there was nothing to observe."
 NO_DECISION = "The controller gave no valid decision."
 NO_OBSERVATION = "The observer gave no observation."
@@ -280,8 +281,10 @@ def run_roles(
             decision = _decide(controller, ctx, round_, findings, observations, think)
         except Exception as exc:  # noqa: BLE001 - a broken decision ends the run but keeps its findings
             decision = Decision(round=round_, action="stop", reason=f"{DECISION_FAILED} {_describe(exc)}", final=True)
-        if not decision.final and not disputed:
-            decision = decision.model_copy(update={"reason": f"{decision.reason} {NO_DISPUTE}".strip(), "final": True})
+        # A decision to go on ends the run without a verified dispute, or at the round limit, and says why (D49).
+        if decision.action in ("revise_rule", "rerun_observer") and (not disputed or decision.final):
+            why = ROUND_LIMIT if disputed else NO_DISPUTE
+            decision = decision.model_copy(update={"reason": f"{decision.reason} {why}".strip(), "final": True})
         record("decision", decision.model_dump(mode="json"), "controller", round_)
         if decision.final:
             break

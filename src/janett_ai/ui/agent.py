@@ -16,6 +16,7 @@ DEFAULT_OBSERVER_BUDGET, MAX_OBSERVER_BUDGET = 8, 50
 NO_CHOICE = "Choose a capture, a requirement, and a model first."
 NO_RUN = "Choose a run first."
 STOPPING = "Stopping… (takes effect after the current step)"
+RERUN = "rerun_observer"
 
 
 # Pure helpers
@@ -39,8 +40,14 @@ def status_line(run: dict, now: datetime | None = None, stopping: bool = False) 
         # The 15-step limit applies to each round, so the count restarts when a round begins.
         controller = [s for s in run.get("steps") or [] if s.get("role", "controller") == "controller"]
         latest = max((s.get("round", 1) for s in controller), default=1)
-        step = sum(1 for s in controller if s["kind"] == "model" and s.get("round", 1) == latest)
         elapsed = _elapsed(run["created"], now or datetime.now(UTC))
+        # A rerun_observer round takes no controller steps: only BAU reviews the disputed packets again.
+        if any(
+            s["kind"] == "round" and s.get("round") == latest and (s.get("content") or {}).get("action") == RERUN
+            for s in controller
+        ):
+            return f"Running: round {latest}, BAU reviews the disputed packets again · {elapsed} s"
+        step = sum(1 for s in controller if s["kind"] == "model" and s.get("round", 1) == latest)
         return f"Running: step {step} of {MAX_STEPS} · {elapsed} s"
     if status == "done":
         count = len(run.get("findings") or [])

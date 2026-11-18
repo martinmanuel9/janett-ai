@@ -23,6 +23,18 @@ def test_status_line():
     assert agent.status_line({"status": "stopped", "error": "Stopped by the user."}) == "Stopped: Stopped by the user."
 
 
+def test_status_line_during_a_rerun_observer_round():
+    created = "2026-11-16 12:00:00"
+    first = [model_step(1), model_step(2)]
+    rerun = {"step": 3, "kind": "round", "round": 2, "role": "controller", "content": {"action": "rerun_observer"}}
+    observing = {"step": 4, "kind": "observation", "round": 2, "role": "observer", "content": {}}
+    running = {"status": "running", "created": created, "steps": [*first, rerun, observing]}
+    assert agent.status_line(running, NOW) == "Running: round 2, BAU reviews the disputed packets again · 37 s"
+    revise = {**rerun, "content": {"action": "revise_rule"}}
+    running = {"status": "running", "created": created, "steps": [*first, revise, {**model_step(5), "round": 2}]}
+    assert agent.status_line(running, NOW) == "Running: step 1 of 15 · 37 s"
+
+
 def test_start_conflict_becomes_alert():
     client = FakeClient(start_agent=ApiError(409, "Another agent run is in progress."))
     run_id, alert = agent.start(client, 3, "UC1.1", "m", False)

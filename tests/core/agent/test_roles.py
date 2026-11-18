@@ -5,6 +5,7 @@ from janett_ai.core.agent.roles import (
     NO_DECISION,
     NO_DISPUTE,
     NO_TRIAL,
+    ROUND_LIMIT,
     Decision,
     Observation,
     RunSettings,
@@ -254,6 +255,17 @@ def test_rounds_stop_at_the_cap(ctx):
     assert MAX_ROUNDS == 3
     assert [(d.round, d.final) for d in decisions(steps)] == [(1, False), (2, False), (3, True)]
     assert [r for k, *_, r in steps if k == "round"] == [2, 3]
+    assert decisions(steps)[-1].reason == f"Still. {ROUND_LIMIT}"
+
+
+def test_round_three_without_a_dispute_says_why_it_ends(ctx):
+    index_invented_spec(ctx.store)
+    again = [observe("dispute"), decide("revise_rule", "Still disputed."), expect(), *SECOND_ROUND]
+    turns = [expect(), *happy_turns(), *again, *again, observe("agree"), decide("revise_rule", "Try once more.")]
+    _, steps, _ = run(ctx, turns, observer_budget=1)
+    last = decisions(steps)[-1]
+    assert (last.round, last.action, last.final) == (3, "revise_rule", True)
+    assert last.reason == f"Try once more. {NO_DISPUTE}"
 
 
 def test_rerun_observer_reviews_only_disputed_packets(ctx, planted):
