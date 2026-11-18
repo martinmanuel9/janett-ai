@@ -568,8 +568,7 @@ manual verdicts, naming, and the architecture view.
   at most 150 characters. A model with a larger window gets a larger history
   budget: four characters per token, less 24,000 for the fixed parts, up to
   60,000. The model list offers `ornith-1.5:35b-32k`, which the GPU gate
-  admits since its calibration on 2026-11-18. Calibrating a 32K model through the GPU gate comes later and needs
-  a maintenance window.
+  admits since its calibration on 2026-11-18.
 
 ## Out of scope for v1
 
