@@ -361,8 +361,10 @@ Set these in the run settings on **AI Enabler**:
 | **Policy check**     | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks
-`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b-32k` for
-any other model. A run stops after 900 seconds.
+`ornith-1.5:9b` when the run's model is an Ornith 35B model, `qwen3.6:latest`
+for `ornith-1.5:9b`, and `ornith-1.5:35b-32k` for any other model. A GPU gate
+runs the 9B model beside a 35B model, so a run never waits for the gate to swap
+big models. A run stops after 900 seconds.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
 decision. **Observer** shows one card for each reviewed packet, with the

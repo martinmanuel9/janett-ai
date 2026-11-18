@@ -364,7 +364,8 @@ app, and adds local vector search over the specifications.
 - **D50. The critic's model.** The critic uses a different local model
   family from the controller and observer by default: `qwen3.6` criticizes
   Ornith, and Ornith 35B criticizes any other model. The run form can pick
-  another critic or none.
+  another critic or none. *Amended 2026-11-18 (D82):* Ornith 9B criticizes
+  the Ornith 35B models.
 - **D51. Strict citations.** A citation names a passage of the spec and an
   exact quote. Code checks that the quote appears in that passage, ignoring
   differences in whitespace. A citation is **verified** when the quote is
@@ -591,6 +592,14 @@ manual verdicts, naming, and the architecture view.
   follow the table's order after sorting and filtering, and the arrow keys do
   nothing while the focus is in a text box or a dropdown. Bulk marking under the
   table stays. On Compare and AI Enabler the popup is read-only.
+- **D82. A small critic (Q42).** Each time a big model takes the GPU, the
+  gate rests it for 60 seconds, so a Qwen critic cost a run two swaps, about
+  130 of its 233 seconds. `ornith-1.5:9b` is a small-lane model that the gate
+  runs beside a big model, so it's the automatic critic for the Ornith 35B
+  models. It's a smaller model of the same family, so the check is less
+  independent than Qwen's. Calibrating a small model of another family as the
+  critic comes later, in a maintenance window. The observer still reviews 8
+  packets (Q43).
 
 ## Out of scope for v1
 

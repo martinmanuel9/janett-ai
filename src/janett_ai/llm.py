@@ -316,11 +316,16 @@ def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
 def default_critic(model_id: str, env: Mapping[str, str] = os.environ) -> str | None:
     """Returns the critic model for a run of `model_id`, from another model family, or None when it isn't available.
 
-    Qwen criticizes Ornith, and Ornith 35B with the 32K context criticizes any other model. The scripted demo criticizes itself.
+    Ornith 9B criticizes the Ornith 35B models: the GPU gate runs it beside a big model, so a run never swaps big
+    models and waits out the gate's rest (D82). Qwen criticizes Ornith 9B, and Ornith 35B with the 32K context
+    criticizes any other model. The scripted demo criticizes itself.
     """
+    model = model_id.split(":", 1)[-1]
     if model_id == SCRIPTED_MODEL["id"]:
         critic = SCRIPTED_MODEL["id"]
-    elif model_id.split(":", 1)[-1].startswith("ornith"):
+    elif model.startswith("ornith-1.5:35b"):
+        critic = "ollama:ornith-1.5:9b"
+    elif model.startswith("ornith"):
         critic = "ollama:qwen3.6:latest"
     else:
         critic = f"ollama:{DEFAULT_OLLAMA_MODEL}"
