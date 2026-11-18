@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12, FastAPI, Dash 4.5, `psycopg[binary,pool]` 3, `pgvector` (in the Supabase image), `testcontainers[postgres]`, React 18 and TypeScript for `janett_ui`.
 
-**Spec:** `docs/design.md` decisions D58–D76, and `PLAN.md` revisions R1–R22 (Codex-reviewed; the revisions override PLAN.md's earlier numbered steps). Read both.
+**Spec:** `docs/design.md` decisions D58–D76, and `docs/superpowers/plans/2026-11-17-slice-6-codex-plan.md` revisions R1–R22 (Codex-reviewed; the revisions override PLAN.md's earlier numbered steps). Read both.
 
 ## Global Constraints
 

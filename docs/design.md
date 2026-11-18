@@ -531,7 +531,7 @@ manual verdicts, naming, and the architecture view.
   all six JANETT Module services and the four not built marked so.
   `containers.md` gains the `db` service, and `data-model.md` follows the new
   schema.
-- **D76. Delivery.** One plan, one `/codex-review` round on `PLAN.md`, then
+- **D76. Delivery.** One plan, one `/codex-review` round on the plan (`docs/superpowers/plans/2026-11-17-slice-6-codex-plan.md`), then
   subagents in a worktree. A preview stack on port 18050 runs with its own
   project, image, and database volume, and the DIS PDF mounted. A browser
   walkthrough comes before the merge, which happens only when you ask.
