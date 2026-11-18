@@ -23,14 +23,13 @@ from janett_ai.core.agent.tools import AgentContext, effective_tools
 from janett_ai.core.capture import DEFAULT_DIS_PORTS, PcapError, looks_like_pcap, read_pcap
 from janett_ai.core.chunks import is_number
 from janett_ai.core.citations import page_label, resolve, rule_citations
-from janett_ai.core.db.backfill import NO_REASON
 from janett_ai.core.drafting import DraftError, critique, draft_rules, explain
 from janett_ai.core.embeddings import Embedder, EmbeddingWorker
 from janett_ai.core.generate import Scenario, generate, hello_world
 from janett_ai.core.ipv6.csv_import import CsvError, Labels, ipv6_csv_records
 from janett_ai.core.ipv6.generate import generate_ipv6, ipv6_hello_world, notebook_example
 from janett_ai.core.ipv6.packets import ipv6_records
-from janett_ai.core.manual import ManualVerdict
+from janett_ai.core.manual import ManualVerdict, merge_flags
 from janett_ai.core.provider import ChatProvider, Provider, ProviderError
 from janett_ai.core.records import Protocol, capture_records, fields_for
 from janett_ai.core.requirements import Requirement, load_requirements
@@ -584,14 +583,11 @@ def create_app(
         for flag in body.flags:
             if flag.status != "confirmed" or flag.reason:
                 raise HTTPException(422, "A manual flag is always confirmed; leave out status and reason.")
-            verdicts.append(
-                ManualVerdict(
-                    requirement=flag.requirement,
-                    packets=flag.packets,
-                    verdict="fail",
-                    reason=flag.note or NO_REASON,
-                )
-            )
+        merged = merge_flags((f.requirement, f.packets, f.note) for f in body.flags)
+        verdicts += [
+            ManualVerdict(requirement=requirement, packets=[packet], verdict="fail", reason=reason)
+            for (requirement, packet), reason in merged.items()
+        ]
         seen: set[tuple[str, int]] = set()
         for v in verdicts:
             if v.requirement not in requirements:

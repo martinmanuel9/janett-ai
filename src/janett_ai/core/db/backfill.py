@@ -6,7 +6,7 @@ Each backfill is idempotent: a second run finds nothing to fill and returns 0.
 import psycopg
 from psycopg.rows import tuple_row
 
-NO_REASON = "No reason recorded"
+from janett_ai.core.manual import merge_flags
 
 
 def backfill_manual_verdicts(conn: psycopg.Connection) -> int:
@@ -25,11 +25,14 @@ def backfill_manual_verdicts(conn: psycopg.Connection) -> int:
         )
         .fetchall()
     )
-    reasons: dict[tuple[int, str, int], list[str]] = {}
+    by_review: dict[int, list[tuple[str, list[int], str]]] = {}
     for review_id, requirement, packets, note in flags:
-        for packet in dict.fromkeys(packets):
-            reasons.setdefault((review_id, requirement, packet), []).append(note.strip() or NO_REASON)
-    rows = [(*key, "; ".join(notes)) for key, notes in reasons.items()]
+        by_review.setdefault(review_id, []).append((requirement, packets, note))
+    rows = [
+        (review_id, requirement, packet, reason)
+        for review_id, review_flags in by_review.items()
+        for (requirement, packet), reason in merge_flags(review_flags).items()
+    ]
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO manual_verdicts (review_id, requirement, packet, verdict, reason) "

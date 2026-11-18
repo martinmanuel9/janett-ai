@@ -816,6 +816,28 @@ def test_old_flags_body_still_works(make):
     assert r.json()["flags"][0]["packets"] == packets
 
 
+def test_old_flags_overlapping_merge_into_one_fail(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flags = [
+        {"requirement": "UC1.4", "packets": packets, "note": "a"},
+        {"requirement": "UC1.4", "packets": packets[:1], "note": "   "},
+    ]
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": flags})
+    assert r.status_code == 200, r.text
+    by_packet = {v["packets"][0]: v["reason"] for v in r.json()["verdicts"] if len(v["packets"]) == 1}
+    assert by_packet[packets[0]] == "a; No reason recorded"
+
+
+def test_old_flag_with_blank_note_gets_a_default_reason(make):
+    client = make()
+    capture_id, packets = _planted_flag(client)
+    flag = {"requirement": "UC1.4", "packets": packets, "note": "   "}
+    r = client.post(f"/captures/{capture_id}/manual-reviews", json={"seconds": 1, "flags": [flag]})
+    assert r.status_code == 200, r.text
+    assert r.json()["verdicts"][0]["reason"] == "No reason recorded"
+
+
 def test_compare_shows_manual_reason(make):
     client = make()
     capture_id, packets = _planted_flag(client)
