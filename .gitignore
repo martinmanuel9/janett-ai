@@ -17,3 +17,6 @@ frontend/janett_ui/
 src/janett_ui/
 src/janett_ai/ui/assets/janett.css
 src/janett_ai/ui/assets/files/
+
+# Demo recordings, frames, and renders. They can show licensed standard text, so they stay out of git.
+demo/output/
