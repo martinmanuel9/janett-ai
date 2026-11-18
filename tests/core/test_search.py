@@ -226,6 +226,22 @@ def test_worker_marks_a_failing_embedder_failed(store):
         worker.stop()
 
 
+def test_worker_logs_one_traceback_per_failure_streak(store, caplog):
+    worker = EmbeddingWorker(store, FailingEmbedder(), ("ipv6",), interval_s=3600)
+    with caplog.at_level("WARNING", logger="janett_ai.core.embeddings"):
+        for _ in range(3):
+            worker._pass("ipv6")
+        worker._embedder = HashEmbedder()
+        worker._pass("ipv6")
+        worker._embedder = FailingEmbedder()
+        store.replace_chunks("ipv6", [Chunk("ipv6", "z#1", "z", 1, 0, 1, "Another invented passage.")])
+        worker._pass("ipv6")
+    records = [r for r in caplog.records if "embed the ipv6" in r.getMessage()]
+    assert [r.exc_info is not None for r in records] == [True, False, False, True]
+    assert records[1].getMessage().startswith("still can't embed the ipv6 passages (")
+    assert worker.status()["ipv6"] == "failed"
+
+
 STANDARD_KEYS = {
     "requirement_id", "revision", "level", "status", "context", "text", "pdu_types", "fields", "not_checkable"
 }  # fmt: skip

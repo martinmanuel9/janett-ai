@@ -111,7 +111,8 @@ class EmbeddingWorker:
     """Keeps passage vectors current in a background thread.
 
     It runs one pass at `start()`, then again every `interval_s` seconds and whenever `wake()` is called.
-    A failing embedder marks its corpus `failed` and the next pass retries it.
+    A failing embedder marks its corpus `failed` and the next pass retries it. The first failure in a row logs a
+    traceback; the ones after it log one line each, until a pass succeeds.
     """
 
     def __init__(
@@ -130,6 +131,7 @@ class EmbeddingWorker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._failing: set[str] = set()  # corpora whose last pass failed; only the worker thread touches it
 
     def start(self) -> None:
         """Starts the thread. Does nothing when it already runs."""
@@ -172,12 +174,20 @@ class EmbeddingWorker:
         try:
             if not self._store.chunk_count(corpus):
                 self._set(corpus, "indexing")
+                self._failing.discard(corpus)
                 return
             if self._store.pending_embeddings(corpus, self._embedder.name, 1):
                 self._set(corpus, "embedding")
                 embed_pending(self._store, self._embedder, corpus, stop=self._stop)
             if not self._stop.is_set():
                 self._set(corpus, "ready")
-        except Exception:  # noqa: BLE001 - a down embedder or database must not kill the worker
-            _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
+            self._failing.discard(corpus)
+        except Exception as exc:  # noqa: BLE001 - a down embedder or database must not kill the worker
+            if corpus in self._failing:
+                _log.warning(
+                    "still can't embed the %s passages (%s); search uses keywords only", corpus, type(exc).__name__
+                )
+            else:
+                _log.warning("could not embed the %s passages; search uses keywords only", corpus, exc_info=True)
+                self._failing.add(corpus)
             self._set(corpus, "failed")
