@@ -25,6 +25,7 @@ from janett_ai.core.requirements import load_requirements
 from janett_ai.core.rules.model import Rule, Verdict, load_seed_rules
 from janett_ai.core.score import Finding
 from janett_ai.core.skills import Skill, load_builtin_skills, parse_skill, render_skill
+from janett_ai.core.standard import StandardRequirement
 
 # The fixed width of `chunk_embeddings.embedding`.
 EMBED_DIM = 1024
@@ -49,8 +50,8 @@ _AGENT_RUN_COLUMNS = (
 )
 
 
-# Corpora whose passages get vectors. Task 6 adds "standard".
-_EMBEDDING_CORPORA = ("dis", "ipv6")
+# Corpora whose passages get vectors. "standard" is the imported requirements, keyed `{requirement_id}@{revision}`.
+_EMBEDDING_CORPORA = ("dis", "ipv6", "standard")
 
 # Sorts numeric page labels (DIS pages) by number and leaves other labels to their text order.
 _PAGE_ORDER = "(CASE WHEN {p} ~ '^[0-9]+$' THEN {p}::bigint END), {p} COLLATE \"C\""
@@ -319,8 +320,10 @@ class Store:
         return [_to_chunk(r) for r in rows]
 
     def chunk_count(self, corpus: str) -> int:
-        """Returns the number of stored passages in `corpus`."""
+        """Returns the number of stored passages in `corpus`. For `standard`, the number of requirement revisions."""
         with self._tx() as conn:
+            if corpus == "standard":
+                return int(conn.execute("SELECT count(*) AS n FROM standard_requirements").fetchone()["n"])
             row = conn.execute("SELECT count(*) AS n FROM spec_chunks WHERE corpus = %s", (corpus,)).fetchone()
         return int(row["n"])
 
@@ -355,6 +358,16 @@ class Store:
         if corpus not in _EMBEDDING_CORPORA:
             raise ValueError(f"no embeddings for corpus {corpus!r}")
         with self._tx() as conn:
+            if corpus == "standard":
+                rows = conn.execute(
+                    "SELECT r.requirement_id || '@' || r.revision AS key, r.text, r.embed_hash "
+                    "FROM standard_requirements r LEFT JOIN standard_requirement_embeddings e "
+                    "ON e.requirement_id = r.requirement_id AND e.revision = r.revision AND e.model = %s "
+                    "WHERE e.requirement_id IS NULL OR e.embed_hash <> r.embed_hash "
+                    'ORDER BY r.requirement_id COLLATE "C", r.revision LIMIT %s',
+                    (model, limit),
+                ).fetchall()
+                return [(r["key"], r["text"], r["embed_hash"]) for r in rows]
             rows = conn.execute(
                 "SELECT c.chunk_id, c.text, c.embed_hash FROM spec_chunks c "
                 "LEFT JOIN chunk_embeddings e ON e.corpus = c.corpus AND e.chunk_id = c.chunk_id AND e.model = %s "
@@ -376,6 +389,19 @@ class Store:
         written = 0
         with self._tx() as conn:
             for chunk_id, embed_hash, vector in rows:
+                if corpus == "standard":
+                    requirement_id, _, revision = chunk_id.rpartition("@")
+                    cursor = conn.execute(
+                        "INSERT INTO standard_requirement_embeddings "
+                        "(requirement_id, revision, model, embed_hash, embedding) "
+                        "SELECT requirement_id, revision, %s, embed_hash, %s::extensions.vector "
+                        "FROM standard_requirements WHERE requirement_id = %s AND revision = %s AND embed_hash = %s "
+                        "ON CONFLICT (requirement_id, revision, model) "
+                        "DO UPDATE SET embed_hash = excluded.embed_hash, embedding = excluded.embedding",
+                        (model, _vector_text(vector), requirement_id, int(revision), embed_hash),
+                    )
+                    written += cursor.rowcount
+                    continue
                 cursor = conn.execute(
                     "INSERT INTO chunk_embeddings (corpus, chunk_id, model, embed_hash, embedding) "
                     "SELECT corpus, chunk_id, %s, embed_hash, %s::extensions.vector FROM spec_chunks "
@@ -386,6 +412,49 @@ class Store:
                 )
                 written += cursor.rowcount
         return written
+
+    def upsert_standard_requirements(self, rows: list[StandardRequirement]) -> dict[str, int]:
+        """Writes `rows` in one transaction and returns the counts by `level` and by `status`.
+
+        A row is matched by ID and revision. A changed text deletes that row's vectors. Any failure writes nothing.
+        """
+        with self._tx() as conn:
+            for r in rows:
+                digest = _sha256(r.text)
+                conn.execute(
+                    "DELETE FROM standard_requirement_embeddings e USING standard_requirements s "
+                    "WHERE e.requirement_id = s.requirement_id AND e.revision = s.revision "
+                    "AND s.requirement_id = %s AND s.revision = %s AND s.embed_hash <> %s",
+                    (r.requirement_id, r.revision, digest),
+                )
+                conn.execute(
+                    "INSERT INTO standard_requirements (requirement_id, revision, text, context, level, status, "
+                    "pdu_types, fields, not_checkable, not_checkable_reason, embed_hash) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (requirement_id, revision) DO UPDATE SET text = excluded.text, "
+                    "context = excluded.context, level = excluded.level, status = excluded.status, "
+                    "pdu_types = excluded.pdu_types, fields = excluded.fields, "
+                    "not_checkable = excluded.not_checkable, not_checkable_reason = excluded.not_checkable_reason, "
+                    "embed_hash = excluded.embed_hash, imported = now()",
+                    (
+                        r.requirement_id,
+                        r.revision,
+                        r.text,
+                        r.context,
+                        r.level,
+                        r.status,
+                        r.pdu_types,
+                        r.fields,
+                        r.not_checkable,
+                        r.not_checkable_reason,
+                        digest,
+                    ),
+                )
+        counts: dict[str, int] = {}
+        for key in ("level", "status"):
+            for value in {getattr(r, key) for r in rows}:
+                counts[f"{key}:{value}"] = sum(1 for r in rows if getattr(r, key) == value)
+        return counts
 
     def vector_count(self, corpus: str, model: str | None = None) -> int:
         """Returns how many passages of `corpus` have a vector, from `model` when it is set."""

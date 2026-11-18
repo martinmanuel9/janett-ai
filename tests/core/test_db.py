@@ -36,11 +36,11 @@ def test_redact_hides_password():
 
 def test_migrations_apply_once(db_schema):
     conninfo, path = db_schema
-    assert apply_migrations(conninfo, search_path=path) == ["0001_init.sql"]
+    assert apply_migrations(conninfo, search_path=path) == ["0001_init.sql", "0002_standard_requirements.sql"]
     assert apply_migrations(conninfo, search_path=path) == []
     with psycopg.connect(conninfo, options=f"-c search_path={path}") as conn:
         rows = conn.execute("select name, sha256 from schema_migrations").fetchall()
-    assert [r[0] for r in rows] == ["0001_init.sql"]
+    assert [r[0] for r in rows] == ["0001_init.sql", "0002_standard_requirements.sql"]
     assert len(rows[0][1]) == 64
 
 
@@ -75,7 +75,7 @@ def test_concurrent_migrations_apply_once(db_schema):
     for t in threads:
         t.join()
     assert not errors
-    assert sorted(results) == [[], ["0001_init.sql"]]
+    assert sorted(results) == [[], ["0001_init.sql", "0002_standard_requirements.sql"]]
 
 
 def test_vector_extension_available(db_schema):

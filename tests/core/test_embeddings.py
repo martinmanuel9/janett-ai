@@ -73,8 +73,8 @@ def test_models_keep_separate_vectors(store):
 
 
 def test_pending_embeddings_refuses_an_unknown_corpus(store):
-    with pytest.raises(ValueError, match="standard"):
-        store.pending_embeddings("standard", "hash")
+    with pytest.raises(ValueError, match="nonesuch"):
+        store.pending_embeddings("nonesuch", "hash")
 
 
 def test_another_dimension_is_refused(store):
