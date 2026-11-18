@@ -74,7 +74,11 @@ class Store:
             self.migrate()
         self._pool = open_pool(conninfo, search_path=search_path)
         if seed:
-            self.seed()
+            try:
+                self.seed()
+            except BaseException:
+                self._pool.close()
+                raise
 
     @property
     def search_path(self) -> str | None:

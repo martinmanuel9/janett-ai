@@ -1,6 +1,7 @@
 """The `janett` command line."""
 
 import argparse
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -22,7 +23,13 @@ def main(argv: list[str] | None = None) -> int:
         description="Copy a janett-ai SQLite database into the empty Postgres database that JANETT_DB_* names. "
         "Stop the API first.",
     )
-    migrate.add_argument("--from", dest="source", required=True, type=Path, help="Path to the SQLite database.")
+    migrate.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        default=Path(os.environ.get("JANETT_SQLITE_PATH", "/data/janett.db")),
+        help="Path to the SQLite database. Defaults to JANETT_SQLITE_PATH, or /data/janett.db.",
+    )
     args = parser.parse_args(argv)
     return _migrate_sqlite(args.source)
 

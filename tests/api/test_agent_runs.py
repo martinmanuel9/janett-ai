@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from janett_ai import llm
 from janett_ai.api.app import create_app
 from janett_ai.core.provider import FakeChatProvider, FakeProvider
+from janett_ai.core.store import Conflict
 from janett_ai.testing import ScriptedChat
 from tests.agent_turns import finish, index_invented_spec
 
@@ -143,3 +144,16 @@ def test_observations_keep_the_latest_per_round_and_packet(make):
         (2, 4, "agree"),
     ]
     assert run["decisions"] == []
+
+
+def test_start_maps_a_conflict_from_the_store_to_409(make, monkeypatch):
+    client = make(lambda _id: FakeChatProvider([finish()]))
+    capture_id = _capture(client)
+
+    def lose_the_race(*_args, **_kwargs):
+        raise Conflict("an agent run is already running")
+
+    monkeypatch.setattr(client.store, "add_agent_run", lose_the_race)
+    r = _start(client, capture_id)
+    assert r.status_code == 409, r.text
+    assert "already running" in r.json()["detail"]

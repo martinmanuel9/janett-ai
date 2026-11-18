@@ -5,7 +5,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
-from janett_ai.core.db import DatabaseConfigError, conninfo_from_env, migrate, redact
+from janett_ai.core.db import DatabaseConfigError, connect_with_retry, conninfo_from_env, migrate, redact
 from janett_ai.core.db.migrate import MigrationError, apply_migrations
 
 
@@ -82,3 +82,36 @@ def test_vector_extension_available(db_schema):
     conninfo, path = db_schema
     with psycopg.connect(conninfo, options=f"-c search_path={path}") as conn:
         assert conn.execute("select '[1,2,3]'::vector").fetchone() is not None
+
+
+def test_connect_with_retry_waits_for_the_database():
+    clock = iter([0.0, 1.0, 2.0, 3.0])
+    attempts = []
+
+    def connect():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise psycopg.OperationalError("not ready")
+        return "store"
+
+    slept = []
+    assert connect_with_retry(connect, timeout=60, interval=2, sleep=slept.append, clock=lambda: next(clock)) == "store"
+    assert (len(attempts), slept) == (3, [2, 2])
+
+
+def test_connect_with_retry_gives_up_after_the_timeout():
+    clock = iter([0.0, 30.0, 61.0])
+
+    def connect():
+        raise psycopg.OperationalError("not ready")
+
+    with pytest.raises(psycopg.OperationalError):
+        connect_with_retry(connect, timeout=60, interval=2, sleep=lambda _s: None, clock=lambda: next(clock))
+
+
+def test_connect_with_retry_does_not_hide_other_errors():
+    def connect():
+        raise MigrationError("bad checksum")
+
+    with pytest.raises(MigrationError):
+        connect_with_retry(connect, timeout=60, interval=2, sleep=lambda _s: None)

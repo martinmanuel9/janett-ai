@@ -402,3 +402,25 @@ def test_not_evaluated_is_stored_with_a_verdict(store):
 def test_approved_rules_filters_by_protocol(store):
     assert {r.protocol for r in store.approved_rules("ipv6")} == {"ipv6"}
     assert {r.protocol for r in store.approved_rules("dis")} == {"dis"}
+
+
+def test_a_failed_seed_closes_the_pool(db_schema, monkeypatch):
+    import janett_ai.core.store as store_module
+
+    conninfo, search_path = db_schema
+    pools = []
+    real_open_pool = store_module.open_pool
+
+    def spy(*args, **kwargs):
+        pools.append(real_open_pool(*args, **kwargs))
+        return pools[-1]
+
+    def boom(self):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(store_module, "open_pool", spy)
+    monkeypatch.setattr(Store, "seed", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        Store(conninfo, search_path=search_path)
+    assert len(pools) == 1
+    assert pools[0].closed

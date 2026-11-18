@@ -32,7 +32,7 @@ FROM python:3.12-slim
 RUN useradd --system --create-home --uid 10001 janett \
     && mkdir /data && chown janett /data
 COPY --from=build /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 JANETT_DB=/data/janett.db
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 JANETT_SQLITE_PATH=/data/janett.db
 USER janett
 WORKDIR /home/janett
 EXPOSE 8000 8050

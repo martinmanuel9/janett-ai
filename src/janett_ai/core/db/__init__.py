@@ -1,12 +1,14 @@
 """Postgres connection settings and pooling."""
 
 import os
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 
+import psycopg
 import psycopg_pool
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-__all__ = ["DatabaseConfigError", "conninfo_from_env", "open_pool", "redact"]
+__all__ = ["DatabaseConfigError", "connect_with_retry", "conninfo_from_env", "open_pool", "redact"]
 
 
 class DatabaseConfigError(Exception):
@@ -52,3 +54,25 @@ def open_pool(
     pool = psycopg_pool.ConnectionPool(conninfo, kwargs=kwargs, min_size=min_size, max_size=max_size, open=False)
     pool.open(wait=True)
     return pool
+
+
+def connect_with_retry[T](
+    connect: Callable[[], T],
+    *,
+    timeout: float = 60,
+    interval: float = 2,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> T:
+    """Returns `connect()`, trying again every `interval` seconds while Postgres refuses connections.
+
+    Raises the last `psycopg.OperationalError` once `timeout` seconds have passed. Any other error propagates at once.
+    """
+    start = clock()
+    while True:
+        try:
+            return connect()
+        except psycopg.OperationalError:
+            if clock() - start >= timeout:
+                raise
+            sleep(interval)

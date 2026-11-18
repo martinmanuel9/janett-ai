@@ -728,17 +728,20 @@ def create_app(
             running = store.running_agent_run()
             if running is not None:
                 raise HTTPException(409, f"Agent run {running} is still running.")
-            run_id = store.add_agent_run(
-                body.capture_id,
-                req.id,
-                skill.name,
-                skill_version,
-                body.model,
-                body.think,
-                observer_budget=body.observer_budget,
-                rounds=body.rounds,
-                critic_model=critic_model,
-            )
+            try:
+                run_id = store.add_agent_run(
+                    body.capture_id,
+                    req.id,
+                    skill.name,
+                    skill_version,
+                    body.model,
+                    body.think,
+                    observer_budget=body.observer_budget,
+                    rounds=body.rounds,
+                    critic_model=critic_model,
+                )
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from exc
             stop_events[run_id] = threading.Event()
         try:
             threading.Thread(

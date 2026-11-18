@@ -1,7 +1,8 @@
 # Janett AI
 
 Janett AI checks DIS and IPv6 network captures against a set of requirements (use cases).
-It runs as two services from one image: a FastAPI `api` and a Dash `ui`.
+It runs as three services: a FastAPI `api` and a Dash `ui`, which share one image,
+and a Postgres `db`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
@@ -20,8 +21,10 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
    cp .env.example .env
    ```
 
-2. Set `JANETT_API_KEY` in `.env` to a long random string. The API refuses to
-   start without it. Optionally set `ANTHROPIC_API_KEY` to add
+2. Set `JANETT_API_KEY` and `JANETT_DB_PASSWORD` in `.env` to long random
+   strings. Compose and the API refuse to start without them. Set the
+   database password before the first start: the database keeps the password
+   it was created with. Optionally set `ANTHROPIC_API_KEY` to add
    Claude. See [Models](#models).
 3. Start the services:
 
@@ -35,9 +38,53 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
    another machine, set `JANETT_UI_BIND` to a private address, such as the
    host's Tailscale IP. Anyone who can reach that address can use the app.
 
-The API doesn't publish a port. The UI reaches it at `http://api:8000` on the
-Compose network. The `janett-data` volume holds the SQLite database. Stop the
-services with `docker compose down`. Add `-v` to delete the data.
+The API and the database don't publish a port. The UI reaches the API at
+`http://api:8000` on the Compose network, and the API reaches Postgres at
+`db:5432`. The `janett-db` volume holds the database. The API starts after the
+database passes its health check, applies the database migrations, and then
+reports healthy. Stop the services with `docker compose down`. Add `-v` to
+delete the data, including the SQLite backup on `janett-data`.
+
+### Browse the database with Studio
+
+Supabase Studio is optional. Start it with the `studio` profile:
+
+```bash
+docker compose --profile studio up -d
+```
+
+Open `http://127.0.0.1:55443`. Change the port with `JANETT_STUDIO_PORT`.
+Studio has no login and can edit any row, so it listens on `127.0.0.1` only.
+
+## Moving from SQLite
+
+Before slice 6, Janett AI kept its data in a SQLite file on the `janett-data`
+volume. To copy that data into Postgres:
+
+1. Upgrade with the SQLite file still on the volume, and set
+   `JANETT_DB_PASSWORD`.
+2. Start only the database, and stop the API so nothing writes while you copy:
+
+   ```bash
+   docker compose up -d --wait db
+   docker compose stop api
+   ```
+
+3. Run the migration in a one-off `api` container. The command refuses to run
+   into a database that already holds data:
+
+   ```bash
+   docker compose run --rm --no-deps api janett migrate-sqlite
+   ```
+
+   The command reads `/data/janett.db`. Set `JANETT_SQLITE_PATH` or pass
+   `--from PATH` to read another file. It keeps IDs and prints the row counts
+   of the source and the copy for each table. It doesn't copy the spec index,
+   which the API rebuilds.
+4. Start everything: `docker compose up -d --wait`.
+
+The SQLite file stays on the volume as a backup. Delete it when you no longer
+need it.
 
 ## Run it without Docker
 
@@ -52,17 +99,27 @@ To work on the code, run the services on the host.
    npm --prefix frontend ci && npm --prefix frontend run build
    ```
 
-2. Start the API. Outside Docker, Ollama is on `localhost`, so point both
+2. Start a Postgres database that has pgvector, such as the one Compose runs.
+   It publishes no port, so run it on its own and publish a port on loopback:
+
+   ```bash
+   docker run -d --name janett-dev-db -p 127.0.0.1:55432:5432 \
+     -e POSTGRES_PASSWORD=dev-password supabase/postgres:17.11.0.006
+   ```
+
+   The API applies its migrations at startup.
+3. Start the API. Outside Docker, Ollama is on `localhost`, so point both
    Ollama variables at it:
 
    ```bash
-   export JANETT_API_KEY=dev-key JANETT_DB=./janett.db
+   export JANETT_API_KEY=dev-key JANETT_DB_PASSWORD=dev-password
+   export JANETT_DB_HOST=127.0.0.1 JANETT_DB_PORT=55432
    export JANETT_OLLAMA_URL=http://localhost:11434/v1
    export JANETT_OLLAMA_HOST=http://localhost:11434
    uv run uvicorn janett_ai.api.main:app --port 8000
    ```
 
-3. In another terminal, start the UI:
+4. In another terminal, start the UI:
 
    ```bash
    JANETT_API_URL=http://localhost:8000 JANETT_API_KEY=dev-key uv run python -m janett_ai.ui.wsgi
@@ -405,6 +462,6 @@ a built-in skill only when no version of that skill exists, so an existing
 database keeps its versions. To pick up updated built-in skills, do one of
 the following:
 
-- Delete the data volume with `docker compose down -v`. This deletes all
+- Delete the data volumes with `docker compose down -v`. This deletes all
   captures, reviews, and rules.
 - On the **Skills** tab, paste the new text and save it as a new version.
