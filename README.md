@@ -59,32 +59,103 @@ Studio has no login and can edit any row, so it listens on `127.0.0.1` only.
 ## Moving from SQLite
 
 Before slice 6, Janett AI kept its data in a SQLite file on the `janett-data`
-volume. To copy that data into Postgres:
+volume. The upgrade copies that data into a new, empty Postgres database on the
+`janett-db` volume. The copy refuses a database that already holds data, and
+the new API seeds requirements, rules, and skills the first time it starts. So
+build the new image first, and run the copy before the new API ever starts.
 
-1. Upgrade with the SQLite file still on the volume, and set
-   `JANETT_DB_PASSWORD`.
-2. Start only the database, and stop the API so nothing writes while you copy:
+The commands name the Compose project, `janett-ai`, with `-p`. For a stack with
+another project name, use that name in every command, including the volume name
+in the recovery step.
 
-   ```bash
-   docker compose up -d --wait db
-   docker compose stop api
-   ```
-
-3. Run the migration in a one-off `api` container. The command refuses to run
-   into a database that already holds data:
+1. Add a database password to `.env`. Use a long random string:
 
    ```bash
-   docker compose run --rm --no-deps api janett migrate-sqlite
+   echo "JANETT_DB_PASSWORD=$(openssl rand -hex 32)" >> .env
    ```
 
-   The command reads `/data/janett.db`. Set `JANETT_SQLITE_PATH` or pass
-   `--from PATH` to read another file. It keeps IDs and prints the row counts
-   of the source and the copy for each table. It doesn't copy the spec index,
-   which the API rebuilds.
-4. Start everything: `docker compose up -d --wait`.
+   The database keeps the password it was created with, so set it now.
+2. Get the new code, and build the new image. Don't run `docker compose up`
+   yet:
 
-The SQLite file stays on the volume as a backup. Delete it when you no longer
-need it.
+   ```bash
+   git pull
+   docker compose -p janett-ai build api
+   ```
+
+   The `ui` service uses the same image, so this builds both.
+3. Stop the old API and UI, so nothing writes to the SQLite file while you copy
+   it:
+
+   ```bash
+   docker compose -p janett-ai stop ui api
+   ```
+
+4. Start only the database:
+
+   ```bash
+   docker compose -p janett-ai up -d --wait db
+   ```
+
+5. Run the copy in a one-off `api` container. `--no-deps` keeps Compose from
+   starting the API:
+
+   ```bash
+   docker compose -p janett-ai run --rm --no-deps api janett migrate-sqlite
+   ```
+
+   The command reads `/data/janett.db` on the `janett-data` volume. Set
+   `JANETT_SQLITE_PATH` or pass `--from PATH` to read another file. It keeps
+   IDs and prints the row counts of the source and the copy for each table.
+   Check that each pair matches. It doesn't copy the spec index, which the
+   API rebuilds.
+6. Start everything on the new image:
+
+   ```bash
+   docker compose -p janett-ai up -d --wait
+   ```
+
+7. Optionally, [import the standard requirements](#import-the-standard-requirements).
+
+The SQLite file stays on the `janett-data` volume as a backup. Delete it when
+you no longer need it.
+
+### If the copy says the target database isn't empty
+
+The new API started on the new database before the copy, and seeded it. No
+data is lost: the SQLite file is still on `janett-data`. Stop the stack,
+remove only the new database's volume, and start again from step 4:
+
+```bash
+docker compose -p janett-ai down
+docker volume rm janett-ai_janett-db
+```
+
+Never remove the `janett-ai_janett-data` volume, which holds the SQLite file,
+and never add `-v` to `docker compose down`, which removes both volumes.
+
+## Import the standard requirements
+
+The standard requirements are dis-janett's requirements from the DIS
+standard. The **RAG Knowledge** page lists them, and DIS checks and DIS agent
+runs use them as reference material. To import them, start the stack, so that
+the `api` service is running, and run this from the repository root on the
+host:
+
+```bash
+scripts/import-standard-requirements.sh
+```
+
+The script reads dis-janett's database container, `dis-janett-db-1`, and
+writes into the `janett-ai` Compose project. Set either with a flag:
+
+- `-p PROJECT`: the janett-ai Compose project to import into.
+- `-s CONTAINER`: the dis-janett database container to read from.
+
+Running it again updates rows by ID and revision. The requirement texts are
+licensed, so the script pipes them from one container to the other. They stay
+only in janett-ai's database: they never touch other files on disk, git, the
+image, or the logs. The API embeds them in the background.
 
 ## Run it without Docker
 
@@ -323,6 +394,10 @@ edits rules through `PUT /rules/{id}/{version}`.
 side for one capture, with a one-sentence summary for each requirement. Click
 **Run approved rules** to fill the third column. To read what a number means
 for that requirement, hold the pointer over it or open **Why these scores**.
+The manual column lists your reason for each packet you failed, with the
+agent's reason beside it when the agent flagged the same packet. Its **Why
+these scores** also counts your passes: a pass on a clean packet counts as
+correct, and one on a faulty packet as a miss.
 **Export JSON** and **Export CSV** download the verdicts of the selected
 rules run, the one that **Run approved rules** made or that you picked from
 the earlier runs. They don't export the comparison.
