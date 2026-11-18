@@ -1,4 +1,4 @@
-"""The AI analysis page's views: pure functions from an agent run to Dash components.
+"""The AI Enabler page's views: pure functions from an agent run to Dash components.
 
 `janett_ai.ui.pages.ai` lays them out and wires the callbacks.
 """
@@ -545,12 +545,12 @@ def _observer_card(obs: dict, capture_id: int) -> html.Div:
                         [
                             html.Div(
                                 [
-                                    html.Span("Critic", className="text-xs font-semibold text-fg"),
+                                    html.Span("Policy check", className="text-xs font-semibold text-fg"),
                                     html.Span(critic["stance_label"], className="text-xs text-muted"),
                                 ],
                                 className="flex items-center gap-2",
                             ),
-                            _words("Critic's words", critic["reason"]),
+                            _words("Policy check's words", critic["reason"]),
                             *(
                                 [html.Div(citation_chips("ai-cite", critic["citations"], f"critic-{card['key']}"))]
                                 if critic["citations"]
@@ -642,7 +642,8 @@ def run_view(state: dict) -> html.Div:
     )
     timeline = _section(
         "Controller",
-        "The controller proposes rules in rounds, and decides after each one. Each card is one step, in order."
+        "Planning, Policies, and Execution. The controller proposes rules in rounds, and decides after each one."
+        " Each card is one step, in order."
         " Headlines come from fixed templates; the model's own words are labeled.",
         [
             html.Div(state["timeline_empty"], id="ai-timeline-empty"),
@@ -651,7 +652,8 @@ def run_view(state: dict) -> html.Div:
     )
     observer = _section(
         "Observer",
-        "The observer reviews the rules' verdicts, packet by packet. It never changes a verdict, a finding, or a score.",
+        "Monitoring, RAG Knowledge, and Behavioral Analysis Unit (BAU). The observer reviews the rules' verdicts,"
+        " packet by packet. It never changes a verdict, a finding, or a score.",
         state["observer"],
         "ai-observer",
     )
@@ -703,7 +705,7 @@ def missing_run(run_id: str) -> html.Div:
             html.H1(f"No run {run_id}", className="mt-4 text-lg font-semibold text-fg"),
             html.P("The run doesn't exist, or the API removed it.", className="mt-1 text-sm text-muted"),
             dcc.Link(
-                [html.Span("Go to AI analysis"), icon("arrow", "size-4")],
+                [html.Span("Go to AI Enabler"), icon("arrow", "size-4")],
                 href="/ai",
                 className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-medium"
                 " text-white hover:bg-violet-500",

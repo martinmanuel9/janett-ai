@@ -69,7 +69,7 @@ def test_wizard_end_to_end(page, theme):
     expect(page.locator("#wizard-text")).to_contain_text("Review submitted")
     page.locator("#wizard-next").click()
 
-    # 4. AI analysis: run the scripted agent.
+    # 4. AI Enabler: run the scripted agent.
     page.wait_for_url("**/ai?*")
     expect(page.locator("#agent-model")).to_contain_text("Scripted demo")
     page.locator("#agent-run").click()

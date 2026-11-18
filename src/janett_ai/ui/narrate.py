@@ -1,4 +1,4 @@
-"""Plain-language narration of agent runs, for the AI analysis screen.
+"""Plain-language narration of agent runs, for the AI Enabler screen.
 
 Every headline comes from a fixed template, never from an extra model call. Text that the model wrote appears only as the card's reasoning. It also turns rules into sentences and builds the packet table's columns. This module returns plain dicts and strings, so it has no Dash dependency.
 """

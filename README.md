@@ -10,7 +10,7 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
 - Docker with Compose v2 or later.
 - A local Ollama server with `ornith-1.5:35b-32k`, or an Anthropic API key, to
-  draft rules, explain results, and run the AI analysis. The rest of
+  draft rules, explain results, and run the AI Enabler. The rest of
   Janett AI runs without one.
 
 ## Run it with Docker
@@ -194,7 +194,7 @@ sidebar, or **Try it** on a hello world.
    - On **Manual review**, click **Start review**, click the rows that break
      the requirement, click **Flag selected**, and then click
      **Submit review**.
-   - On **AI analysis**, click **Run agent**.
+   - On **AI Enabler**, click **Run agent**.
 
    When the banner says the step is done, click **Next step**.
 5. **Review**: under **Proposed rules**, click **Review** and then
@@ -215,11 +215,23 @@ in a section to see its hex. A CSV row has no bytes, so it has no
 planted fault. Clicking a packet number doesn't select the row, so inspecting
 a packet never adds it to a flag.
 
-### Follow the AI analysis
+### Find your way around
 
-![AI analysis, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
+The sidebar follows the AI Enabler architecture diagram in
+`requirements/architecture.png`, with a Mermaid version in
+`docs/architecture/ai-enabler.md`. It has two headings:
 
-**AI analysis** narrates each agent step in plain language as it happens.
+- **JANETT Module**: **Home**, **New check**, **Captures**, **Manual review**,
+  and **Compare**.
+- **AI Enabler**: **AI Enabler**, **RAG Knowledge**, and **Policies**.
+  **Policies** holds the **Skills** and **Rules** tabs. The old `/skills` and
+  `/rules` URLs redirect there.
+
+### Follow the AI Enabler
+
+![AI Enabler, with the agent's steps and the chain behind a finding](docs/screenshots/ai-analysis.png)
+
+**AI Enabler** narrates each agent step in plain language as it happens.
 Each card names who acted: **AI proposes**, **Code decides**, or
 **You approve**. Headlines come from fixed templates. The model's own words
 appear only under **Agent's reasoning**, and **Show raw** shows the step as
@@ -244,16 +256,16 @@ and score. No role changes them.
 - The **observer** reviews the rules' verdicts packet by packet. For each
   packet, it agrees, disputes, or says it can't support an answer, and it
   cites the spec. It never overrides a verdict.
-- The **critic** is optional. It upholds or challenges an observation, and
+- The **Policy check** is optional. It is the critic. It upholds or challenges an observation, and
   cites the spec.
 
-Set these in the run settings on **AI analysis**:
+Set these in the run settings on **AI Enabler**:
 
 | Setting              | What it does                                      | Default | Range |
 | -------------------- | ------------------------------------------------- | ------- | ----- |
 | **Observer packets** | How many packets the observer reviews.            | 8       | 0-50  |
 | **Rounds**           | How many controller rounds the run may use.       | 1       | 1-3   |
-| **Critic**           | **Automatic**, **None**, or a model you choose.   | Automatic |     |
+| **Policy check**     | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks
 `qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b-32k` for any
@@ -261,7 +273,7 @@ other model. A run stops after 900 seconds.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
 decision. **Observer** shows one card for each reviewed packet, with the
-rule's verdict, the observer's words, and the critic's reply. The model's own
+rule's verdict, the observer's words, and the Policy check's reply. The model's own
 words are labeled.
 
 ### Citations
@@ -278,7 +290,7 @@ the spec and gives the citation one status:
 A finding whose rule has no verified citation is **inconclusive**. It stays
 visible, but it counts toward neither recall nor false alarms.
 
-Click a citation chip on **Rules**, **Compare**, or **AI analysis** to open a
+Click a citation chip on **Rules**, **Compare**, or **AI Enabler** to open a
 side panel with the whole page or section and the quote highlighted. Click
 **Close** to dismiss it.
 
@@ -290,7 +302,7 @@ model in `JANETT_EMBED_MODEL`.
 
 ### Read the rules
 
-**Rules** shows each rule as a plain-language sentence, such as "Declared
+On **Policies**, the **Rules** tab shows each rule as a plain-language sentence, such as "Declared
 length (bytes) must equal captured length (bytes).", grouped by requirement.
 Filter by requirement and status, or search by ID, title, or sentence. To see a
 rule as the API stores it, click **Show JSON**.
@@ -334,7 +346,7 @@ generates a small capture with one planted fault:
 | `IP6.5`     | A Next Header that doesn't match the upper-layer protocol.    |
 
 `IP6.2` is a CSV, because a field's width can't overflow on the wire. The
-others are pcaps. The wizard, **Manual review**, **AI analysis**, and
+others are pcaps. The wizard, **Manual review**, **AI Enabler**, and
 **Compare** work the same as for DIS.
 
 ### Upload a capture
@@ -450,7 +462,7 @@ to `hash` to use a built-in embedder that needs no model, which is useful
 offline and in tests. Search quality is lower with `hash`.
 
 `JANETT_LLM_MODEL` sets the model for drafting and explanations. You choose
-the agent's model on the **AI analysis** tab.
+the agent's model on the **AI Enabler** tab.
 
 Claude is optional. Set `ANTHROPIC_API_KEY` in `.env` to show Claude in the
 model list.
@@ -464,4 +476,4 @@ the following:
 
 - Delete the data volumes with `docker compose down -v`. This deletes all
   captures, reviews, and rules.
-- On the **Skills** tab, paste the new text and save it as a new version.
+- On **Policies**, on the **Skills** tab, paste the new text and save it as a new version.

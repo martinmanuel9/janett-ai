@@ -1,4 +1,4 @@
-"""Helpers for the AI analysis page: the run's status line and the calls that start, stop, and act on runs.
+"""Helpers for the AI Enabler page: the run's status line and the calls that start, stop, and act on runs.
 
 The page itself is `janett_ai.ui.pages.ai`.
 """

@@ -2,7 +2,7 @@
 
 A chip names one cited place, such as "RFC 8200 §3" or "DIS p. 42". A verified chip carries a check, an unverified
 chip says why it can't be checked, and an invalid chip warns. A click opens a side panel with the whole page or
-section and the quote marked. Rules, Compare, and AI analysis each lay out a panel with `citation_panel(prefix)` and
+section and the quote marked. Rules, Compare, and AI Enabler each lay out a panel with `citation_panel(prefix)` and
 wire it with `register_citations`, so every ID belongs to one page. Code, not the AI, decides each chip's status.
 """
 

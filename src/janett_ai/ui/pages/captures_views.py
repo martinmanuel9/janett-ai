@@ -26,7 +26,7 @@ _PROTOCOL_NAMES = {"dis": "DIS", "ipv6": "IPv6"}
 _FORMAT_NAMES = {"pcap": "pcap", "csv": "CSV"}
 _USE_CASE_ID = re.compile(r"^(UC|IP)\d")
 # Each capture opens three screens, and each reads `?capture=` to preselect it.
-_LINKS = (("Manual review", "/manual"), ("AI analysis", "/ai"), ("Compare", "/compare"))
+_LINKS = (("Manual review", "/manual"), ("AI Enabler", "/ai"), ("Compare", "/compare"))
 
 
 def split_name(name: str) -> tuple[str, str, list[str]]:

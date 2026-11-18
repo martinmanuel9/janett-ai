@@ -20,7 +20,7 @@ from janett_ui import BentoCard, BentoGrid, NumberTicker, ShimmerButton, Workflo
 RECENT = 5
 COMING_LATER = "Coming later"
 NO_CAPTURES = "No captures yet. Try a hello world, or start a new check."
-NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI analysis."
+NO_RUNS = "No agent runs yet. Run the agent from a new check or from AI Enabler."
 NO_SKILLS = "No skills yet."
 SCORE_FAILED = "Couldn't load this run's score."
 
@@ -306,7 +306,7 @@ def _runs_card(client: ApiClient, runs: list[dict], titles: dict[str, str]) -> B
         name="Latest agent runs",
         description="Recall is the share of planted faults that the agent found.",
         href="/ai",
-        cta="Open AI analysis",
+        cta="Open AI Enabler",
         className="md:col-span-2",
     )
 
@@ -332,7 +332,7 @@ def _skills_card(skills: list[dict]) -> BentoCard:
                     className="mt-1 flex items-center gap-2",
                 ),
             ],
-            href="/skills",
+            href="/policies?tab=skills",
             className=_SKILL_ROW,
         )
         for s in sorted(newest.values(), key=lambda s: s["name"])
@@ -341,7 +341,7 @@ def _skills_card(skills: list[dict]) -> BentoCard:
         _list(rows, NO_SKILLS),
         name="Skills",
         description="The reviewed instruction sheets that brief the agent.",
-        href="/skills",
+        href="/policies?tab=skills",
         cta="Open skills",
     )
 
@@ -371,7 +371,7 @@ def _how_card() -> BentoCard:
         name="How it works",
         description="The AI proposes rules, code decides the verdicts, and you approve every rule before it runs.",
         href="/ai",
-        cta="See it on AI analysis",
+        cta="See it on AI Enabler",
         className="md:col-span-2 xl:col-span-4",
     )
 

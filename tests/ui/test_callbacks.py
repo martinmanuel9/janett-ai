@@ -206,6 +206,15 @@ def _layout_ids(component, found: set) -> set:
     return found
 
 
+def _page_layouts(page: dict) -> list:
+    """Returns a page's layouts, one for each tab of the Policies page, so each tab's IDs count."""
+    layout = page["layout"]
+    if not callable(layout):
+        return [layout]
+    tabs = ({}, {"tab": "rules"}) if page["path"] == "/policies" else ({},)
+    return [layout(**query) for query in tabs]
+
+
 # Components that callbacks render at run time, so they are not in any page's initial layout.
 _DYNAMIC_IDS = {"alert-dismiss"}
 
@@ -225,8 +234,8 @@ def test_every_callback_id_exists_in_some_page_layout():
     app = ui.create_dash(client)
     ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set(_DYNAMIC_IDS))
     for page in dash.page_registry.values():
-        layout = page["layout"]
-        _layout_ids(layout() if callable(layout) else layout, ids)
+        for layout in _page_layouts(page):
+            _layout_ids(layout, ids)
     missing = set()
     for key, spec in app.callback_map.items():
         refs = [r.rsplit(".", 1)[0] for r in key.strip(".").split("...")]
@@ -241,8 +250,8 @@ def _page_ids(app) -> tuple[set, list[set]]:
     shell_ids = _layout_ids(app.layout() if callable(app.layout) else app.layout, set())
     pages = []
     for page in dash.page_registry.values():
-        layout = page["layout"]
-        pages.append(_layout_ids(layout() if callable(layout) else layout, set(_DYNAMIC_IDS)))
+        for layout in _page_layouts(page):
+            pages.append(_layout_ids(layout, set(_DYNAMIC_IDS)))
     return shell_ids, pages
 
 
@@ -311,3 +320,17 @@ def test_navigation_clears_the_shared_alert():
     ]
     assert len(clears) == 1
     assert clears[0]["inputs"][0]["property"] == "pathname"
+
+
+def test_rules_first_layout_applies_the_default_status_filter():
+    from janett_ai.ui.pages import rules as rules_page
+
+    reqs = [{"id": "UC1.4", "title": "Length", "protocol": "dis", "approved_rules": []}]
+    live = {"id": "R-LIVE", "version": 1, "title": "Live", "cites": ["UC1.4"], "kind": "cross_field",
+            "params": {"left": "length", "right": "datagram_length"}, "status": "draft", "author": "agent"}  # fmt: skip
+    gone = {**live, "id": "R-GONE", "status": "retired"}
+    client = FakeClient(requirements=reqs, rules=[live, gone])
+    first = text_of(rules_page.layout(client))
+    rerendered, _ = rules_page.render(client, "all", "current", "", "all")
+    assert "1 rule shown" in first and "R-GONE" not in first
+    assert text_of(rerendered) in first

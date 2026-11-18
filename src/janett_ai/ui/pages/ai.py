@@ -1,4 +1,4 @@
-"""The AI analysis page: run the agent on one requirement and follow every step in plain language.
+"""The AI Enabler page: run the agent on one requirement and follow every step in plain language.
 
 The requirements follow the chosen capture's protocol, and the API briefs the agent with that protocol's skill.
 
@@ -162,7 +162,7 @@ def _controls(
                         f"Times the controller can revise, 1–{agent.MAX_ROUNDS}",
                     ),
                     _labeled(
-                        "Critic",
+                        "Policy check",
                         dcc.Dropdown(
                             id="agent-critic",
                             options=[
@@ -278,7 +278,7 @@ def layout(
         [
             html.Div(
                 [
-                    html.H1("AI analysis", className="text-2xl font-semibold tracking-tight text-fg"),
+                    html.H1("AI Enabler", className="text-2xl font-semibold tracking-tight text-fg"),
                     html.P(
                         "Run the agent on one requirement and follow each step in plain language."
                         " The AI proposes, code decides, and you approve.",

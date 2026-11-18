@@ -6,18 +6,21 @@ from dash import Input, Output, State, dcc, html
 from janett_ai.ui import wizard
 from janett_ai.ui.common import icon, page_of
 
-# Sidebar links, in order.
-NAV: list[tuple[str, str]] = [
-    ("Home", "/"),
-    ("New check", "/new"),
-    ("Captures", "/captures"),
-    ("Manual review", "/manual"),
-    ("AI analysis", "/ai"),
-    ("Compare", "/compare"),
-    ("Skills", "/skills"),
-    ("Rules", "/rules"),
-    ("RAG Knowledge", "/knowledge"),
+# Sidebar links, in order, under their headings, as in the AI Enabler architecture diagram.
+NAV_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "JANETT Module",
+        [
+            ("Home", "/"),
+            ("New check", "/new"),
+            ("Captures", "/captures"),
+            ("Manual review", "/manual"),
+            ("Compare", "/compare"),
+        ],
+    ),
+    ("AI Enabler", [("AI Enabler", "/ai"), ("RAG Knowledge", "/knowledge"), ("Policies", "/policies")]),
 ]
+NAV: list[tuple[str, str]] = [link for _, links in NAV_GROUPS for link in links]
 _NAV_ICONS = {
     "/": "home",
     "/new": "new",
@@ -25,8 +28,7 @@ _NAV_ICONS = {
     "/manual": "manual",
     "/ai": "ai",
     "/compare": "compare",
-    "/skills": "skills",
-    "/rules": "rules",
+    "/policies": "skills",
     "/knowledge": "skills",
 }
 
@@ -49,14 +51,30 @@ def nav_classes(pathname: str | None) -> list[str]:
 
 
 def _sidebar() -> html.Aside:
-    links = [
-        dcc.Link(
-            [icon(_NAV_ICONS[path]), html.Span(label)],
-            href=path,
-            id=_nav_id(path),
-            className=_LINK_IDLE,
+    groups = [
+        html.Div(
+            [
+                html.Div(
+                    heading,
+                    className="px-2.5 pb-2 text-[11px] font-semibold tracking-wider text-muted uppercase",
+                ),
+                html.Div(
+                    [
+                        dcc.Link(
+                            [icon(_NAV_ICONS[path]), html.Span(label)],
+                            href=path,
+                            id=_nav_id(path),
+                            className=_LINK_IDLE,
+                        )
+                        for label, path in links
+                    ],
+                    className="flex flex-col gap-0.5",
+                    role="group",
+                    **{"aria-label": heading},
+                ),
+            ]
         )
-        for label, path in NAV
+        for heading, links in NAV_GROUPS
     ]
     brand = html.Div(
         [
@@ -73,10 +91,7 @@ def _sidebar() -> html.Aside:
         html.Div(
             [
                 brand,
-                html.Div(
-                    "Workbench", className="px-2.5 pb-2 text-[11px] font-semibold tracking-wider text-muted uppercase"
-                ),
-                html.Nav(links, className="flex flex-col gap-0.5", **{"aria-label": "Main"}),
+                html.Nav(groups, className="flex flex-col gap-6", **{"aria-label": "Main"}),
             ],
             className="sticky top-0 flex h-screen flex-col px-3 py-5",
         ),

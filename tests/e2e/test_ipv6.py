@@ -144,7 +144,7 @@ SCOPE_IP6_1 = "A check of IP6.1 alone can find only the packets that break IP6.1
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_notebook_guided_check_explains_its_score(page, theme):
-    # The whole guided flow on the notebook: Try it, a requirement, Both, Manual review, AI analysis, and Compare.
+    # The whole guided flow on the notebook: Try it, a requirement, Both, Manual review, AI Enabler, and Compare.
     page.goto("/?protocol=ipv6")
     page.locator("#hello-notebook-example").get_by_role("button", name="Try it").click()
     page.wait_for_url("**/new?*step=usecase*")
@@ -168,7 +168,7 @@ def test_notebook_guided_check_explains_its_score(page, theme):
     expect(page.locator("#manual-score")).to_contain_text("The labels cover all five IPv6 checks.")
     page.locator("#wizard-next").click()
 
-    # AI analysis: the agent checks IP6.1 only, and the score says why it can't find every labeled packet.
+    # AI Enabler: the agent checks IP6.1 only, and the score says why it can't find every labeled packet.
     page.wait_for_url("**/ai?*")
     page.locator("#agent-run").click()
     page.wait_for_url("**/runs/*")

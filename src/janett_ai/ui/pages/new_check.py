@@ -2,7 +2,7 @@
 
 The `/new` page hosts the first three steps: **Capture**, **Requirement (use case)**, and **Mode**. **Capture** asks for the
 protocol first, DIS or IPv6, and the captures and requirements that follow are that protocol's. The later steps open the
-existing pages in guided mode: **Run** opens Manual review, AI analysis, or both in turn; **Review** stays on the
+existing pages in guided mode: **Run** opens Manual review, AI Enabler, or both in turn; **Review** stays on the
 agent run; and **Compare** opens Compare. A banner in the shell shows the wizard's progress on those pages, with
 **Back** and **Next step**.
 

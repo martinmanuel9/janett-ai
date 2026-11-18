@@ -194,7 +194,7 @@ def banner_text(state: dict) -> str:
     """Tells you what to do on the current stop."""
     req, step, part = state.get("requirement_id"), state.get("step"), state.get("part")
     if step == "run" and part == "manual":
-        then = "the AI analysis" if state.get("mode") == "both" else "Compare"
+        then = "the AI Enabler" if state.get("mode") == "both" else "Compare"
         if state.get("review_id") is not None:
             return f"Review submitted. Select Next step to go on to {then}."
         return f"Select Start review, flag the packets that break {req}, and then select Submit review."
@@ -292,7 +292,7 @@ def stepper_props(state: dict) -> tuple[list[dict], str, list[str]]:
 
 
 def banner() -> html.Div:
-    """Builds the guided banner that the shell shows above Manual review, AI analysis, and Compare."""
+    """Builds the guided banner that the shell shows above Manual review, AI Enabler, and Compare."""
     return html.Div(
         [
             dcc.Location(id="wizard-url", refresh="callback-nav"),

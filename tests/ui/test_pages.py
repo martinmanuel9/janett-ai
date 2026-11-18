@@ -1,4 +1,4 @@
-"""The app shell, the page registry, and the AI analysis page."""
+"""The app shell, the page registry, and the AI Enabler page."""
 
 import json
 
@@ -47,28 +47,64 @@ def test_pages_registered():
         "/captures",
         "/manual",
         "/compare",
-        "/skills",
-        "/rules",
+        "/policies",
         "/knowledge",
     ):
         assert path in paths, path
     assert paths["/"]["name"] == "Home"
-    assert paths["/ai"]["name"] == "AI analysis"
+    assert paths["/ai"]["name"] == "AI Enabler"
 
 
 def test_sidebar_order():
-    labels = [label for label, _ in shell.NAV]
-    assert labels == [
-        "Home",
-        "New check",
-        "Captures",
-        "Manual review",
-        "AI analysis",
-        "Compare",
-        "Skills",
-        "Rules",
-        "RAG Knowledge",
-    ]
+    assert shell.NAV_GROUPS == [
+        ("JANETT Module", [("Home", "/"), ("New check", "/new"), ("Captures", "/captures"),
+                           ("Manual review", "/manual"), ("Compare", "/compare")]),
+        ("AI Enabler", [("AI Enabler", "/ai"), ("RAG Knowledge", "/knowledge"), ("Policies", "/policies")]),
+    ]  # fmt: skip
+    assert [label for label, _ in shell.NAV] == [
+        "Home", "New check", "Captures", "Manual review", "Compare", "AI Enabler", "RAG Knowledge", "Policies",
+    ]  # fmt: skip
+
+
+def test_sidebar_renders_both_headings_in_order():
+    text = text_of(shell._sidebar())
+    assert 0 <= text.index("JANETT Module") < text.index("Home") < text.index("AI Enabler")
+    assert text.index("Compare") < text.index("AI Enabler") < text.index("RAG Knowledge") < text.index("Policies")
+    assert "Skills" not in text and "Rules" not in text
+
+
+def test_old_skills_and_rules_urls_redirect_to_policies():
+    client = ui.create_dash(FakeClient()).server.test_client()
+    moved = client.get("/skills?skill=x")
+    assert moved.status_code == 302 and moved.headers["Location"] == "/policies?tab=skills&skill=x"
+    assert client.get("/rules").headers["Location"] == "/policies?tab=rules"
+    assert client.get("/rules?protocol=ipv6").headers["Location"] == "/policies?tab=rules&protocol=ipv6"
+    assert client.get("/policies?tab=rules").status_code == 200
+
+
+def test_policies_page_shows_one_tab_at_a_time():
+    from janett_ai.ui.pages import policies
+
+    client = FakeClient(requirements=[UC14], rules=[SEED_LENGTH], skills=[])
+    skills_tab = text_of(policies.layout(client))
+    assert "skills-text" in skills_tab and "rules-body" not in skills_tab
+    rules_tab = text_of(policies.layout(client, tab="rules"))
+    assert "rules-body" in rules_tab and "skills-text" not in rules_tab
+
+
+def test_no_ui_copy_says_ai_analysis():
+    import pathlib
+
+    root = pathlib.Path(ui.__file__).parent
+    hits = [str(p) for p in root.rglob("*.py") if "AI analysis" in p.read_text()]
+    assert hits == []
+
+
+def test_run_page_uses_the_diagram_names():
+    text = text_of(ai_views.run_view(ai_views.run_state(_run(), [REQUIREMENT])))
+    assert "Planning, Policies, and Execution" in text
+    assert "Monitoring, RAG Knowledge, and Behavioral Analysis Unit (BAU)" in text
+    assert "AI analysis" not in text
 
 
 def test_page_of_maps_paths():
@@ -501,7 +537,7 @@ def test_home_lists_recent_captures_runs_and_skills():
     assert [c for c in client.calls if c[0] == "agent_run"] == [("agent_run", (12,))]
     # Skills show their newest version, and link to the Skills page.
     assert "header-identification" in text and "v2" in text and "Draft" in text
-    assert any(getattr(c, "href", None) == "/skills" for c in _find(page, "BentoCard"))
+    assert any(getattr(c, "href", None) == "/policies?tab=skills" for c in _find(page, "BentoCard"))
     (canvas,) = _find(page, "WorkflowCanvas")
     assert canvas.nodes == narrate.WORKFLOW_NODES
     for label in ("AI proposes", "Code decides", "You approve"):
@@ -846,7 +882,7 @@ def test_shell_keeps_the_wizard_in_a_session_store_and_wires_the_banner():
     assert [s.id for s in _find(root, "Stepper")] == ["wizard-stepper"]
     app = ui.create_dash(FakeClient())
     writers = [k for k in app.callback_map if "wizard.data" in k]
-    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI analysis's Run agent, replay,
+    # The banner, /new's Start, Manual review's submit, Home's buttons, and AI Enabler's Run agent, replay,
     # and run outcome.
     assert len(writers) == 7
 
@@ -890,7 +926,7 @@ def test_home_skill_rows_link_to_skills_and_show_full_names():
     from janett_ai.ui.pages import home
 
     page = home.layout(_home_client())
-    rows = [c for c in _find(page, "Link") if c.href == "/skills"]
+    rows = [c for c in _find(page, "Link") if c.href == "/policies?tab=skills"]
     assert len(rows) == 1 and "header-identification" in text_of(rows[0])
     assert "truncate" not in text_of(rows[0])
 
@@ -1323,7 +1359,7 @@ def test_observer_lane_cards():
     text = text_of(lane)
     assert "Disputes" in text and "Agrees" in text
     assert "Rule says fail" in text
-    assert "Critic" in text and "Challenges" in text and "Quote the spec." in text
+    assert "Policy check" in text and "Challenges" in text and "Quote the spec." in text
     assert "Revised answer" in text and "First look." in text
     assert "the model's words" in text.lower()
     # Packet chips open the inspector; citation chips use the page's citation panel.

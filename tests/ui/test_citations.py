@@ -212,11 +212,14 @@ def _app():
     return ui.create_dash(FakeClient(captures=[], requirements=[], models=[], agent_runs=[], rules=[], skills=[]))
 
 
-@pytest.mark.parametrize(("page", "prefix"), [("rules", "rules-cite"), ("ai", "ai-cite"), ("compare", "compare-cite")])
+@pytest.mark.parametrize(
+    ("page", "prefix"), [("policies", "rules-cite"), ("ai", "ai-cite"), ("compare", "compare-cite")]
+)
 def test_each_page_has_its_own_citation_panel_and_callback(page, prefix):
     app = _app()
     layout = dash.page_registry[page]["layout"]
-    ids = _layout_ids(layout() if callable(layout) else layout, set())
+    query = {"tab": "rules"} if page == "policies" else {}
+    ids = _layout_ids(layout(**query) if callable(layout) else layout, set())
     assert set(citations.citation_ids(prefix).values()) <= ids
     others = {"rules-cite", "ai-cite", "compare-cite"} - {prefix}
     assert not any(i.startswith(other) for other in others for i in ids)
