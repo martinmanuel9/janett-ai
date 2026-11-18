@@ -180,3 +180,22 @@ class ApiClient:
     def skill_action(self, action: str, name: str, version: int) -> dict:
         """Moves a skill version along its lifecycle. `action` is `review`, `approve`, or `retire`."""
         return self._request("POST", f"/skills/{name}/{version}/{action}").json()
+
+    def standard_requirements(
+        self, q: str = "", level: str | None = None, status: str | None = None, limit: int = 50, offset: int = 0
+    ) -> dict:
+        """Returns `{total, ranked, rows}`. With `q`, `ranked` is true and `total` is a lower bound over the best matches."""
+        params = {"q": q, "limit": limit, "offset": offset}
+        if level:
+            params["level"] = level
+        if status:
+            params["status"] = status
+        return self._request("GET", "/standard-requirements", params=params).json()
+
+    def related_requirements(self, requirement_id: str, k: int = 5) -> list[dict]:
+        """Returns the standard requirements nearest to one of Janett's requirements, closest first."""
+        return self._request("GET", f"/requirements/{quote(requirement_id, safe='')}/related", params={"k": k}).json()
+
+    def passages(self, corpus: str, q: str = "", k: int = 10) -> list[dict]:
+        """Returns up to `k` passages of the corpus, "dis" or "ipv6", that match `q`."""
+        return self._request("GET", "/passages", params={"corpus": corpus, "q": q, "k": k}).json()

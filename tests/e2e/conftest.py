@@ -64,12 +64,23 @@ def _wait_until_up(url: str, headers: dict | None = None) -> None:
 
 
 @pytest.fixture(scope="session")
-def api_url(pg_conninfo):
+def e2e_store(pg_conninfo):
+    """The store behind the e2e API, over a temporary schema, so a test can seed it. It has no standard requirements."""
     os.environ["JANETT_SCRIPTED_MODEL"] = "1"
     schema = _create_schema(pg_conninfo)
     # The API reads its database from the environment, as the deployed service does.
     os.environ["JANETT_DATABASE_URL"] = make_conninfo(pg_conninfo, options=f"-c search_path={schema},extensions")
     store = Store(conninfo_from_env())
+    yield store
+    store.close()
+    _drop_schema(pg_conninfo, schema)
+    os.environ.pop("JANETT_DATABASE_URL", None)
+    os.environ.pop("JANETT_SCRIPTED_MODEL", None)
+
+
+@pytest.fixture(scope="session")
+def api_url(e2e_store):
+    store = e2e_store
     store.replace_spec_pages([(1, INVENTED_DIS_PAGE)], "dis")
     index_chunks(store, "dis")
     embedder = HashEmbedder()
@@ -84,10 +95,6 @@ def api_url(pg_conninfo):
     yield url
     server.should_exit = True
     thread.join(10)
-    store.close()
-    _drop_schema(pg_conninfo, schema)
-    os.environ.pop("JANETT_DATABASE_URL", None)
-    os.environ.pop("JANETT_SCRIPTED_MODEL", None)
 
 
 @pytest.fixture(scope="session")

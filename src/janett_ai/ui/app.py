@@ -9,7 +9,7 @@ from dash import Dash, Input, Output, no_update
 
 from janett_ai.ui import shell
 from janett_ai.ui.client import ApiClient
-from janett_ai.ui.pages import ai, captures, compare, home, manual, new_check, rules, skills
+from janett_ai.ui.pages import ai, captures, compare, home, knowledge, manual, new_check, rules, skills
 
 # Applies the stored theme before the first paint, so a light-theme reload doesn't flash dark. Dash's local
 # `dcc.Store` keeps its value as JSON under the store's ID.
@@ -59,6 +59,7 @@ def create_dash(client: ApiClient) -> Dash:
         ("compare", "Compare", lambda **query: compare.page_layout(client, **query)),
         ("skills", "Skills", lambda **query: skills.layout(client, **query)),
         ("rules", "Rules", lambda **query: rules.layout(client, **query)),
+        ("knowledge", "RAG Knowledge", lambda **query: knowledge.layout(client, **query)),
     ):
         dash.register_page(module, path=f"/{module}", name=name, title=f"{name} · Janett AI", layout=page_layout)
     app.layout = shell.layout
@@ -70,6 +71,7 @@ def create_dash(client: ApiClient) -> Dash:
     rules.register(app, client)
     ai.register(app, client)
     skills.register(app, client)
+    knowledge.register(app, client)
     captures.register(app, client)
     compare.register(app, client)
 

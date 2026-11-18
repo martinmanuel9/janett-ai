@@ -184,3 +184,31 @@ def test_client_hello_world():
 
     assert make_client(handler).hello_world("UC1.4") == {"id": 3}
     assert seen == [("POST", "/captures/hello-world/UC1.4")]
+
+
+def test_client_standard_requirements_sends_filters():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"total": 0, "ranked": False, "rows": []})
+
+    client = make_client(handler)
+    client.standard_requirements()
+    client.standard_requirements("tag", "shall", "approved", 20, 40)
+    assert seen == [
+        {"q": "", "limit": "50", "offset": "0"},
+        {"q": "tag", "level": "shall", "status": "approved", "limit": "20", "offset": "40"},
+    ]
+
+
+def test_client_related_and_passages():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=[])
+
+    client = make_client(handler)
+    assert client.related_requirements("UC1.4") == [] and client.passages("dis", "tag", 3) == []
+    assert seen == [("/requirements/UC1.4/related", {"k": "5"}), ("/passages", {"corpus": "dis", "q": "tag", "k": "3"})]

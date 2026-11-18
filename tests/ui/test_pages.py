@@ -3,12 +3,14 @@
 import json
 
 import dash
+import httpx
+from dash import html
 
 from janett_ai.core.provider import FakeChatProvider
 from janett_ai.ui import app as ui
 from janett_ai.ui import common, narrate, shell
 from janett_ai.ui import wizard as wz
-from janett_ai.ui.client import ApiError
+from janett_ai.ui.client import ApiClient, ApiError
 from janett_ai.ui.pages import ai, ai_views
 from janett_ai.ui.pages import new_check as nc
 from tests.agent_turns import happy_turns
@@ -37,7 +39,18 @@ def _paths():
 def test_pages_registered():
     ui.create_dash(FakeClient())
     paths = _paths()
-    for path in ("/", "/new", "/ai", "/runs/<run_id>", "/captures", "/manual", "/compare", "/skills", "/rules"):
+    for path in (
+        "/",
+        "/new",
+        "/ai",
+        "/runs/<run_id>",
+        "/captures",
+        "/manual",
+        "/compare",
+        "/skills",
+        "/rules",
+        "/knowledge",
+    ):
         assert path in paths, path
     assert paths["/"]["name"] == "Home"
     assert paths["/ai"]["name"] == "AI analysis"
@@ -45,7 +58,17 @@ def test_pages_registered():
 
 def test_sidebar_order():
     labels = [label for label, _ in shell.NAV]
-    assert labels == ["Home", "New check", "Captures", "Manual review", "AI analysis", "Compare", "Skills", "Rules"]
+    assert labels == [
+        "Home",
+        "New check",
+        "Captures",
+        "Manual review",
+        "AI analysis",
+        "Compare",
+        "Skills",
+        "Rules",
+        "RAG Knowledge",
+    ]
 
 
 def test_page_of_maps_paths():
@@ -1461,3 +1484,153 @@ def test_disputed_count_ignores_observations_of_another_rule_version():
     assert ai_views.disputed_packets(finding, [old]) == 0
     assert ai_views.disputed_packets(finding, [old, _observation(packet=7, rule_version=2)]) == 1
     assert "Disputed on" not in text_of(ai_views.findings_view(_run(findings=[finding], observations=[old]), 0))
+
+
+# RAG Knowledge
+
+KNOWLEDGE_ROWS = [
+    {
+        "requirement_id": "R-1",
+        "revision": 1,
+        "level": "shall",
+        "status": "approved",
+        "context": None,
+        "text": "An invented unit keeps one tag.",
+        "pdu_types": [1, 2],
+        "fields": ["tag", "size"],
+        "not_checkable": False,
+    },
+    {
+        "requirement_id": "R-2",
+        "revision": 1,
+        "level": "may",
+        "status": "draft",
+        "context": None,
+        "text": "An invented unit may carry a note.",
+        "pdu_types": [],
+        "fields": [],
+        "not_checkable": False,
+    },
+]
+
+
+def _knowledge_client(**over):
+    base = {"standard_requirements": {"total": 2, "ranked": False, "rows": KNOWLEDGE_ROWS}}
+    return FakeClient(**{**base, **over})
+
+
+def test_knowledge_layout_has_both_tabs():
+    from janett_ai.ui.pages import knowledge
+
+    page = knowledge.layout(_knowledge_client())
+    text = text_of(page)
+    assert "RAG Knowledge" in text and "Standard passages" in text and "Standard requirements" in text
+    assert [link.href for link in _find(page, "Link")] == ["/knowledge?tab=passages", "/knowledge?tab=requirements"]
+    assert [d.id for d in _find(page, "Dropdown")] == ["knowledge-corpus", "knowledge-level", "knowledge-status"]
+    assert knowledge.active_tab("nonsense") == "passages"
+
+
+def test_knowledge_requirements_tab_fills_the_grid_from_the_client():
+    from janett_ai.ui.pages import knowledge
+
+    client = _knowledge_client()
+    page = knowledge.layout(client, tab="requirements")
+    assert client.calls == [("standard_requirements", (), {"limit": 50})]
+    (grid,) = _find(page, "AgGrid")
+    assert [c["headerName"] for c in grid.columnDefs] == [
+        "ID",
+        "Revision",
+        "Level",
+        "Status",
+        "PDU types",
+        "Fields",
+        "Text",
+    ]
+    assert grid.rowData[0]["requirement_id"] == "R-1" and grid.rowData[0]["pdu_types"] == "1, 2"
+    assert grid.rowData[0]["text"] == "An invented unit keeps one tag."
+    dropdowns = {d.id: d for d in _find(page, "Dropdown")}
+    assert dropdowns["knowledge-level"].options == ["shall", "should", "may"]
+    assert dropdowns["knowledge-status"].options == ["approved", "draft"]
+    (label,) = [x for x in _find(page, "Span") if getattr(x, "id", None) == "knowledge-range"]
+    assert label.children == "Showing 1\u20132 of 2"
+
+
+def test_knowledge_requirements_tab_explains_an_empty_store():
+    from janett_ai.ui.pages import knowledge, knowledge_views
+
+    page = knowledge.layout(
+        _knowledge_client(standard_requirements={"total": 0, "ranked": False, "rows": []}), tab="requirements"
+    )
+    assert knowledge_views.NO_STANDARD_REQUIREMENTS in text_of(page)
+    assert "No standard requirements yet. Run `scripts/import-standard-requirements.sh` on the host" in text_of(page)
+    (empty,) = [d for d in _find(page, "Div") if getattr(d, "id", None) == "knowledge-empty"]
+    assert "No standard requirements yet." in text_of(empty)
+
+
+def test_knowledge_ranked_range_says_best_matches():
+    from janett_ai.ui.pages import knowledge_views as kv
+
+    assert kv.range_label(0, 50, 140, True) == "Showing 1\u201350 of the best matches"
+    assert kv.range_label(50, 50, 200, False) == "Showing 51\u2013100 of 200"
+    assert kv.range_label(0, 0, 0, True) == kv.NO_MATCHES
+    assert kv.page_buttons(0, 50, 140) == (True, False)
+    assert kv.page_buttons(100, 40, 140) == (False, True)
+
+
+def test_knowledge_search_passes_filters_and_pages():
+    from janett_ai.ui.pages import knowledge
+
+    client = _knowledge_client()
+    found, alert = knowledge.search_requirements(client, " tag ", "shall", None, 50)
+    assert alert is None and found["total"] == 2
+    assert client.calls == [
+        ("standard_requirements", (), {"q": "tag", "level": "shall", "status": None, "limit": 50, "offset": 50})
+    ]
+    _, alert = knowledge.search_requirements(
+        _knowledge_client(standard_requirements=ApiError(0, "could not reach the API")), "", None, None, 0
+    )
+    assert "could not reach the API" in text_of(alert)
+
+
+def test_knowledge_passage_cards():
+    from janett_ai.ui.pages import knowledge_views as kv
+
+    cards = kv.passage_cards([{"chunk_id": 1, "page": 12, "text": "An invented passage."}], "tag")
+    assert "Page 12" in text_of(cards) and "An invented passage." in text_of(cards)
+    assert kv.ENTER_QUERY in text_of(kv.passage_cards([], " "))
+    assert kv.NO_PASSAGES in text_of(kv.passage_cards([], "tag"))
+
+
+RELATED = [
+    {"requirement_id": f"R-{i}", "revision": 1, "level": "shall", "text": f"Invented sentence {i}."}
+    for i in range(1, 6)
+]
+
+
+def test_new_check_cards_render_five_related_ids_with_hover_text():
+    page = nc.layout(_new_client(), step="usecase")
+    placeholders = [
+        s.id["req"]
+        for s in _find(page, "Span")
+        if isinstance(getattr(s, "id", None), dict) and s.id["type"] == "new-related"
+    ]
+    assert placeholders == ["UC1.1", "UC1.4", "UC2.3"]
+    client = _new_client(related_requirements=RELATED)
+    strips = nc.related_for(client, ["UC1.1"])
+    text = text_of(html.Div(strips[0]))
+    assert "Related standard requirements" in text
+    for i in range(1, 6):
+        assert f"R-{i}" in text and f"Invented sentence {i}." in text
+    assert text.count("shall") == 5
+    assert client.calls == [("related_requirements", ("UC1.1", 5))]
+
+
+def test_new_check_related_failure_leaves_only_that_card_empty():
+    def handler(request):
+        if "UC1.4" in request.url.path:
+            return httpx.Response(500, json={"detail": "boom"})
+        return httpx.Response(200, json=RELATED[:1])
+
+    client = ApiClient("http://api", "k", transport=httpx.MockTransport(handler))
+    strips = nc.related_for(client, ["UC1.1", "UC1.4"])
+    assert strips[1] == [] and "R-1" in text_of(html.Div(strips[0]))

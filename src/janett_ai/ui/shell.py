@@ -16,6 +16,7 @@ NAV: list[tuple[str, str]] = [
     ("Compare", "/compare"),
     ("Skills", "/skills"),
     ("Rules", "/rules"),
+    ("RAG Knowledge", "/knowledge"),
 ]
 _NAV_ICONS = {
     "/": "home",
@@ -26,6 +27,7 @@ _NAV_ICONS = {
     "/compare": "compare",
     "/skills": "skills",
     "/rules": "rules",
+    "/knowledge": "skills",
 }
 
 _LINK = (
