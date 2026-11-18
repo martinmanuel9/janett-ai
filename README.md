@@ -9,7 +9,7 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 ## Prerequisites
 
 - Docker with Compose v2 or later.
-- A local Ollama server with `ornith-1.5:35b`, or an Anthropic API key, to
+- A local Ollama server with `ornith-1.5:35b-32k`, or an Anthropic API key, to
   draft rules, explain results, and run the AI Enabler. The rest of
   Janett AI runs without one.
 
@@ -343,8 +343,8 @@ Set these in the run settings on **AI Enabler**:
 | **Policy check**     | **Automatic**, **None**, or a model you choose.   | Automatic |     |
 
 Set **Observer packets** to 0 to skip the observer. **Automatic** picks
-`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b` for any
-other model. A run stops after 900 seconds.
+`qwen3.6:latest` when the run's model is Ornith, and `ornith-1.5:35b-32k` for
+any other model. A run stops after 900 seconds.
 
 The page shows two lanes. **Controller** shows each round, its steps, and its
 decision. **Observer** shows one card for each reviewed packet, with the
@@ -512,21 +512,22 @@ rows with a missing field as not evaluated.
 
 ## Models
 
-The default model is `ornith-1.5:35b`, which runs on a local Ollama server.
-Pull it on the host before you start the services:
+The default model is `ornith-1.5:35b-32k`, which runs on a local Ollama
+server. It's `ornith-1.5:35b` with a 32,768-token context window. Pull the base
+model on the host, then build the variant from it through Ollama's private
+port, since a GPU gate refuses `ollama create`:
 
 ```bash
 ollama pull ornith-1.5:35b
+printf 'FROM ornith-1.5:35b\nPARAMETER num_ctx 32768\n' > Modelfile.32k
+OLLAMA_HOST=127.0.0.1:11435 ollama create ornith-1.5:35b-32k -f Modelfile.32k
 ```
 
-Its Modelfile pins an 8,192-token context window, and Ollama ignores a larger
-window sent with a request, so a long agent run can lose the end of a tool call.
-A 32,768-token variant, `ornith-1.5:35b-32k`, fixes that, and the model list
-offers it. Build it from the base model with `PARAMETER num_ctx 32768`. On a
-host where a GPU gate fronts Ollama, the gate refuses any model it hasn't
-calibrated, so calibrate the variant first. An agent run keeps its history
-within the model's window: 8,000 characters at 8,192 tokens, and up to 60,000
-at 32,768.
+On a host where a GPU gate fronts Ollama, the gate refuses any model it hasn't
+calibrated, so calibrate the variant before you use it. `ornith-1.5:35b`, with
+its 8,192-token window, stays in the model list. An agent run keeps its
+history within the model's window: 8,000 characters at 8,192 tokens, and up to
+60,000 at 32,768.
 
 The `api` container reaches Ollama through two variables:
 

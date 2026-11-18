@@ -117,7 +117,8 @@ The use cases fall into seven groups:
   *Amended 2026-11-17:* the default was briefly `ornith-1.5:35b-32k`, the same
   weights with a 32,768-token context. It's back to `ornith-1.5:35b` until the
   agentic-os GPU gate calibrates the variant; the gate refuses uncalibrated
-  models.
+  models. *Amended 2026-11-18 (Q41):* the gate calibrated the variant, and
+  `ornith-1.5:35b-32k` is the default again; `ornith-1.5:35b` stays a choice.
   Claude stays in the code and appears as a choice only when
   `ANTHROPIC_API_KEY` is set. OpenAI remains a configuration option. janett-ai contains no gpu-gate code. Once
   agentic-os kernel phase 1 places Ollama's port behind the gate, local calls
@@ -569,6 +570,13 @@ manual verdicts, naming, and the architecture view.
   budget: four characters per token, less 24,000 for the fixed parts, up to
   60,000. The model list offers `ornith-1.5:35b-32k`, which the GPU gate
   admits since its calibration on 2026-11-18.
+- **D80. One model swap per phase (Q40).** The GPU gate holds one big model
+  at a time, and a swap costs about 35 seconds. The observer used to alternate
+  with its critic packet by packet, about 16 swaps a run. Now a round's review
+  runs in three batches: the observer reviews every packet, the critic reviews
+  every observation it checks, and the observer revises the challenged ones.
+  With a critic, the observations are recorded together, in packet order, when
+  the review ends or halts; without one, each is recorded as it's made.
 
 ## Out of scope for v1
 

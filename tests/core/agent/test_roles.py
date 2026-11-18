@@ -622,3 +622,53 @@ def test_finish_without_the_checklist_is_refused_until_every_clause_is_covered(c
     assert finishes[1] == {"accepted": 1, "clauses": 2}
     assert result.status == "done" and len(result.findings) == 1
     assert "C2: The version is 7." in controller.calls[1][1][0]["content"]
+
+
+class Logged(FakeChatProvider):
+    """A scripted provider that writes `who` to a shared log on each call, so tests can see the call order."""
+
+    def __init__(self, turns, who, log):
+        super().__init__(turns)
+        self.who, self.log = who, log
+
+    def chat(self, system, messages, tools, think):
+        if tools and tools[0].name in ("observe", "critique"):
+            self.log.append(self.who)
+        return super().chat(system, messages, tools, think)
+
+
+def test_the_round_batches_calls_by_model(ctx):
+    index_invented_spec(ctx.store)
+    log = []
+    challenge = call("critique", {"stance": "challenge", "reason": "Look again.", "citations": []})
+    uphold = call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})
+    critic = Logged([challenge, uphold, challenge], "critic", log)
+    turns = [expect(), *happy_turns(), *[observe("dispute")] * 3, observe("agree"), observe("agree"), decide()]
+    controller = Logged(turns, "observer", log)
+    steps = []
+    run_roles(
+        controller,
+        critic,
+        ctx,
+        RunSettings(observer_budget=3),
+        record=lambda kind, content, role, round: steps.append((kind, content, role, round)),
+        think=False,
+    )
+    assert log == ["observer"] * 3 + ["critic"] * 3 + ["observer"] * 2
+    first, second, third = observations(steps)
+    assert (first.assessment, first.initial["assessment"], first.critique.stance) == ("agree", "dispute", "challenge")
+    assert (second.assessment, second.initial, second.critique.stance) == ("dispute", None, "uphold")
+    assert (third.assessment, third.initial["assessment"]) == ("agree", "dispute")
+    assert first.initial.get("critique") is None
+
+
+def test_a_halt_during_critiques_records_every_observation(ctx):
+    index_invented_spec(ctx.store)
+    critic = FakeChatProvider([call("critique", {"stance": "uphold", "reason": "Fine.", "citations": []})] * 3)
+    turns = [expect(), *happy_turns(), *[observe("dispute")] * 3, decide()]
+    stop = lambda: len(critic.calls) >= 1  # stops once the first critique is in
+    _, steps, result = run(ctx, turns, critic=critic, stop_requested=stop, observer_budget=3)
+    assert result.status == "stopped"
+    recorded = observations(steps)
+    assert len(recorded) == 3
+    assert [o.critique is not None for o in recorded] == [True, False, False]

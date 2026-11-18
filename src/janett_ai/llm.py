@@ -22,7 +22,7 @@ from janett_ai.testing import ScriptedChat
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_URL = "http://host.docker.internal:11434/v1"
 DEFAULT_OLLAMA_HOST = "http://host.docker.internal:11434"
-DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b"
+DEFAULT_OLLAMA_MODEL = "ornith-1.5:35b-32k"
 DEFAULT_CONTEXT_TOKENS = 8192
 # Local variants that `ollama pull` can't fetch: each is a base model with a larger context window.
 # Ollama 0.34 ignores a per-request num_ctx, and Ornith 35B's own Modelfile pins 8192 tokens,
@@ -288,8 +288,8 @@ def _missing_model_message(model: str) -> str:
 
 
 _OLLAMA_MODELS = [
-    ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
     ("ornith-1.5:35b-32k", "Ornith 1.5 35B, 32K context (local)"),
+    ("ornith-1.5:35b", "Ornith 1.5 35B (local)"),
     ("ornith-1.5:9b", "Ornith 1.5 9B (local)"),
     ("qwen3.6:latest", "Qwen 3.6 36B (local)"),
 ]
@@ -316,7 +316,7 @@ def available_models(env: Mapping[str, str] = os.environ) -> list[dict]:
 def default_critic(model_id: str, env: Mapping[str, str] = os.environ) -> str | None:
     """Returns the critic model for a run of `model_id`, from another model family, or None when it isn't available.
 
-    Qwen criticizes Ornith, and Ornith 35B criticizes any other model. The scripted demo criticizes itself.
+    Qwen criticizes Ornith, and Ornith 35B with the 32K context criticizes any other model. The scripted demo criticizes itself.
     """
     if model_id == SCRIPTED_MODEL["id"]:
         critic = SCRIPTED_MODEL["id"]

@@ -49,12 +49,12 @@ def test_fake_provider_string_raises():
 def test_env_default():
     p = provider_from_env()
     assert isinstance(p, OpenAICompatProvider)
-    assert p.name == "ollama:ornith-1.5:35b"
+    assert p.name == "ollama:ornith-1.5:35b-32k"
 
 
 def test_provider_from_env_defaults_to_ornith():
     p = provider_from_env()
-    assert p.name == "ollama:ornith-1.5:35b"
+    assert p.name == "ollama:ornith-1.5:35b-32k"
     assert str(p.client.base_url).startswith("http://host.docker.internal:11434/v1")
 
 
@@ -472,8 +472,8 @@ def test_anthropic_chat_missing_key_is_lazy(monkeypatch):
 def test_available_models_hides_claude_without_key():
     models = available_models({})
     assert models == [
-        {"id": "ollama:ornith-1.5:35b", "label": "Ornith 1.5 35B (local)", "default": True},
-        {"id": "ollama:ornith-1.5:35b-32k", "label": "Ornith 1.5 35B, 32K context (local)", "default": False},
+        {"id": "ollama:ornith-1.5:35b-32k", "label": "Ornith 1.5 35B, 32K context (local)", "default": True},
+        {"id": "ollama:ornith-1.5:35b", "label": "Ornith 1.5 35B (local)", "default": False},
         {"id": "ollama:ornith-1.5:9b", "label": "Ornith 1.5 9B (local)", "default": False},
         {"id": "ollama:qwen3.6:latest", "label": "Qwen 3.6 36B (local)", "default": False},
     ]
