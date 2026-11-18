@@ -71,6 +71,13 @@ def _parse_arguments(raw: dict | str) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
+def _policy_check(result: dict) -> dict:
+    """Returns the Policies step for a `propose_rule` result: `propose_rule`'s own checks are the gate."""
+    if "error" in result:
+        return {"rule_id": None, "passed": False, "problems": [str(result["error"])]}
+    return {"rule_id": result.get("rule_id"), "passed": True, "problems": []}
+
+
 def run_agent(
     provider: ChatProvider,
     ctx: AgentContext,
@@ -110,6 +117,8 @@ def run_agent(
         for c, args in parsed:
             result = BAD_ARGUMENTS if args is None else call_tool(ctx, c.name, args)
             record("tool", {"name": c.name, "arguments": args if args is not None else c.arguments, "result": result})
+            if c.name == "propose_rule":
+                record("policy_check", _policy_check(result))
             messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": json.dumps(result)})
         if ctx.findings is not None:
             return AgentResult(status="done", findings=ctx.findings, summary=ctx.summary)

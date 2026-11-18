@@ -299,8 +299,22 @@ def test_agent_run_round_trip(store):
     assert run["finished"] is not None
     assert run["findings"] == [finding.model_dump()]
     assert run["steps"] == [
-        {"step": 1, "kind": "model", "content": {"text": "hi"}, "role": "controller", "round": 1},
-        {"step": 2, "kind": "tool", "content": {"name": "finish"}, "role": "controller", "round": 1},
+        {
+            "step": 1,
+            "kind": "model",
+            "content": {"text": "hi"},
+            "role": "controller",
+            "round": 1,
+            "component": "planning",
+        },
+        {
+            "step": 2,
+            "kind": "tool",
+            "content": {"name": "finish"},
+            "role": "controller",
+            "round": 1,
+            "component": "execution",
+        },
     ]
     assert store.running_agent_run() is None
     with pytest.raises(KeyError):

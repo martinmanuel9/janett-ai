@@ -14,6 +14,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from janett_ai.core.agent.components import component_for
 from janett_ai.core.chunks import Chunk
 from janett_ai.core.db import open_pool
 from janett_ai.core.db.backfill import backfill_manual_verdicts, backfill_step_components
@@ -948,7 +949,7 @@ class Store:
         """Appends one step to an agent run's trace and returns its number, starting at 1.
 
         `role` is the agent role that took the step, and `round` is the controller round it belongs to.
-        `component` is accepted but not stored yet.
+        `component` is one of `COMPONENTS`; when it is `None`, `component_for` derives it from the step.
         """
         with self._tx() as conn:
             # Locking the run serializes concurrent appends, so each step number is used once.
@@ -957,8 +958,9 @@ class Store:
             row = conn.execute("SELECT max(step) AS s FROM agent_steps WHERE run_id = %s", (run_id,)).fetchone()
             step = (row["s"] or 0) + 1
             conn.execute(
-                "INSERT INTO agent_steps (run_id, step, kind, content, role, round) VALUES (%s, %s, %s, %s, %s, %s)",
-                (run_id, step, kind, Jsonb(content), role, round),
+                "INSERT INTO agent_steps (run_id, step, kind, content, role, round, component) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (run_id, step, kind, Jsonb(content), role, round, component or component_for(kind, content, role)),
             )
         return step
 
@@ -980,7 +982,8 @@ class Store:
             if head is None:
                 raise KeyError(f"no agent run {run_id}")
             steps = conn.execute(
-                "SELECT step, kind, content, role, round FROM agent_steps WHERE run_id = %s ORDER BY step", (run_id,)
+                "SELECT step, kind, content, role, round, component FROM agent_steps WHERE run_id = %s ORDER BY step",
+                (run_id,),
             ).fetchall()
         return {**head, "steps": steps}
 

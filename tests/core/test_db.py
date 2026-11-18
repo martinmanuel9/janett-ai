@@ -40,11 +40,17 @@ def test_migrations_apply_once(db_schema):
         "0001_init.sql",
         "0002_standard_requirements.sql",
         "0003_manual_verdicts.sql",
+        "0004_step_components.sql",
     ]
     assert apply_migrations(conninfo, search_path=path) == []
     with psycopg.connect(conninfo, options=f"-c search_path={path}") as conn:
         rows = conn.execute("select name, sha256 from schema_migrations").fetchall()
-    assert [r[0] for r in rows] == ["0001_init.sql", "0002_standard_requirements.sql", "0003_manual_verdicts.sql"]
+    assert [r[0] for r in rows] == [
+        "0001_init.sql",
+        "0002_standard_requirements.sql",
+        "0003_manual_verdicts.sql",
+        "0004_step_components.sql",
+    ]
     assert len(rows[0][1]) == 64
 
 
@@ -79,7 +85,15 @@ def test_concurrent_migrations_apply_once(db_schema):
     for t in threads:
         t.join()
     assert not errors
-    assert sorted(results) == [[], ["0001_init.sql", "0002_standard_requirements.sql", "0003_manual_verdicts.sql"]]
+    assert sorted(results) == [
+        [],
+        [
+            "0001_init.sql",
+            "0002_standard_requirements.sql",
+            "0003_manual_verdicts.sql",
+            "0004_step_components.sql",
+        ],
+    ]
 
 
 def test_vector_extension_available(db_schema):

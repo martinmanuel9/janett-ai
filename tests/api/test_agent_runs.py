@@ -167,3 +167,14 @@ def test_run_records_effective_tools(make):
     assert client.get(f"/agent-runs/{run['id']}").json()["tools"] == run["tools"]
     (listed,) = client.get("/agent-runs").json()
     assert isinstance(listed["tools"], list) and listed["tools"] == run["tools"]
+
+
+def test_api_steps_have_component(make):
+    client = make(lambda _id: FakeChatProvider([finish()]))
+    capture_id = _capture(client)
+    run_id = client.store.add_agent_run(capture_id, "UC1.4", "header-identification", 1, "fake:m", False)
+    client.store.add_agent_step(run_id, "tool", {"name": "search_spec", "arguments": {}, "result": {}})
+    client.store.add_agent_step(run_id, "policy_check", {"rule_id": None, "passed": False, "problems": ["x"]})
+    client.store.finish_agent_run(run_id, "done", [], "", None, 1)
+    steps = client.get(f"/agent-runs/{run_id}").json()["steps"]
+    assert [s["component"] for s in steps] == ["rag", "policies"]

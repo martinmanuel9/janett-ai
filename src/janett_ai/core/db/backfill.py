@@ -6,6 +6,7 @@ Each backfill is idempotent: a second run finds nothing to fill and returns 0.
 import psycopg
 from psycopg.rows import tuple_row
 
+from janett_ai.core.agent.components import component_for
 from janett_ai.core.manual import merge_flags
 
 
@@ -44,4 +45,12 @@ def backfill_manual_verdicts(conn: psycopg.Connection) -> int:
 
 def backfill_step_components(conn: psycopg.Connection) -> int:
     """Assigns a component to each stored agent step that lacks one and returns the number of rows it wrote."""
-    return 0
+    rows = (
+        conn.cursor(row_factory=tuple_row)
+        .execute("SELECT run_id, step, kind, content, role FROM agent_steps WHERE component IS NULL")
+        .fetchall()
+    )
+    updates = [(component_for(kind, content, role), run_id, step) for run_id, step, kind, content, role in rows]
+    with conn.cursor() as cur:
+        cur.executemany("UPDATE agent_steps SET component = %s WHERE run_id = %s AND step = %s", updates)
+    return len(updates)
