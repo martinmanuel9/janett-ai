@@ -17,6 +17,7 @@ from janett_ai.core.provider import (
     ToolCall,
     ToolSpec,
 )
+from janett_ai.gate_retry import send_with_gate_retry
 from janett_ai.testing import ScriptedChat
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
@@ -193,7 +194,13 @@ class OllamaChat:
             ]
         try:
             with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
-                response = client.post(f"{self.host}/api/chat", json=body)
+                # A small-lane model waits out the gate's refusals; a big one does not, since its 503 usually
+                # means another big model holds the GPU and the run's own timing handles that.
+                response = (
+                    send_with_gate_retry(lambda: client.post(f"{self.host}/api/chat", json=body))
+                    if self.small_lane
+                    else client.post(f"{self.host}/api/chat", json=body)
+                )
         except httpx.TimeoutException as exc:
             raise ProviderError(
                 raw=str(exc), message=f"Ollama at {self.host} timed out after {self.timeout:g}s"

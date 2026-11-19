@@ -647,6 +647,16 @@ manual verdicts, naming, and the architecture view.
   turns and searches, Policies, Execution, and the decisions. The lane comes
   from the step, not its stored role, so earlier runs split the same way. The
   stored roles don't change.
+- **D88. Small-model calls wait out the gate's refusals.** On 2026-11-17 and
+  18 the agentic-os gate refused 20 `bge-m3` embeddings and `ornith-1.5:9b`
+  calls with 503 "too hot to load a model", each within a few minutes of a
+  big-model turn warming the GPU, and search fell back to keywords. The
+  embedder and small-lane chat now retry a 503: they wait the full
+  `Retry-After` (5 seconds when it is missing) plus up to 20 percent, at most
+  three attempts, within 90 seconds of the first. Big-model chat does not
+  retry. The gate also keeps small models loaded for 10 minutes now, so most
+  of these calls are reuses it admits up to 75 °C (agentic-os,
+  `docs/superpowers/reviews/2026-11-19-small-lane-heat-PLAN.md`).
 
 ## Out of scope for v1
 

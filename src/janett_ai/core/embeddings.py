@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
+from janett_ai.gate_retry import send_with_gate_retry
 from janett_ai.llm import DEFAULT_OLLAMA_HOST
 
 if TYPE_CHECKING:
@@ -66,10 +67,12 @@ class OllamaEmbedder:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         try:
-            response = self._client.post(
-                self._url,
-                headers={"Content-Type": "application/json"},
-                json={"model": self.name, "input": texts},
+            response = send_with_gate_retry(
+                lambda: self._client.post(
+                    self._url,
+                    headers={"Content-Type": "application/json"},
+                    json={"model": self.name, "input": texts},
+                )
             )
             response.raise_for_status()
             vectors = response.json()["embeddings"]
