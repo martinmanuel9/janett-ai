@@ -1,0 +1,2 @@
+# Shell scripts keep LF endings on Windows, so they run in WSL and in containers.
+*.sh text eol=lf

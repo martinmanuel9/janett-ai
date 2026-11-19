@@ -6,16 +6,180 @@ and a Postgres `db`.
 
 See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 
-## Prerequisites
+## Install
 
-- Docker with Compose v2 or later.
-- A local Ollama server with `ornith-1.5:35b-32k`, or an Anthropic API key, to
-  draft rules, explain results, and run the AI Enabler. The rest of
-  Janett AI runs without one.
+Janett AI runs on Linux, macOS, and Windows. The app runs in Docker, and the
+models run in Ollama, natively on the same machine, so they can use its GPU.
+Everything stays on your machine: no cloud service is needed.
 
-## Run it with Docker
+After you install the tools and get the code (steps 1 and 2), the install
+script does steps 3 to 5 for you: it pulls the models, writes `.env`, and
+starts the stack. The steps below say what it does, and work by hand.
 
-1. Copy the example environment file:
+| Platform | Command, from the repository root |
+| --- | --- |
+| Linux, macOS | `scripts/install.sh` |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` |
+
+Add `--tier small` (Linux, macOS) or `-Tier small` (Windows) on a machine with
+less than 48 GB of memory. See [Requirements](#requirements).
+
+### Requirements
+
+Choose a tier by the memory that the models can use: RAM and VRAM on Linux and
+Windows, or unified memory on a Mac with Apple silicon.
+
+| Tier | Memory | Models | Download |
+| --- | --- | --- | --- |
+| Full | 48 GB or more | `ornith-1.5:35b`, its 32K-context variant, `ornith-1.5:9b`, and `bge-m3` | About 30 GB |
+| Small | 16 GB | `ornith-1.5:9b` and `bge-m3` | About 8 GB |
+
+In the full tier, Ornith 35B runs the AI Enabler, and Ornith 9B observes the
+run and checks the observer's work. Both stay loaded at once, which with the
+32K context needs about 40 GB. A Mac lets its GPU use only part of its unified
+memory, so a Mac needs 48 GB too.
+
+In the small tier, Ornith 9B runs the AI Enabler and observes it. Checking the
+observer's work then needs a model from another family, `qwen3.6` (23 GB), so
+each observer card says **Policy check unavailable**. Verdicts, findings, and
+scores don't depend on it.
+
+You also need:
+
+- Git, to clone the repository.
+- Docker with Compose v2: Docker Engine and the Compose plugin on Linux, or
+  Docker Desktop on macOS and Windows. Windows uses the WSL 2 backend.
+- Ollama 0.34 or later.
+- About 5 GB of disk for the Docker images, besides the models.
+
+### 1. Install the tools
+
+#### Linux
+
+1. Install Docker Engine and the Compose plugin for your distribution, as
+   [Install Docker Engine](https://docs.docker.com/engine/install/) describes.
+   To run `docker` without `sudo`, add yourself to the `docker` group and sign
+   in again.
+2. Install Ollama:
+
+   ```bash
+   curl -fsSL https://ollama.com/install.sh | sh
+   ```
+
+3. Let the containers reach Ollama. Ollama listens on `127.0.0.1` by default,
+   which containers can't reach. Make it listen on the Docker bridge instead,
+   which only this machine and its containers can reach:
+
+   ```bash
+   sudo systemctl edit ollama
+   ```
+
+   Add these lines, save, and restart Ollama:
+
+   ```ini
+   [Unit]
+   After=docker.service
+   Wants=docker.service
+
+   [Service]
+   Environment="OLLAMA_HOST=172.17.0.1:11434"
+   ```
+
+   ```bash
+   sudo systemctl restart ollama
+   ```
+
+   If `docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`
+   prints an address other than `172.17.0.1`, use that address instead. Avoid
+   `0.0.0.0`, which exposes Ollama to your whole network.
+4. Point the `ollama` command at the same address. Add this line to
+   `~/.bashrc` or `~/.zshrc`, then open a new terminal:
+
+   ```bash
+   export OLLAMA_HOST=172.17.0.1:11434
+   ```
+
+#### macOS
+
+1. Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/)
+   and start it.
+2. Install [Ollama for macOS](https://ollama.com/download/mac), move it to
+   **Applications**, and start it. It runs from the menu bar.
+
+Docker Desktop reaches Ollama on the Mac through `host.docker.internal`, so no
+other setup is needed. Docker on a Mac can't use the GPU, which is why Ollama
+runs natively.
+
+#### Windows
+
+Run these in PowerShell:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Docker.DockerDesktop -e
+winget install --id Ollama.Ollama -e
+```
+
+Start Docker Desktop, and accept its offer to turn on WSL 2 if it asks.
+Restart Windows if the installer says to. Ollama starts on its own and runs
+from the system tray. Docker Desktop reaches it through
+`host.docker.internal`, so no other setup is needed.
+
+### 2. Get the code
+
+```bash
+git clone https://github.com/martinmanuel9/janett-ai.git
+cd janett-ai
+```
+
+Run every later command from this folder.
+
+### 3. Download the models
+
+Check that Ollama answers, then pull the models for your tier. Run these in a
+terminal, or in PowerShell on Windows.
+
+```bash
+ollama list
+```
+
+Full tier:
+
+```bash
+ollama pull ornith-1.5:35b
+ollama pull ornith-1.5:9b
+ollama pull bge-m3
+```
+
+Then build the 32K-context variant, which the AI Enabler uses by default.
+Ornith 35B's own window is 8,192 tokens, which cuts off long runs. On Linux
+and macOS:
+
+```bash
+printf 'FROM ornith-1.5:35b\nPARAMETER num_ctx 32768\n' > Modelfile.32k
+ollama create ornith-1.5:35b-32k -f Modelfile.32k
+rm Modelfile.32k
+```
+
+On Windows:
+
+```powershell
+"FROM ornith-1.5:35b`nPARAMETER num_ctx 32768" | Set-Content Modelfile.32k
+ollama create ornith-1.5:35b-32k -f Modelfile.32k
+Remove-Item Modelfile.32k
+```
+
+Small tier:
+
+```bash
+ollama pull ornith-1.5:9b
+ollama pull bge-m3
+```
+
+### 4. Configure
+
+1. Copy the example environment file. On Windows, use
+   `Copy-Item .env.example .env`.
 
    ```bash
    cp .env.example .env
@@ -24,26 +188,83 @@ See [CLAUDE.md](CLAUDE.md) for conventions and commands.
 2. Set `JANETT_API_KEY` and `JANETT_DB_PASSWORD` in `.env` to long random
    strings. Compose and the API refuse to start without them. Set the
    database password before the first start: the database keeps the password
-   it was created with. Optionally set `ANTHROPIC_API_KEY` to add
-   Claude. See [Models](#models).
-3. Start the services:
+   it was created with. To make a string on Linux and macOS, run
+   `openssl rand -hex 32`. On Windows, run
+   `-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })`.
+3. In the small tier, set `JANETT_LLM_MODEL=ornith-1.5:9b`, the model for
+   drafting and explaining rules.
 
-   ```bash
-   docker compose up -d --wait
-   ```
+Optionally set `ANTHROPIC_API_KEY` to add Claude. See [Models](#models).
 
-4. Open `http://localhost:8050`. Change the port with `JANETT_UI_PORT`.
+### 5. Start
 
-   The UI has no login, so it listens on `127.0.0.1` only. To reach it from
-   another machine, set `JANETT_UI_BIND` to a private address, such as the
-   host's Tailscale IP. Anyone who can reach that address can use the app.
+```bash
+docker compose up -d --build --wait
+```
+
+The first start builds the image, which takes a few minutes. Open
+`http://localhost:8050`. Change the port with `JANETT_UI_PORT`.
+
+The UI has no login, so it listens on `127.0.0.1` only. To reach it from
+another machine, set `JANETT_UI_BIND` to a private address, such as the host's
+Tailscale IP. Anyone who can reach that address can use the app.
 
 The API and the database don't publish a port. The UI reaches the API at
 `http://api:8000` on the Compose network, and the API reaches Postgres at
 `db:5432`. The `janett-db` volume holds the database. The API starts after the
 database passes its health check, applies the database migrations, and then
-reports healthy. Stop the services with `docker compose down`. Add `-v` to
-delete the data, including the SQLite backup on `janett-data`.
+reports healthy.
+
+### 6. Check the install
+
+1. Check that all three services report healthy:
+
+   ```bash
+   docker compose ps
+   ```
+
+2. Check that the API reaches Ollama. It prints the models that Ollama has:
+
+   ```bash
+   docker compose exec api python -c "import os, urllib.request as u; print(u.urlopen(os.environ['JANETT_OLLAMA_HOST'] + '/api/tags').read()[:300])"
+   ```
+
+3. Open `http://localhost:8050`. On **Home**, find UC1.1 and select
+   **Try it**. Choose **AI**, select **Next**, and then select **Run agent**.
+   In the small tier, choose **Ornith 1.5 9B (local)** before you run it. The
+   first run loads the model, so it takes longer.
+
+To check the app without a model, set `JANETT_SCRIPTED_MODEL=1` in `.env` and
+run `docker compose up -d --wait` again. The model list then offers
+**Scripted demo (no model)**, which replays a fixed analysis.
+
+### 7. Update or uninstall
+
+To update, pull the code and rebuild:
+
+```bash
+git pull
+docker compose up -d --build --wait
+```
+
+Stop the services with `docker compose down`. Add `-v` to delete the data,
+including the SQLite backup on `janett-data`. To free the models' disk space,
+run `ollama rm` for each model that you pulled.
+
+### Optional: the licensed DIS standard
+
+DIS search and the standard requirements need material that isn't in the
+repository: the licensed DIS standard, and dis-janett's database. The app
+installs and runs without them. Without the standard, DIS search says the
+standard isn't mounted. To add them, see
+[Mount the licensed standard](#mount-the-licensed-standard) and
+[Import the standard requirements](#import-the-standard-requirements). On
+Windows, run `scripts/import-standard-requirements.sh` from WSL.
+
+## Run it with Docker
+
+The [Install](#install) steps start the stack with Docker Compose. This
+section covers the optional services.
 
 ### Browse the database with Studio
 
@@ -551,21 +772,19 @@ rows with a missing field as not evaluated.
 ## Models
 
 The default model is `ornith-1.5:35b-32k`, which runs on a local Ollama
-server. It's `ornith-1.5:35b` with a 32,768-token context window. Pull the base
-model on the host, then build the variant from it through Ollama's private
-port, since a GPU gate refuses `ollama create`:
-
-```bash
-ollama pull ornith-1.5:35b
-printf 'FROM ornith-1.5:35b\nPARAMETER num_ctx 32768\n' > Modelfile.32k
-OLLAMA_HOST=127.0.0.1:11435 ollama create ornith-1.5:35b-32k -f Modelfile.32k
-```
-
-On a host where a GPU gate fronts Ollama, the gate refuses any model it hasn't
-calibrated, so calibrate the variant before you use it. `ornith-1.5:35b`, with
+server. It's `ornith-1.5:35b` with a 32,768-token context window, which
+[Download the models](#3-download-the-models) builds. `ornith-1.5:35b`, with
 its 8,192-token window, stays in the model list. An agent run keeps its
 history within the model's window: 8,000 characters at 8,192 tokens, and up to
 60,000 at 32,768.
+
+On a host where a GPU gate fronts Ollama, such as the DGX, the gate refuses
+`ollama create` and any model it hasn't calibrated. Build the variant through
+Ollama's private port, then calibrate it before you use it:
+
+```bash
+OLLAMA_HOST=127.0.0.1:11435 ollama create ornith-1.5:35b-32k -f Modelfile.32k
+```
 
 The `api` container reaches Ollama through two variables:
 
