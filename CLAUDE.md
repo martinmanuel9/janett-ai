@@ -76,7 +76,7 @@ store seeds a built-in skill only when no version of it exists, so editing a
 ## Docker
 
 ```bash
-scripts/install.sh [--tier small]    # Install: pull the models, write .env, start (install.ps1 on Windows)
+scripts/install.sh [--tier small]    # Install Docker, Ollama, and models; write .env; start (install.ps1 on Windows)
 cp .env.example .env                 # Then set JANETT_API_KEY
 docker compose up -d --build --wait  # Build and start api and ui
 docker compose logs -f api           # Follow the API log

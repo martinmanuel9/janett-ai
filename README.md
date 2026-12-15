@@ -12,17 +12,73 @@ Janett AI runs on Linux, macOS, and Windows. The app runs in Docker, and the
 models run in Ollama, natively on the same machine, so they can use its GPU.
 Everything stays on your machine: no cloud service is needed.
 
-After you install the tools and get the code (steps 1 and 2), the install
-script does steps 3 to 5 for you: it pulls the models, writes `.env`, and
-starts the stack. The steps below say what it does, and work by hand.
+### Quick install
 
-| Platform | Command, from the repository root |
-| --- | --- |
-| Linux, macOS | `scripts/install.sh` |
-| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` |
+One script installs what's missing, downloads the models, and starts the app.
+It asks before it installs anything. You don't need to know Docker or Ollama.
 
-Add `--tier small` (Linux, macOS) or `-Tier small` (Windows) on a machine with
-less than 48 GB of memory. See [Requirements](#requirements).
+1. Get access. The repository is private, so ask its owner to add your GitHub
+   account.
+2. Install Git, if you don't have it:
+
+   | Platform | How |
+   | --- | --- |
+   | Windows | In PowerShell, run `winget install --id Git.Git -e`, and then open a new PowerShell window. |
+   | macOS | In Terminal, run `git --version`, and accept the offer to install the developer tools. |
+   | Ubuntu, Debian | Run `sudo apt-get install git`. |
+
+3. Sign in to GitHub. On Windows, Git opens a browser window when you clone.
+   On macOS and Linux, install the [GitHub CLI](https://cli.github.com) and
+   run `gh auth login`.
+4. Get the code:
+
+   ```bash
+   git clone https://github.com/martinmanuel9/janett-ai.git
+   cd janett-ai
+   ```
+
+5. Run the install script.
+
+   On macOS and Linux:
+
+   ```bash
+   scripts/install.sh
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+   ```
+
+6. When the script finishes, open the address that it prints, which is
+   `http://localhost:8050` unless you change it.
+
+The script stops for you in these cases:
+
+- **Windows, the first time:** if WSL 2 is off, the script turns it on and
+  asks you to restart Windows. Run the script again afterward.
+- **Windows and macOS:** Docker Desktop opens and asks you to accept its terms.
+  You can skip signing in. Docker Desktop needs a
+  [paid plan](https://docs.docker.com/subscription/desktop-license/) at larger
+  companies and government agencies.
+- **Linux:** the script asks before it adds you to the `docker` group, whose
+  members can control the whole machine, and before it makes Ollama listen on
+  the Docker bridge instead of `localhost`.
+
+If anything stops it, such as a lost connection, run the script again. It
+keeps what's done.
+
+| Option | Windows | What it does |
+| --- | --- | --- |
+| `--tier full`, `small`, or `demo` | `-Tier` | Chooses the models. Without it, the script suggests a tier from the machine's memory. Run it again with another tier to switch. |
+| `--yes` | `-Yes` | Accepts every question that the script asks. |
+| `--no-start` | `-NoStart` | Sets everything up, but doesn't start the app. |
+
+The script installs software on Windows, macOS 14 or later, Ubuntu, and
+Debian. On another Linux distribution,
+[install the tools by hand](#1-install-the-tools-by-hand), and the script does
+the rest.
 
 ### Requirements
 
@@ -33,6 +89,7 @@ Windows, or unified memory on a Mac with Apple silicon.
 | --- | --- | --- | --- |
 | Full | 48 GB or more | `ornith-1.5:35b`, its 32K-context variant, `ornith-1.5:9b`, and `bge-m3` | About 30 GB |
 | Small | 16 GB | `ornith-1.5:9b` and `bge-m3` | About 8 GB |
+| Demo | 8 GB | None. It replays a fixed analysis. | None |
 
 In the full tier, Ornith 35B runs the AI Enabler, and Ornith 9B observes the
 run and checks the observer's work. Both stay loaded at once, which with the
@@ -44,7 +101,10 @@ observer's work then needs a model from another family, `qwen3.6` (23 GB), so
 each observer card says **Policy check unavailable**. Verdicts, findings, and
 scores don't depend on it.
 
-You also need:
+The install script suggests a tier from RAM alone. If a large GPU lets your
+machine run a bigger tier, choose it with `--tier`.
+
+You also need the following, which the script installs, except Git:
 
 - Git, to clone the repository.
 - Docker with Compose v2: Docker Engine and the Compose plugin on Linux, or
@@ -52,7 +112,12 @@ You also need:
 - Ollama 0.34 or later.
 - About 5 GB of disk for the Docker images, besides the models.
 
-### 1. Install the tools
+## Install by hand
+
+These steps do what the script does. After a quick install, skip to
+[Check the install](#6-check-the-install).
+
+### 1. Install the tools by hand
 
 #### Linux
 
@@ -137,8 +202,7 @@ has access. On Windows, Git opens a browser window for this. On Linux and
 macOS, install the [GitHub CLI](https://cli.github.com) and run
 `gh auth login` first.
 
-Run every later command from this folder. To let the install script do the
-rest, run the command for your platform from the table in [Install](#install).
+Run every later command from this folder.
 
 ### 3. Download the models
 
@@ -387,7 +451,7 @@ image, or the logs. The API embeds them in the background.
 ## Run it without Docker
 
 To work on the code, run the API and the UI on the host. Postgres still runs
-in Docker, and Ollama runs as in [Install the tools](#1-install-the-tools).
+in Docker, and Ollama runs as in [Install the tools by hand](#1-install-the-tools-by-hand).
 
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), Git,
    and Node.js 22. uv installs the Python version that the project pins.

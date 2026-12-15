@@ -657,6 +657,17 @@ manual verdicts, naming, and the architecture view.
   retry. The gate also keeps small models loaded for 10 minutes now, so most
   of these calls are reuses it admits up to 75 °C (agentic-os,
   `docs/superpowers/reviews/2026-11-19-small-lane-heat-PLAN.md`).
+- **D89. One script installs everything.** `scripts/install.sh` (Linux and
+  macOS) and `scripts/install.ps1` (Windows) install Docker and Ollama when
+  they're missing, for people who have never used either. The repository stays
+  private, so people clone it first. The scripts ask once before they install
+  software, and never accept Docker's terms for anyone. On Linux, they install
+  software only on Ubuntu and Debian, and ask before they add a person to the
+  `docker` group or make Ollama listen on the Docker bridge. They suggest a
+  tier from RAM: full at 48 GB, small at 16 GB, and otherwise `demo`, the
+  scripted demo with the `hash` embedder, which needs no Ollama. Running a
+  script again continues an install or switches the tier, and keeps the
+  secrets in `.env`.
 
 ## Out of scope for v1
 
