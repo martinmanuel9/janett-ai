@@ -132,7 +132,13 @@ git clone https://github.com/martinmanuel9/janett-ai.git
 cd janett-ai
 ```
 
-Run every later command from this folder.
+The repository is private, so Git asks you to sign in to a GitHub account that
+has access. On Windows, Git opens a browser window for this. On Linux and
+macOS, install the [GitHub CLI](https://cli.github.com) and run
+`gh auth login` first.
+
+Run every later command from this folder. To let the install script do the
+rest, run the command for your platform from the table in [Install](#install).
 
 ### 3. Download the models
 
@@ -380,28 +386,44 @@ image, or the logs. The API embeds them in the background.
 
 ## Run it without Docker
 
-To work on the code, run the services on the host.
+To work on the code, run the API and the UI on the host. Postgres still runs
+in Docker, and Ollama runs as in [Install the tools](#1-install-the-tools).
 
-1. Install the Python and npm packages, and build the front end. The build
-   writes the generated `src/janett_ui/` package and
-   `src/janett_ai/ui/assets/janett.css`, which Git ignores:
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), Git,
+   and Node.js 22. uv installs the Python version that the project pins.
+
+   | Platform | Commands |
+   | --- | --- |
+   | Linux | `curl -LsSf https://astral.sh/uv/install.sh \| sh`, then install [Node.js 22](https://nodejs.org/en/download) |
+   | macOS, with [Homebrew](https://brew.sh) | `brew install uv git node@22`, then `brew link --overwrite node@22` |
+   | Windows | `winget install --id astral-sh.uv -e`, then install [Node.js 22](https://nodejs.org/en/download) |
+
+   Open a new terminal afterward, so it finds the new commands.
+2. Install the Python and npm packages, and build the front end. These
+   commands are the same on every platform. If PowerShell refuses to run
+   `npm`, use `npm.cmd` instead:
 
    ```bash
    uv sync
-   npm --prefix frontend ci && npm --prefix frontend run build
+   npm --prefix frontend ci
+   npm --prefix frontend run build
    ```
 
-2. Start a Postgres database that has pgvector, such as the one Compose runs.
-   It publishes no port, so run it on its own and publish a port on loopback:
+   The build writes the generated `src/janett_ui/` package and
+   `src/janett_ai/ui/assets/janett.css`, which Git ignores.
+3. Start a Postgres database that has pgvector, such as the one Compose runs.
+   The Compose database publishes no port, so run a separate one and publish
+   its port on loopback:
 
    ```bash
-   docker run -d --name janett-dev-db -p 127.0.0.1:55432:5432 \
-     -e POSTGRES_PASSWORD=dev-password supabase/postgres:17.11.0.006
+   docker run -d --name janett-dev-db -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=dev-password supabase/postgres:17.11.0.006
    ```
 
    The API applies its migrations at startup.
-3. Start the API. Outside Docker, Ollama is on `localhost`, so point both
-   Ollama variables at it:
+4. Start the API. The Ollama variables default to `host.docker.internal`,
+   which is for containers, so point both at Ollama's own address.
+
+   On Linux and macOS:
 
    ```bash
    export JANETT_API_KEY=dev-key JANETT_DB_PASSWORD=dev-password
@@ -411,18 +433,48 @@ To work on the code, run the services on the host.
    uv run uvicorn janett_ai.api.main:app --port 8000
    ```
 
-4. In another terminal, start the UI:
+   On Linux, if you made Ollama listen on the Docker bridge, use
+   `172.17.0.1` instead of `localhost` in both Ollama variables.
 
-   ```bash
-   JANETT_API_URL=http://localhost:8000 JANETT_API_KEY=dev-key uv run python -m janett_ai.ui.wsgi
+   On Windows, in PowerShell:
+
+   ```powershell
+   $env:JANETT_API_KEY = "dev-key"
+   $env:JANETT_DB_PASSWORD = "dev-password"
+   $env:JANETT_DB_HOST = "127.0.0.1"
+   $env:JANETT_DB_PORT = "55432"
+   $env:JANETT_OLLAMA_URL = "http://localhost:11434/v1"
+   $env:JANETT_OLLAMA_HOST = "http://localhost:11434"
+   uv run uvicorn janett_ai.api.main:app --port 8000
    ```
 
-   The dev server listens on port 8050 on all interfaces, so run it only on a
-   trusted network.
+5. In another terminal, start the UI.
 
-To try the app without a model, set `JANETT_SCRIPTED_MODEL=1` for the API. The
-model list then offers **Scripted demo (no model)** as the default. It replays
-a fixed analysis that finds the hello world's fault.
+   On Linux and macOS:
+
+   ```bash
+   export JANETT_API_URL=http://localhost:8000 JANETT_API_KEY=dev-key
+   uv run python -m janett_ai.ui.wsgi
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   $env:JANETT_API_URL = "http://localhost:8000"
+   $env:JANETT_API_KEY = "dev-key"
+   uv run python -m janett_ai.ui.wsgi
+   ```
+
+   Open `http://localhost:8050`. The dev server listens on all interfaces, so
+   run it only on a trusted network. If the Docker stack is running, stop it
+   first with `docker compose down`, because it uses the same port.
+
+To stop, press Ctrl+C in both terminals, and remove the database with
+`docker rm -f -v janett-dev-db`. This deletes its data.
+
+To try the app without a model, set `JANETT_SCRIPTED_MODEL` to `1` for the API.
+The model list then offers **Scripted demo (no model)** as the default. It
+replays a fixed analysis that finds the hello world's fault.
 
 ## Choose the DIS ports
 
@@ -479,7 +531,7 @@ The wizard walks you through a whole check. Click **New check** in the
 sidebar, or **Try it** on a hello world.
 
 1. **Capture**: start from a hello world, or pick an existing capture.
-2. **Requirement (requirement)**: choose the requirement to check.
+2. **Requirement (use case)**: choose the requirement to check.
 3. **Mode**: choose **Manual**, **AI**, or **Both**, and then click
    **Start**.
 4. **Run**: a banner guides you through the pages that the mode needs.
@@ -753,7 +805,7 @@ column of the **Compare** results table.
 On **Home**, with **IPv6** chosen, click **Try it** on **Notebook example**.
 It is the notebook's 10 packets as a labeled CSV: 5 are labeled noncompliant,
 2 are labeled compliant, and 3 are unlabeled. It covers every IPv6 requirement,
-so the wizard opens at **Requirement (requirement)**.
+so the wizard opens at **Requirement (use case)**.
 
 The labels cover all five IPv6 checks, but a guided check covers the one use
 case that you choose, so it can find only the packets that break that use
@@ -816,9 +868,9 @@ The agent follows skills, which ship in `src/janett_ai/skills/`. A skill has a
   `rule_kinds`, and its body is at most 800 characters. Every role reads the
   newest approved one. The built-in `concise-writing` skill distills the
   [Google developer documentation style guide](https://developers.google.com/style).
- The API seeds
-a built-in skill only when no version of that skill exists, so an existing
-database keeps its versions. To pick up updated built-in skills, do one of
+
+The API seeds a built-in skill only when no version of that skill exists, so an
+existing database keeps its versions. To pick up updated built-in skills, do one of
 the following:
 
 - Delete the data volumes with `docker compose down -v`. This deletes all

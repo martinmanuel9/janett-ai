@@ -27,7 +27,7 @@ function run(command, args) {
 
 const python = readFileSync(resolve(frontend, "../.python-version"), "utf8").trim();
 const lock = readFileSync(resolve(frontend, "../uv.lock"), "utf8");
-const dash = lock.match(/\[\[package\]\]\nname = "dash"\nversion = "([^"]+)"/);
+const dash = lock.match(/\[\[package\]\]\r?\nname = "dash"\r?\nversion = "([^"]+)"/);
 if (!dash) {
   throw new Error("uv.lock has no dash package, so the Dash version is unknown.");
 }

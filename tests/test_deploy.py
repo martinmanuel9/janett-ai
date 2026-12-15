@@ -44,3 +44,8 @@ def test_studio_is_loopback_only():
 def test_no_sqlite_vec_dependency():
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     assert not [d for d in dependencies if "sqlite-vec" in d or "sqlite_vec" in d]
+
+
+def test_text_files_check_out_with_lf():
+    # Git for Windows checks out CRLF by default, and the Docker build copies the working tree into Linux.
+    assert "* text=auto eol=lf" in (ROOT / ".gitattributes").read_text().splitlines()

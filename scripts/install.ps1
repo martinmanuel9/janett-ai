@@ -29,6 +29,12 @@ function Invoke-Checked([string] $What, [scriptblock] $Command) {
     & $Command
     if ($LASTEXITCODE -ne 0) { Fail "$What failed with exit code $LASTEXITCODE." }
 }
+# Windows PowerShell 5.1 turns redirected stderr into a terminating error under "Stop", so a check needs "Continue".
+function Test-Command([scriptblock] $Command) {
+    $ErrorActionPreference = "Continue"
+    & $Command *> $null
+    return $LASTEXITCODE -eq 0
+}
 function New-Secret {
     $bytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -41,15 +47,12 @@ Step "Checking the tools"
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     Fail "Docker isn't installed. Install Docker Desktop: winget install --id Docker.DockerDesktop -e"
 }
-docker compose version *> $null
-if ($LASTEXITCODE -ne 0) { Fail "Docker Compose v2 isn't available. Update Docker Desktop." }
-docker info *> $null
-if ($LASTEXITCODE -ne 0) { Fail "Docker isn't running. Start Docker Desktop, then run this again." }
+if (-not (Test-Command { docker compose version })) { Fail "Docker Compose v2 isn't available. Update Docker Desktop." }
+if (-not (Test-Command { docker info })) { Fail "Docker isn't running. Start Docker Desktop, then run this again." }
 if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
     Fail "Ollama isn't installed. Install it: winget install --id Ollama.Ollama -e"
 }
-ollama list *> $null
-if ($LASTEXITCODE -ne 0) { Fail "Ollama doesn't answer. Start Ollama from the Start menu, then run this again." }
+if (-not (Test-Command { ollama list })) { Fail "Ollama doesn't answer. Start Ollama from the Start menu, then run this again." }
 
 Step "Pulling the $Tier tier's models"
 $models = @("ornith-1.5:9b", "bge-m3")

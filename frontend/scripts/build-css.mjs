@@ -12,9 +12,10 @@ const css = join(assets, "janett.css");
 const fontDir = join(assets, "files");
 
 mkdirSync(assets, { recursive: true });
+// Run the CLI's script with Node: on Windows, node_modules/.bin holds a .cmd file, which execFileSync can't run.
 execFileSync(
-  join(frontend, "node_modules/.bin/tailwindcss"),
-  ["-i", "src/styles.css", "-o", css, "--minify"],
+  process.execPath,
+  [join(frontend, "node_modules/@tailwindcss/cli/dist/index.mjs"), "-i", "src/styles.css", "-o", css, "--minify"],
   { cwd: frontend, stdio: "inherit" },
 );
 
