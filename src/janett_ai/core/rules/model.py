@@ -226,16 +226,27 @@ class Verdict(BaseModel):
     detail: str
 
 
+def _inline_refs(node: Any, defs: dict) -> Any:
+    """Returns the schema with each `#/$defs/` reference replaced by its definition."""
+    if isinstance(node, list):
+        return [_inline_refs(item, defs) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        return _inline_refs(defs[node["$ref"].removeprefix("#/$defs/")], defs)
+    return {key: _inline_refs(value, defs) for key, value in node.items()}
+
+
 def rule_json_schema() -> dict:
     """Returns the JSON Schema of a rule without `status`, `author`, `version`, and `citations`.
 
     Use it in LLM prompts, so the model drafts only the fields it controls. Citations are checked
-    separately, so the agent passes them beside the rule.
+    separately, so the agent passes them beside the rule. The definitions are inline, because a tool
+    nests this schema, where a `#/$defs/` reference points to nothing.
     """
     schema = RuleDraft.model_json_schema()
     schema["properties"].pop("citations")
-    schema.get("$defs", {}).pop("Citation", None)
-    return schema
+    return _inline_refs(schema, schema.pop("$defs"))
 
 
 def load_seed_rules() -> list[Rule]:

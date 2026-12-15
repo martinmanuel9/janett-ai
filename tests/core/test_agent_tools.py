@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from janett_ai.core.agent.tools import SUMMARY_CHARS, TOOL_SPECS, UNREPORTED, call_tool, fit_prose, tools_for
@@ -248,6 +250,19 @@ def test_search_spec_uses_the_context_embedder(ctx6):
     ctx6.embedder = Spy()
     assert call_tool(ctx6, "search_spec", {"query": "Hop Limit"})["passages"]
     assert calls == [["Hop Limit"]]
+
+
+@pytest.mark.parametrize("name", sorted(TOOL_SPECS))
+def test_tool_schemas_have_no_references(name):
+    """Ollama answers HTTP 500 to a reference that it can't resolve from the top of the schema."""
+    text = json.dumps(TOOL_SPECS[name].parameters)
+    assert "$ref" not in text and "$defs" not in text
+
+
+def test_rule_schema_keeps_each_kind_of_params():
+    options = rule_json_schema()["properties"]["params"]["anyOf"]
+    assert [o["title"] for o in options] == ["FieldParams", "CrossFieldParams", "UniquenessParams"]
+    assert all(o["properties"] and o["required"] for o in options)
 
 
 def test_rule_schema_says_cites_holds_requirement_ids():
