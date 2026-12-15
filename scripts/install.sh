@@ -144,11 +144,17 @@ install_docker_mac() {
   step "Downloading Docker Desktop"
   download "https://desktop.docker.com/mac/main/$arch/Docker.dmg" "$work/Docker.dmg"
   step "Installing Docker Desktop. This takes a few minutes, and it asks for your Mac password."
-  sudo hdiutil attach "$work/Docker.dmg" -nobrowse -quiet
+  # A private mount point, because another disk image could already hold /Volumes/Docker.
+  mkdir "$work/mnt"
+  sudo hdiutil attach "$work/Docker.dmg" -nobrowse -quiet -mountpoint "$work/mnt"
+  # The installer runs as root, so first check that Docker signed it. 9BNSXJN65R is Docker's Apple team ID.
+  codesign --verify --deep --strict \
+    -R='anchor apple generic and certificate leaf[subject.OU] = "9BNSXJN65R"' "$work/mnt/Docker.app" \
+    || { sudo hdiutil detach "$work/mnt" -quiet; fail "the download isn't signed by Docker, so it wasn't installed. $manual"; }
   # No --accept-license: the person accepts Docker's terms when Docker Desktop first opens.
-  sudo /Volumes/Docker/Docker.app/Contents/MacOS/install --user="$(id -un)" \
-    || { sudo hdiutil detach /Volumes/Docker -quiet; fail "Docker Desktop didn't install. $manual"; }
-  sudo hdiutil detach /Volumes/Docker -quiet || true
+  sudo "$work/mnt/Docker.app/Contents/MacOS/install" --user="$(id -un)" \
+    || { sudo hdiutil detach "$work/mnt" -quiet; fail "Docker Desktop didn't install. $manual"; }
+  sudo hdiutil detach "$work/mnt" -quiet || true
 }
 
 install_ollama() {
@@ -212,7 +218,9 @@ ready_ollama_linux() {
 Start it with OLLAMA_HOST=$bridge:11434. $manual"
     fi
     echo "The app's containers can't reach Ollama yet. To fix that, Ollama must listen on $bridge,"
-    echo "an address that only this machine and its containers can reach, instead of on localhost."
+    echo "the address that containers use for this machine, instead of on localhost."
+    echo "Ollama has no password. Without a firewall, another computer on your local network"
+    echo "could route to that address and use Ollama, so block port 11434 on networks you don't trust."
     echo "Other programs on this machine that use Ollama must then use http://$bridge:11434."
     echo "The change goes in $dropin. Delete that file to undo it."
     confirm "Change the Ollama service?" || fail "the app can't use Ollama without this change. $manual"

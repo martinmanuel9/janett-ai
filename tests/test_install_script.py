@@ -17,6 +17,7 @@ REAL = [
     "env",
     "grep",
     "id",
+    "mkdir",
     "mktemp",
     "mv",
     "od",
@@ -129,6 +130,20 @@ def test_nothing_is_installed_without_an_answer(repo):
     assert "--yes" in result.stderr
     assert calls == ""
     assert not (repo / ".env").exists()
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_docker_desktop_installs_only_when_docker_signed_it(repo, signed):
+    if os.path.exists("/Applications/Docker.app"):
+        pytest.skip("Docker Desktop is installed on this Mac")
+    (repo / "bin" / "docker").unlink()
+    stub(repo, "codesign", LOG + f"exit {0 if signed else 1}")
+    result, calls = install(repo, "--tier", "demo", "--yes")
+    assert "9BNSXJN65R" in calls
+    assert ("Contents/MacOS/install" in calls) is signed
+    assert "sudo hdiutil detach" in calls
+    assert "/Volumes/" not in calls
+    assert ("isn't signed by Docker" in result.stderr) is not signed
 
 
 def test_unreachable_ollama_is_an_error(repo):

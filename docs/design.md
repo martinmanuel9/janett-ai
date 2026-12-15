@@ -663,8 +663,11 @@ manual verdicts, naming, and the architecture view.
   private, so people clone it first. The scripts ask once before they install
   software, and never accept Docker's terms for anyone. On Linux, they install
   software only on Ubuntu and Debian, and ask before they add a person to the
-  `docker` group or make Ollama listen on the Docker bridge. They suggest a
-  tier from RAM: full at 48 GB, small at 16 GB, and otherwise `demo`, the
+  `docker` group or make Ollama listen on the Docker bridge. That prompt says
+  that a local network neighbor could route to the bridge address without a
+  firewall; the script doesn't change firewall rules. On macOS, the script
+  checks Docker's signature before it runs Docker's installer as root. The
+  scripts suggest a tier from RAM: full at 48 GB, small at 16 GB, and otherwise `demo`, the
   scripted demo with the `hash` embedder, which needs no Ollama. Running a
   script again continues an install or switches the tier, and keeps the
   secrets in `.env`.

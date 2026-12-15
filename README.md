@@ -132,8 +132,7 @@ These steps do what the script does. After a quick install, skip to
    ```
 
 3. Let the containers reach Ollama. Ollama listens on `127.0.0.1` by default,
-   which containers can't reach. Make it listen on the Docker bridge instead,
-   which only this machine and its containers can reach:
+   which containers can't reach. Make it listen on the Docker bridge instead:
 
    ```bash
    sudo systemctl edit ollama
@@ -157,6 +156,10 @@ These steps do what the script does. After a quick install, skip to
    If `docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`
    prints an address other than `172.17.0.1`, use that address instead. Avoid
    `0.0.0.0`, which exposes Ollama to your whole network.
+
+   Ollama has no password. Without a firewall, another computer on your local
+   network could route to the bridge address and use Ollama, so block port
+   11434 on networks you don't trust.
 4. Point the `ollama` command at the same address. Add this line to
    `~/.bashrc` or `~/.zshrc`, then open a new terminal:
 
